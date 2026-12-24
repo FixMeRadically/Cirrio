@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Cirrio</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="icons.js"></script>
+    <script defer src="grid.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <div class="wall">
+      <div class="fold"></div>
+      <div class="pearl"></div>
+      <div class="ribbon"></div>
+    </div>
+    <header>
+      <button id="brand" class="glass" title="Стартовая в новой вкладке">
+        <svg viewBox="0 0 36 36">
+          <path
+            fill="currentColor"
+            d="M33 8C25-2 7 1 3 14c-5 17 16 28 29 15l-5-5C17 34 3 22 13 12c4-4 10-4 15 1z"
+          />
+          <path
+            fill="currentColor"
+            d="M35 14C28 9 14 12 13 21c7-5 13-1 22-7"
+          /></svg
+        >Cirrio
+      </button>
+      <nav id="tabs" class="glass"></nav>
+      <div class="drag"></div>
+      <div class="glass" id="tools"></div>
+      <div id="system"></div>
+    </header>
+    <section id="bar" hidden class="glass">
+      <div id="nav"></div>
+      <form id="url">
+        <span></span
+        ><input
+          id="address"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="Адрес"
+        />
+      </form>
+      <div id="barEnd"></div>
+    </section>
+    <main>
+      <div id="board"></div>
+      <section id="error" class="glass" hidden></section>
+      <footer>
+        <div id="spaces" class="glass"></div>
+        <div id="editTools" class="glass" hidden></div>
+        <div id="custom" class="glass"></div>
+      </footer>
+    </main>
+    <aside class="glass" hidden></aside>
+    <div id="toast" hidden></div>
+    <dialog></dialog>
+  </body>
+</html>
