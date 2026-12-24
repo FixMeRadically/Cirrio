@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.openai.com; base-uri 'none'; form-action 'none'"
     />
     <title>Cirrio</title>
     <link rel="stylesheet" href="style.css" />
@@ -31,27 +31,14 @@
           /></svg
         >Cirrio
       </button>
-      <nav id="tabs" class="glass"></nav>
+
       <div class="drag"></div>
       <div class="glass" id="tools"></div>
-      <div id="system"></div>
     </header>
-    <section id="bar" hidden class="glass">
-      <div id="nav"></div>
-      <form id="url">
-        <span></span
-        ><input
-          id="address"
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Адрес"
-        />
-      </form>
-      <div id="barEnd"></div>
-    </section>
+
     <main>
       <div id="board"></div>
-      <section id="error" class="glass" hidden></section>
+
       <footer>
         <div id="spaces" class="glass"></div>
         <div id="editTools" class="glass" hidden></div>

@@ -1,0 +1,32 @@
+{
+  "permissions": [
+    "nativeMessaging",
+    "activeTab",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "version": "0.2.0",
+  "icons": {
+    "128": "icon.png"
+  },
+  "action": {
+    "default_title": "Cirrio · Ассистент и Tor",
+    "default_popup": "popup.html"
+  },
+  "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAylZvro+znFCUvdh4Gw0cWgF3jrUL/09BFCm9bKLO4PpieiwpSO4OVkE9FCrOi/zaf2rE8FjiovWPOSbmkihBIY4GKnEpLniX3RozETviIbgYb0hnQUXQTVvPHlZeUivWd1E5GZHtqg9qgGZQZtyxXpQaEwy15T9WqyIhBzbr041pPk9UNUDAvXRerF6HZaNUMLKnFW7L05FlVIWtX9zQjsIxLslt+VwEmz2uuHhnlr6knojXONcNQfHO6GqVbOYONZMFowXk4NCzkitZxEiuPJ+D4gBoxTguCMQQDHOJERyJZedcz+G7oJO5HZ89Eq5Xuu08dWp0w6Wx/LOhBCopcQIDAQAB",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
+  },
+  "chrome_url_overrides": {
+    "newtab": "index.html"
+  },
+  "name": "Cirrio",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "host_permissions": [
+    "https://api.openai.com/*"
+  ]
+}

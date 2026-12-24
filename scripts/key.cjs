@@ -51,7 +51,14 @@ if (process.argv[2] === 'init') {
     .sign(null, Buffer.from(version + ':' + digest), key)
     .toString('base64')
   const manifest = { version, digest, signature }
-  if (!require('../updates.cjs').valid(manifest))
+  if (
+    !crypto.verify(
+      null,
+      Buffer.from(version + ':' + digest),
+      fs.readFileSync('public.pem'),
+      Buffer.from(signature, 'base64'),
+    )
+  )
     throw Error('Invalid signature')
   fs.writeFileSync('dist/cirrio.json', JSON.stringify(manifest))
 }

@@ -4,3 +4,6 @@ dist/
 *.key
 .env*
 *.log
+target/
+ui/cirrio.wasm
+*.part

@@ -1,0 +1,133 @@
+const assert = require('node:assert/strict')
+const http = require('node:http')
+const path = require('node:path')
+const fs = require('node:fs')
+const home = 'chrome-extension://doidfhhojjfphbjglecbgonpmcajgeob/'
+const local = path.resolve(process.env.CIRRIO_TEST_ROOT || '.local')
+const server = http.createServer((req, res) => {
+  res.setHeader('content-type', 'text/html')
+  res.end('<title>Page ' + req.url + '</title><a href="/two">Next</a>')
+})
+async function run() {
+  const puppeteer = await import('puppeteer-core')
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url = 'http://127.0.0.1:' + server.address().port
+  const paths = ['ui', 'shazam', 'vot'].map((s) => path.join(local, s))
+  fs.mkdirSync('.local', { recursive: true })
+  const browser = await puppeteer.launch({
+    executablePath: path.join(local, 'engine', 'brave.exe'),
+    headless: true,
+    pipe: true,
+    timeout: 20000,
+    userDataDir: fs.mkdtempSync(path.resolve('.local', 'test-run-')),
+    ignoreDefaultArgs: true,
+    args: [
+      '--headless=new',
+      '--remote-debugging-pipe',
+      '--no-default-browser-check',
+      '--no-first-run',
+      '--disable-background-networking',
+      '--load-extension=' + paths.join(','),
+      'about:blank',
+    ],
+  })
+  try {
+    const page = await browser.newPage()
+    await page.setViewport({ width: 1360, height: 800 })
+    page.setDefaultTimeout(11000)
+    page.on('pageerror', (err) => console.error(err.message))
+    await page.goto(home + 'index.html')
+    console.log(
+      await page.title(),
+      await page.evaluate(() => document.body.innerText.slice(0, 100)),
+    )
+    await page.waitForSelector('dialog[open]')
+    await page.screenshot({ path: '.local/welcome.png' })
+    await page.click('dialog .primary')
+    if (process.env.CIRRIO_TEST_NATIVE) {
+      const result = await page.evaluate(() => native('status'))
+      assert.equal(result.version, require('../package.json').version)
+      console.log('Native Messaging OK')
+      await page.evaluate(() =>
+        chrome.runtime.sendMessage({ cmd: 'tor', mode: 'obfs4', bridge: '' }),
+      )
+      await page.waitForFunction(
+        async () => {
+          const { tor } = await chrome.storage.session.get('tor')
+          return tor?.error || tor?.progress >= 1
+        },
+        { timeout: 20000 },
+      )
+      const state = await page.evaluate(() => chrome.storage.session.get('tor'))
+      console.log(state)
+      assert.ok(state.tor.progress >= 1)
+      await page.evaluate(() => chrome.runtime.sendMessage({ cmd: 'stop' }))
+    }
+    await page.screenshot({ path: '.local/new-home.png' })
+    assert.equal(await page.$$eval('.module', (nodes) => nodes.length), 10)
+    assert.equal(
+      await page.evaluate(() => resolve('пример.рф', 'Google')),
+      'https://xn--e1afmkfd.xn--p1ai/',
+    )
+    await page.click('#custom button:last-child')
+    await page.screenshot({ path: '.local/new-edit.png' })
+    await page.evaluate(() => insert({ type: 'note', w: 3, h: 3 }))
+    assert.equal(await page.$$eval('.module', (nodes) => nodes.length), 11)
+    await page.click('#editTools button')
+    await page.click('#custom button:last-child')
+    await page.type('.search input', url + '/one')
+    await Promise.all([page.waitForNavigation(), page.click('.submit')])
+    assert.equal(page.url(), url + '/one')
+    await Promise.all([page.waitForNavigation(), page.click('a')])
+    await page.goBack()
+    assert.equal(page.url(), url + '/one')
+    await page.goForward()
+    await page.reload()
+    assert.equal(page.url(), url + '/two')
+    console.log('History + address + reload OK')
+    await page.goto('chrome://newtab/')
+    console.log(await page.title(), page.url())
+    await page.waitForSelector('.search')
+    await page.evaluate(() => render('privacy'))
+    assert.equal(await page.$eval('aside h3', (n) => n.textContent), 'Сеть Tor')
+    await page.goto('chrome://extensions')
+    const exts = await page.evaluate(
+      () =>
+        new Promise((r) =>
+          chrome.developerPrivate.getExtensionsInfo({}, (list) =>
+            r(list.map((x) => [x.name, x.state, x.id])),
+          ),
+        ),
+    )
+    console.log(
+      exts.filter((x) =>
+        [
+          'mmioliijnhnoblpgimnlajmefafdfilb',
+          'lhcjcppagcbccdfahjleanbanmjeedag',
+          'doidfhhojjfphbjglecbgonpmcajgeob',
+        ].includes(x[2]),
+      ),
+    )
+    for (const id of [
+      'mmioliijnhnoblpgimnlajmefafdfilb',
+      'lhcjcppagcbccdfahjleanbanmjeedag',
+    ])
+      assert.ok(exts.some((x) => x[2] === id && x[1] === 'ENABLED'))
+    await page.goto(home + 'popup.html')
+    await page.waitForSelector('aside textarea')
+    await page.evaluate(() => importData())
+    await browser.waitForTarget(
+      (t) => t.url().includes('settings/importData'),
+      { timeout: 8000 },
+    )
+    console.log('Cirrio, extensions and import OK')
+  } finally {
+    await browser.close()
+  }
+}
+run()
+  .catch((e) => {
+    console.error(e)
+    process.exitCode = 1
+  })
+  .finally(() => server.close())

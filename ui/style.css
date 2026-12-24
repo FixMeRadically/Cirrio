@@ -737,3 +737,40 @@ nav > .icon {
   right: 0;
   background: rgb(var(--glass) / 0.48);
 }
+body.popup {
+  width: 360px;
+  height: 560px;
+}
+.popup aside.glass {
+  position: static;
+  width: 100%;
+  height: 100vh;
+  border-radius: 0;
+}
+.popup aside > .row:first-child {
+  margin-bottom: 12px;
+}
+.welcome {
+  width: min(440px, 93vw);
+  padding: 30px;
+}
+.welcome .stack {
+  gap: 15px;
+}
+.welcome h2 {
+  font-size: 25px;
+  line-height: 1.16;
+}
+.welcome button {
+  height: 44px;
+}
+progress {
+  width: 100%;
+  accent-color: var(--ink);
+}
+@media (max-width: 740px) {
+  aside.glass {
+    right: 4px;
+    width: min(360px, 97vw);
+  }
+}

@@ -1,53 +1,16 @@
 {
   "name": "cirrio",
-  "productName": "Cirrio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Cirrio — модульный браузер для Windows",
-  "author": "FixMeRadically",
-  "main": "main.cjs",
   "scripts": {
-    "start": "electron .",
-    "test": "node --test tests/*.test.cjs",
-    "dist": "electron-builder --win nsis --x64 --publish never",
+    "build": "powershell.exe -NoProfile -File scripts/build.ps1",
+    "dist": "powershell.exe -NoProfile -File scripts/build.ps1 -Installer",
+    "test": "cargo test --locked --release && node --test tests/*.test.cjs",
+    "smoke": "node tests/browser.cjs",
     "sign": "node scripts/key.cjs"
   },
-  "build": {
-    "appId": "io.github.fixmeradically.cirrio",
-    "files": [
-      "*.cjs",
-      "ui/**",
-      "public.pem"
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "ui/icon.png",
-      "signExecutable": false
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowElevation": false,
-      "allowToChangeInstallationDirectory": true
-    },
-    "publish": [
-      {
-        "provider": "github",
-        "owner": "FixMeRadically",
-        "repo": "Cirrio"
-      }
-    ],
-    "artifactName": "Cirrio-${version}.${ext}"
-  },
   "devDependencies": {
-    "electron": "45.8.2",
-    "electron-builder": "26.18.0",
-    "lucide": "1.96.0",
-    "prettier": "3.10.3"
-  },
-  "overrides": {
-    "tar": "8.2.0",
-    "minimatch": "11.0.22",
-    "semver": "7.8.6"
+    "prettier": "3.10.3",
+    "puppeteer-core": "26.3.0"
   }
 }
