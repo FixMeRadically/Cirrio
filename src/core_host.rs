@@ -15,8 +15,16 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, RoundRect,
+        SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT, TRANSPARENT,
+    },
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::SetProcessDpiAwarenessContext, WindowsAndMessaging::*},
+    UI::{
+        Controls::{DRAWITEMSTRUCT, ODT_BUTTON},
+        HiDpi::SetProcessDpiAwarenessContext,
+        WindowsAndMessaging::*,
+    },
 };
 
 const ID_BACK: usize = 101;
@@ -319,23 +327,93 @@ unsafe fn set_text(hwnd: HWND, value: &str) {
     SetWindowTextW(hwnd, value.as_ptr());
 }
 
+fn color(red: u8, green: u8, blue: u8) -> u32 {
+    red as u32 | ((green as u32) << 8) | ((blue as u32) << 16)
+}
+
+unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
+    let active = item.CtlID >= ID_TAB_BASE as u32 && text(item.hwndItem).starts_with('●');
+    let fill = if active {
+        color(215, 229, 248)
+    } else {
+        color(234, 239, 247)
+    };
+    let brush = CreateSolidBrush(fill);
+    RoundRect(
+        item.hDC,
+        item.rcItem.left,
+        item.rcItem.top,
+        item.rcItem.right,
+        item.rcItem.bottom,
+        12,
+        12,
+    );
+    FillRect(item.hDC, &item.rcItem, brush);
+    DeleteObject(brush as _);
+    SetBkMode(item.hDC, TRANSPARENT as i32);
+    SetTextColor(item.hDC, color(27, 38, 59));
+    let caption = wide(&text(item.hwndItem));
+    let mut rect = item.rcItem;
+    DrawTextW(
+        item.hDC,
+        caption.as_ptr(),
+        -1,
+        &mut rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+}
+
+unsafe fn paint_frame(hwnd: HWND) {
+    let mut paint = PAINTSTRUCT::default();
+    let dc = BeginPaint(hwnd, &mut paint);
+    let mut rect = RECT::default();
+    GetClientRect(hwnd, &mut rect);
+    let brush = CreateSolidBrush(color(244, 247, 252));
+    FillRect(dc, &rect, brush);
+    DeleteObject(brush as _);
+    EndPaint(hwnd, &paint);
+}
+
 unsafe fn layout(hwnd: HWND, state: &CoreState) {
     let mut rect = RECT::default();
     GetClientRect(hwnd, &mut rect);
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let _ = MoveWindow(state.address, 140, 42, width - 260, 34, 1);
+    let close_x = (width - 92).max(480);
+    let go_x = (close_x - 98).max(390);
+    let _ = MoveWindow(state.address, 140, 48, (go_x - 154).max(180), 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_BACK as i32), 12, 48, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_FORWARD as i32), 50, 48, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_RELOAD as i32), 88, 48, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_NEW_TAB as i32), 126, 48, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_GO as i32), go_x, 48, 88, 34, 1);
+    let _ = MoveWindow(
+        GetDlgItem(hwnd, ID_CLOSE_TAB as i32),
+        close_x,
+        48,
+        80,
+        34,
+        1,
+    );
     let _ = SetWindowPos(
         state.content,
         std::ptr::null_mut(),
         0,
-        84,
+        92,
         width,
         (height - 84).max(1),
         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
     );
+    let tab_width = ((width - 24) / state.tab_buttons.len().max(1) as i32).clamp(100, 180);
     for (index, button) in state.tab_buttons.iter().enumerate() {
-        let _ = MoveWindow(*button, 12 + index as i32 * 150, 6, 140, 30, 1);
+        let _ = MoveWindow(
+            *button,
+            12 + index as i32 * tab_width,
+            8,
+            tab_width - 6,
+            32,
+            1,
+        );
     }
 }
 
@@ -395,6 +473,16 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            paint_frame(hwnd);
+        }
+        WM_DRAWITEM => {
+            let item = &*(lparam as *const DRAWITEMSTRUCT);
+            if item.CtlType == ODT_BUTTON {
+                draw_button(item);
+                return 1;
+            }
+        }
         WM_SIZE => {
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
@@ -646,7 +734,7 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
                 42,
                 if id == ID_GO { 90 } else { 28 },
                 34,
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 instance,
             );
         }
@@ -668,7 +756,7 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
                 6,
                 140,
                 30,
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 instance,
             ));
         }
