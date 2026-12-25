@@ -545,6 +545,7 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
         .arg(format!("--user-data-dir={}", profile.display()))
         .args([
             "--app=about:blank",
+            "--kiosk",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-extensions",
@@ -615,10 +616,11 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             let _ = process.kill();
             return Err("Не удалось создать окно Cirrio Core".into());
         }
+        let initial_address = state_address(&controller);
         let address = add_control(
             hwnd,
             "EDIT",
-            "https://cirrio.local/",
+            &initial_address,
             ID_ADDRESS,
             140,
             42,
@@ -705,4 +707,14 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
         drop(state);
     }
     Ok(())
+}
+
+fn state_address(controller: &BrowserController<ChromiumEngine>) -> String {
+    controller
+        .snapshot()
+        .tabs
+        .iter()
+        .find(|tab| tab.id == controller.active())
+        .map(|tab| tab.url.as_str().to_string())
+        .unwrap_or_else(|| "about:blank".into())
 }
