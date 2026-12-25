@@ -50,6 +50,8 @@ pub struct BrowserController<E> {
 struct TabState {
     view: TabView,
     request: u64,
+    history: Vec<Url>,
+    history_index: usize,
 }
 
 impl<E: EngineHost> BrowserController<E> {
@@ -62,13 +64,15 @@ impl<E: EngineHost> BrowserController<E> {
             TabState {
                 view: TabView {
                     id,
-                    url: home,
+                    url: home.clone(),
                     title: "Новая вкладка".into(),
                     loading: true,
                     can_back: false,
                     can_forward: false,
                 },
                 request: 1,
+                history: vec![home.clone()],
+                history_index: 0,
             },
         );
         Ok(Self {
@@ -99,13 +103,15 @@ impl<E: EngineHost> BrowserController<E> {
             TabState {
                 view: TabView {
                     id,
-                    url: home,
+                    url: home.clone(),
                     title: "Новая вкладка".into(),
                     loading: true,
                     can_back: false,
                     can_forward: false,
                 },
                 request: 1,
+                history: vec![home.clone()],
+                history_index: 0,
             },
         );
         self.active = id;
@@ -136,21 +142,46 @@ impl<E: EngineHost> BrowserController<E> {
         let tab = self.tabs.get_mut(&id).ok_or(EngineError::Unavailable)?;
         tab.request += 1;
         self.engine.navigate(id, &url)?;
+        tab.history.truncate(tab.history_index + 1);
+        tab.history.push(url.clone());
+        tab.history_index = tab.history.len() - 1;
         tab.view.title = url
             .host_str()
             .map(str::to_string)
             .unwrap_or_else(|| "Новая вкладка".into());
         tab.view.url = url;
         tab.view.loading = false;
+        tab.view.can_back = tab.history_index > 0;
+        tab.view.can_forward = false;
         Ok(tab.request)
     }
 
     pub fn back(&mut self, id: TabId) -> Result<(), EngineError> {
-        self.engine.back(id)
+        let tab = self.tabs.get_mut(&id).ok_or(EngineError::Unavailable)?;
+        if tab.history_index == 0 {
+            return Ok(());
+        }
+        self.engine.back(id)?;
+        tab.history_index -= 1;
+        tab.view.url = tab.history[tab.history_index].clone();
+        tab.view.title = tab.view.url.host_str().unwrap_or("Новая вкладка").into();
+        tab.view.can_back = tab.history_index > 0;
+        tab.view.can_forward = tab.history_index + 1 < tab.history.len();
+        Ok(())
     }
 
     pub fn forward(&mut self, id: TabId) -> Result<(), EngineError> {
-        self.engine.forward(id)
+        let tab = self.tabs.get_mut(&id).ok_or(EngineError::Unavailable)?;
+        if tab.history_index + 1 >= tab.history.len() {
+            return Ok(());
+        }
+        self.engine.forward(id)?;
+        tab.history_index += 1;
+        tab.view.url = tab.history[tab.history_index].clone();
+        tab.view.title = tab.view.url.host_str().unwrap_or("Новая вкладка").into();
+        tab.view.can_back = tab.history_index > 0;
+        tab.view.can_forward = tab.history_index + 1 < tab.history.len();
+        Ok(())
     }
 
     pub fn reload(&mut self, id: TabId) -> Result<(), EngineError> {
@@ -256,5 +287,27 @@ mod tests {
             false,
         ));
         assert_eq!(browser.snapshot().tabs[0].title, "two");
+    }
+
+    #[test]
+    fn keeps_address_state_in_sync_with_history_commands() {
+        let mut browser = BrowserController::new(FakeEngine::default(), home()).unwrap();
+        let tab = browser.active();
+        browser
+            .navigate(tab, Url::parse("https://one.example/").unwrap())
+            .unwrap();
+        browser
+            .navigate(tab, Url::parse("https://two.example/").unwrap())
+            .unwrap();
+        browser.back(tab).unwrap();
+        assert_eq!(
+            browser.snapshot().tabs[0].url.as_str(),
+            "https://one.example/"
+        );
+        browser.forward(tab).unwrap();
+        assert_eq!(
+            browser.snapshot().tabs[0].url.as_str(),
+            "https://two.example/"
+        );
     }
 }

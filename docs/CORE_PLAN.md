@@ -9,6 +9,12 @@
 
 ## Stage 1 acceptance
 
+Current implementation status is tracked on the `core` branch. The ordinary
+Cirrio entry point and installer now start the Core host. The old shell is not
+compiled into the main binary. The remaining acceptance gap is replacing the
+out-of-process Chromium adapter with an embeddable engine and adding automated
+visual regression coverage for resize and navigation repainting.
+
 The first Core build is complete when a clean profile can do all of the
 following from one Cirrio window.
 

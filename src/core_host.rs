@@ -255,6 +255,56 @@ struct CoreState {
     content: HWND,
     address: HWND,
     tab_buttons: Vec<HWND>,
+    tabs_path: PathBuf,
+}
+
+fn error_url(message: &str) -> url::Url {
+    let escaped = message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    let encoded = format!(
+        "data:text/html,%3Cmeta%20charset=utf-8%3E%3Cbody%20style=font-family:system-ui;padding:48px%3E%3Ch1%3ECirrio%3C/h1%3E%3Cp%3E{escaped}%3C/p%3E%3C/body%3E"
+    );
+    url::Url::parse(&encoded).unwrap_or_else(|_| url::Url::parse("about:blank").unwrap())
+}
+
+fn read_saved_tabs(path: &Path) -> (Vec<url::Url>, usize) {
+    let Ok(data) = fs::read(path) else {
+        return (Vec::new(), 0);
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&data) else {
+        return (Vec::new(), 0);
+    };
+    let tabs = value["tabs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tab| tab["url"].as_str())
+        .filter_map(|value| url::Url::parse(value).ok())
+        .filter(|value| matches!(value.scheme(), "http" | "https" | "about"))
+        .collect::<Vec<_>>();
+    let active = value["active"].as_u64().unwrap_or(0) as usize;
+    let active = active.min(tabs.len().saturating_sub(1));
+    (tabs, active)
+}
+
+fn write_saved_tabs(state: &CoreState) {
+    let snapshot = state.controller.snapshot();
+    let value = json!({
+        "active": snapshot.tabs.iter().position(|tab| tab.id == snapshot.active).unwrap_or(0),
+        "tabs": snapshot.tabs.iter().map(|tab| json!({
+            "url": tab.url.as_str(),
+            "title": tab.title,
+        })).collect::<Vec<_>>(),
+    });
+    if let Ok(data) = serde_json::to_vec_pretty(&value) {
+        let temporary = state.tabs_path.with_extension("json.part");
+        if fs::write(&temporary, data).is_ok() {
+            let _ = fs::rename(temporary, &state.tabs_path);
+        }
+    }
 }
 
 unsafe fn text(hwnd: HWND) -> String {
@@ -275,7 +325,15 @@ unsafe fn layout(hwnd: HWND, state: &CoreState) {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     let _ = MoveWindow(state.address, 140, 42, width - 260, 34, 1);
-    let _ = MoveWindow(state.content, 0, 84, width, (height - 84).max(1), 0);
+    let _ = SetWindowPos(
+        state.content,
+        std::ptr::null_mut(),
+        0,
+        84,
+        width,
+        (height - 84).max(1),
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+    );
     for (index, button) in state.tab_buttons.iter().enumerate() {
         let _ = MoveWindow(*button, 12 + index as i32 * 150, 6, 140, 30, 1);
     }
@@ -356,9 +414,16 @@ unsafe extern "system" fn window_proc(
                         } else {
                             format!("https://{input}")
                         };
-                        url::Url::parse(&candidate)
-                            .map_err(|e| EngineError::NavigationFailed(e.to_string()))
-                            .and_then(|url| state.controller.navigate(active, url).map(|_| ()))
+                        match url::Url::parse(&candidate) {
+                            Ok(url) => state.controller.navigate(active, url).map(|_| ()),
+                            Err(error) => state
+                                .controller
+                                .navigate(
+                                    active,
+                                    error_url(&format!("Некорректный адрес: {error}")),
+                                )
+                                .map(|_| ()),
+                        }
                     }
                     ID_BACK => state.controller.back(active),
                     ID_FORWARD => state.controller.forward(active),
@@ -401,11 +466,9 @@ unsafe extern "system" fn window_proc(
                     _ => Ok(()),
                 };
                 if result.is_err() {
-                    MessageBoxW(
-                        hwnd,
-                        wide("Не удалось выполнить навигацию").as_ptr(),
-                        wide("Cirrio Core").as_ptr(),
-                        MB_OK | MB_ICONERROR,
+                    let _ = state.controller.navigate(
+                        active,
+                        error_url("Страница не ответила. Проверь соединение и повтори попытку."),
                     );
                 }
                 let current = state.controller.snapshot();
@@ -415,12 +478,24 @@ unsafe extern "system" fn window_proc(
                 sync_tabs(hwnd, state);
             }
         }
+        WM_TIMER => {
+            if wparam == 1 {
+                if let Some(state) =
+                    (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
+                {
+                    if state.process.try_wait().ok().flatten().is_some() {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+        }
         WM_CLOSE => {
             DestroyWindow(hwnd);
         }
         WM_DESTROY => {
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
+                write_saved_tabs(state);
                 let _ = state.process.kill();
             }
             PostQuitMessage(0);
@@ -455,7 +530,7 @@ fn find_content_window(pid: u32) -> Option<HWND> {
     (!search.result.is_null()).then_some(search.result)
 }
 
-pub fn start(root: &Path) -> Result<(), String> {
+pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
     unsafe {
         SetProcessDpiAwarenessContext(-4isize as _);
     }
@@ -482,16 +557,34 @@ pub fn start(root: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let endpoint = Devtools::discover(port)?;
     let content = find_content_window(process.id()).ok_or("Не найдено окно Chromium")?;
-    let controller = BrowserController::new(
+    let tabs_path = profile.join("tabs.json");
+    let (saved_tabs, saved_active) = read_saved_tabs(&tabs_path);
+    let home = initial
+        .filter(|value| !value.starts_with('-'))
+        .and_then(|value| url::Url::parse(value).ok())
+        .or_else(|| saved_tabs.first().cloned())
+        .unwrap_or_else(|| url::Url::parse("about:blank").unwrap());
+    let mut controller = BrowserController::new(
         ChromiumEngine {
             devtools: Devtools {
                 endpoint,
                 next_id: 1,
             },
         },
-        url::Url::parse("https://cirrio.local/").unwrap(),
+        home,
     )
     .map_err(|e| format!("Core engine: {e:?}"))?;
+    if initial.is_none() {
+        for tab in saved_tabs.iter().skip(1) {
+            let _ = controller.new_tab(tab.clone());
+        }
+        if let Some(tab) = controller.snapshot().tabs.get(saved_active) {
+            let id = tab.id;
+            let url = tab.url.clone();
+            controller.select_tab(id);
+            let _ = controller.navigate(id, url);
+        }
+    }
 
     unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
@@ -561,6 +654,7 @@ pub fn start(root: &Path) -> Result<(), String> {
             content,
             address,
             tab_buttons: Vec::new(),
+            tabs_path,
         });
         for index in 0..8 {
             state.tab_buttons.push(add_control(
@@ -581,13 +675,28 @@ pub fn start(root: &Path) -> Result<(), String> {
         SetWindowLongPtrW(
             content,
             GWL_STYLE,
-            (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN) as isize,
+            (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as isize,
+        );
+        SetWindowPos(
+            content,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_FRAMECHANGED
+                | SWP_NOREDRAW,
         );
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state) as *mut _ as isize);
         ShowWindow(hwnd, SW_SHOW);
         layout(hwnd, &state);
         sync_tabs(hwnd, &state);
         ShowWindow(content, SW_SHOW);
+        SetTimer(hwnd, 1, 500, None);
         let mut message = MSG::default();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&message);

@@ -12,10 +12,8 @@ mod core;
 mod core_host;
 mod packages;
 mod private;
-mod shell;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const HIDDEN: u32 = 0x08000000;
-const ID: &str = "doidfhhojjfphbjglecbgonpmcajgeob";
 const ORIGIN: &str = "chrome-extension://doidfhhojjfphbjglecbgonpmcajgeob/";
 const ENGINE: &str = "chrome.exe";
 fn local() -> Result<PathBuf> {
@@ -27,8 +25,7 @@ fn browser(root: &Path, profile: &Path) -> Result<Command> {
         fs::create_dir_all(profile.join("Default"))?;
         let defaults = json!({
         "browser":{"check_default_browser":false,"show_home_button":true},
-        "homepage":format!("{ORIGIN}index.html"),"homepage_is_newtabpage":true,
-        "extensions":{"pinned_extensions":[packages::SHAZAM,packages::VOT,ID]},
+        "homepage":"about:blank","homepage_is_newtabpage":true,
         "credentials_enable_service":false,
         "profile":{"default_content_setting_values":{"notifications":2,"geolocation":2,"media_stream_mic":2,"media_stream_camera":2,"automatic_downloads":2}},
         "webrtc":{"ip_handling_policy":"disable_non_proxied_udp"},
@@ -48,15 +45,6 @@ fn browser(root: &Path, profile: &Path) -> Result<Command> {
             "--disable-search-engine-choice-screen",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         ]);
-    Ok(c)
-}
-fn normal(root: &Path, profile: &Path) -> Result<Command> {
-    let mut c = browser(root, profile)?;
-    let paths = ["ui", "shazam", "vot"].map(|p| root.join(p).to_string_lossy().to_string());
-    if paths.iter().any(|p| p.contains(',')) {
-        return Err("Путь к программе не должен содержать запятую".into());
-    }
-    c.arg(format!("--load-extension={}", paths.join(",")));
     Ok(c)
 }
 fn cleanup_old_versions(root: &Path) {
@@ -181,19 +169,18 @@ fn run() -> Result<()> {
             )?;
         }
         Some("--tor-test") => private::run(root, "obfs4", "", true)?,
-        Some("--ui-test") => shell::start(
-            root,
-            &root.join(format!("frame-test-{}", std::process::id())),
-            None,
-            true,
-        )?,
+        Some("--ui-test") => {
+            #[cfg(windows)]
+            core_host::start(root, None)?;
+        }
         Some("--tor") => private::run(root, "auto", "", false)?,
         Some("--core") => {
             #[cfg(windows)]
-            core_host::start(root)?;
+            core_host::start(root, None)?;
         }
         _ => {
-            shell::start(root, &local()?.join("Profile"), first, false)?;
+            #[cfg(windows)]
+            core_host::start(root, first)?;
         }
     }
     Ok(())
