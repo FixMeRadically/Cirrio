@@ -121,6 +121,67 @@ async function run() {
       { timeout: 8000 },
     )
     console.log('Cirrio, extensions and import OK')
+    const boot = await browser.newPage()
+    const key = 'Cirrio' + '1'.repeat(24)
+    await boot.goto(home + 'launch.html?test=1&key=' + key)
+    console.log('boot', await boot.title())
+    const ctrl = await (
+      await browser.waitForTarget(
+        (t) =>
+          t.url().includes('index.html?') && t.url().includes('key=' + key),
+        { timeout: 8000 },
+      )
+    ).page()
+    ctrl.setDefaultTimeout(7500)
+    ctrl.on('pageerror', (err) => console.error('Frame error', err))
+    await ctrl.setViewport({ width: 1400, height: 840 })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    console.log(
+      await ctrl.evaluate(() => [
+        document.title,
+        document.body.innerText.slice(0, 200),
+      ]),
+    )
+    await ctrl.waitForSelector('.frame .tab.active')
+    await ctrl.screenshot({ path: '.local/toolbar.png' })
+    await ctrl.click('#address')
+    await ctrl.keyboard.type(url + '/one')
+    await ctrl.keyboard.press('Enter')
+    await boot.waitForSelector('a', { timeout: 6000 })
+    await boot.click('a')
+    await ctrl.waitForFunction(() =>
+      document.querySelector('#address').value.endsWith('/two'),
+    )
+    await ctrl.click('#nav button:first-child')
+    await ctrl.waitForFunction(() =>
+      document.querySelector('#address').value.endsWith('/one'),
+    )
+    await ctrl.click('#nav button:nth-child(2)')
+    await ctrl.waitForFunction(() =>
+      document.querySelector('#address').value.endsWith('/two'),
+    )
+    await ctrl.click('#barEnd button[title^="Закладка"]')
+    await ctrl.waitForFunction(
+      () =>
+        document.querySelector('#barEnd button[title^="Закладка"] svg').style
+          .fill === 'currentcolor',
+    )
+    await ctrl.click('[data-panel="menu"]')
+    await ctrl.waitForSelector('aside .entry')
+    await ctrl.screenshot({ path: '.local/menu.png' })
+    await ctrl.click('.newButtons button')
+    await ctrl.waitForFunction(
+      () =>
+        document.querySelector('.tab.active span').textContent ===
+        'Новая вкладка',
+    )
+    await ctrl.click('.tab.active button')
+    await ctrl.waitForFunction(() =>
+      document.querySelector('#address').value.endsWith('/two'),
+    )
+    console.log(
+      'Frame, navigation, bookmarks, menu, tab creation and closing OK',
+    )
   } finally {
     await browser.close()
   }

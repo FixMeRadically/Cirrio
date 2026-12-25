@@ -9,6 +9,7 @@ use std::{
 };
 mod packages;
 mod private;
+mod shell;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const HIDDEN: u32 = 0x08000000;
 const ID: &str = "doidfhhojjfphbjglecbgonpmcajgeob";
@@ -46,20 +47,13 @@ fn browser(root: &Path, profile: &Path) -> Result<Command> {
         ]);
     Ok(c)
 }
-fn normal(root: &Path, profile: &Path, target: Option<&str>) -> Result<Command> {
+fn normal(root: &Path, profile: &Path) -> Result<Command> {
     let mut c = browser(root, profile)?;
     let paths = ["ui", "shazam", "vot"].map(|p| root.join(p).to_string_lossy().to_string());
     if paths.iter().any(|p| p.contains(',')) {
         return Err("Путь к программе не должен содержать запятую".into());
     }
     c.arg(format!("--load-extension={}", paths.join(",")));
-    let start = format!("{ORIGIN}index.html");
-    if let Some(s) = target {
-        let url = cirrio::web(s).ok_or("Только HTTP и HTTPS")?;
-        c.arg(url.as_str());
-    } else {
-        c.arg(start);
-    }
     Ok(c)
 }
 fn read_message() -> Result<Value> {
@@ -132,9 +126,15 @@ fn run() -> Result<()> {
             )?;
         }
         Some("--tor-test") => private::run(root, "obfs4", "", true)?,
+        Some("--ui-test") => shell::start(
+            root,
+            &root.join(format!("frame-test-{}", std::process::id())),
+            None,
+            true,
+        )?,
         Some("--tor") => private::run(root, "auto", "", false)?,
         _ => {
-            normal(root, &local()?.join("Profile"), first)?.spawn()?;
+            shell::start(root, &local()?.join("Profile"), first, false)?;
         }
     }
     Ok(())
@@ -144,7 +144,7 @@ fn main() {
         let message = format!("Cirrio • {e}");
         if matches!(
             env::args().nth(1).as_deref(),
-            Some("--prepare" | "--tor-test" | "--register")
+            Some("--ui-test" | "--prepare" | "--tor-test" | "--register")
         ) {
             eprintln!("{message}");
             if let Ok(exe) = env::current_exe() {

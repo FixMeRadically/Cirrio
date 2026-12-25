@@ -68,6 +68,12 @@ function toast(s) {
   timer = setTimeout(() => (n.hidden = true), 3200)
 }
 const popup = document.body.classList.contains('popup')
+const frameParams = new URLSearchParams(location.search)
+const framed =
+  !popup &&
+  frameParams.has('content') &&
+  /^Cirrio[a-f0-9]{24}$/.test(frameParams.get('key'))
+let frame = null
 const native = (cmd) =>
   chrome.runtime.sendNativeMessage('io.cirrio.browser', { cmd }).then((r) => {
     if (r.error) throw Error(r.error)
@@ -92,7 +98,8 @@ async function send(name, data) {
   try {
     if (name === 'go') {
       const url = await resolve(data.value, data.engine)
-      if (popup) await chrome.tabs.create({ url })
+      if (frame) await frame.navigate(url)
+      else if (popup) await chrome.tabs.create({ url })
       else location.assign(url)
     }
     if (name === 'sleep') {
@@ -113,7 +120,15 @@ async function send(name, data) {
       return count
     }
     if (name === 'extract') {
-      const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
+      const [t] = await chrome.tabs.query({
+        active: true,
+        ...(frame ? { windowId: frame.id } : { currentWindow: true }),
+      })
+      if (frame && /^https?:/.test(t.url || '')) {
+        const origin = new URL(t.url).origin + '/*'
+        if (!(await chrome.permissions.request({ origins: [origin] })))
+          throw Error('Для извлечения текста нужен доступ к странице')
+      }
       if (!/^https?:/.test(t.url || ''))
         throw Error('Открой сайт и нажми значок Cirrio')
       const [r] = await chrome.scripting.executeScript({
@@ -722,7 +737,7 @@ function assistant(n) {
       'Проверь фрагмент перед отправкой или скопируй его для чата. Сокращение выбирает предложения по ключевым словам без обращения к сети.',
     ),
     l,
-    popup ? row(get, copy) : row(copy),
+    popup || frame ? row(get, copy) : row(copy),
     compact,
     q,
     row(
@@ -734,8 +749,15 @@ function assistant(n) {
     out,
   )
 }
-const openTab = (url) =>
-  chrome.tabs.create({ url }).catch((e) => toast(e.message))
+const openTab = (url) => {
+  if (frame) {
+    if ($('dialog').open) $('dialog').close()
+    render('')
+  }
+  return chrome.tabs
+    .create({ url, ...(frame ? { windowId: frame.id } : {}) })
+    .catch((e) => toast(e.message))
+}
 const importData = () => openTab('chrome://settings/importData')
 const setDefault = () =>
   native('default').catch(() => openTab('chrome://settings/defaultBrowser'))
@@ -863,7 +885,8 @@ function render(name) {
   aside.hidden = !name
   if (!popup) {
     $('main').style.setProperty('--side', name ? '366px' : '0px')
-    $('#tools').replaceChildren(...tools())
+    if (frame) frame.layout()
+    else $('#tools').replaceChildren(...tools())
   }
   aside.replaceChildren()
   if (!name) return
@@ -924,5 +947,5 @@ else {
   }
   draw()
   render('')
-  if (!localStorage.getItem('welcome-2')) welcome()
+  if (!framed && !localStorage.getItem('welcome-2')) welcome()
 }

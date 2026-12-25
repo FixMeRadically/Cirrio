@@ -8,9 +8,11 @@
     />
     <title>Cirrio</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="frame.css" />
     <script defer src="icons.js"></script>
     <script defer src="grid.js"></script>
     <script defer src="app.js"></script>
+    <script defer src="frame.js"></script>
   </head>
   <body>
     <div class="wall">
@@ -32,9 +34,31 @@
         >Cirrio
       </button>
 
+      <nav id="tabs" class="glass" hidden></nav>
       <div class="drag"></div>
       <div class="glass" id="tools"></div>
+      <div id="system" hidden></div>
     </header>
+    <section id="bar" class="glass" hidden>
+      <div id="nav"></div>
+      <form id="url">
+        <button
+          id="site"
+          type="button"
+          class="icon"
+          title="О странице"
+        ></button>
+        <input
+          id="address"
+          placeholder="Поиск или адрес сайта"
+          aria-label="Адрес или поиск"
+          autocomplete="off"
+          spellcheck="false"
+          dir="ltr"
+        />
+      </form>
+      <div id="barEnd"></div>
+    </section>
 
     <main>
       <div id="board"></div>
