@@ -39,7 +39,8 @@ fn request(url: &str, start: u64) -> Result<ureq::http::Response<ureq::Body>> {
     let mut req = agent
         .get(url)
         .header("User-Agent", "Cirrio/0.2")
-        .header("Accept", "application/octet-stream");
+        .header("Accept", "application/octet-stream")
+        .header("Cache-Control", "no-cache");
     if start > 0 {
         req = req.header("Range", format!("bytes={start}-"))
     }
@@ -191,7 +192,15 @@ pub fn update(dir: &Path, install: bool) -> Result<Value> {
     let m: Value = if install {
         serde_json::from_slice(&fs::read(dir.join("ready.json"))?)?
     } else {
-        serde_json::from_reader(get(&format!("{BASE}/latest/download/cirrio.json"))?.take(4096))?
+        serde_json::from_reader(
+            get(&format!(
+                "{BASE}/latest/download/cirrio.json?ts={}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs()
+            ))?
+            .take(4096),
+        )?
     };
     let (v, sha) = verify(&m)?;
     if version(v) <= version(env!("CARGO_PKG_VERSION")) {

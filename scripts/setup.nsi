@@ -36,8 +36,6 @@ ShowInstDetails nevershow
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Cirrio готов"
 !define MUI_FINISHPAGE_TEXT "Всё установлено.$\r$\n$\r$\nНажми «Настроить» на новой вкладке, чтобы изменить сетку. Кнопка со щитом открывает настройки сети Tor."
-!define MUI_FINISHPAGE_RUN "${ROOT}\Cirrio.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Открыть Cirrio"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -47,18 +45,10 @@ Function welcome
  SendMessage $0 ${WM_SETTEXT} 0 "STR:Установить"
 FunctionEnd
 Function CleanupOldVersions
- FindFirst $0 $1 "$INSTDIR\app-*"
- loop:
-  ${If} $0 == ""
-   Goto done
-  ${EndIf}
-  ${If} $0 != "app-${VERSION}"
-   RMDir /r "$INSTDIR\$0"
-  ${EndIf}
-  FindNext $0 $1
-  Goto loop
- done:
- FindClose $1
+ RMDir /r "$INSTDIR\app-0.1.0"
+ RMDir /r "$INSTDIR\app-0.2.0"
+ RMDir /r "$INSTDIR\app-0.2.1"
+ RMDir /r "$INSTDIR\app-0.2.2"
 FunctionEnd
 !macro prepare NAME TEXT
  DetailPrint "${TEXT}"

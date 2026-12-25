@@ -19,8 +19,14 @@ async function schedule() {
     periodInMinutes: 360,
   })
 }
-chrome.runtime.onInstalled.addListener(schedule)
-chrome.runtime.onStartup.addListener(schedule)
+chrome.runtime.onInstalled.addListener(async () => {
+  await schedule()
+  check()
+})
+chrome.runtime.onStartup.addListener(async () => {
+  await schedule()
+  check()
+})
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === 'updates') check()
 })
