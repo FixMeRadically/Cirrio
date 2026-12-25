@@ -31,6 +31,19 @@ body > :not(.wall) {
   position: relative;
   z-index: 1;
 }
+body.frame::after {
+  content: '';
+  position: fixed;
+  z-index: 4;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 54px;
+  pointer-events: none;
+  background: var(--solid);
+  opacity: 0.92;
+  border-top: 1px solid var(--line);
+}
 body.dark {
   --ink: #f4f5ff;
   --soft: #c7cdd8;

@@ -212,6 +212,11 @@ unsafe fn raise_ui(ui: HWND) {
         );
     }
 }
+unsafe fn rename_window(h: HWND) {
+    if !h.is_null() && IsWindow(h) != 0 && title(h) != "Cirrio" {
+        SetWindowTextW(h, wide("Cirrio").as_ptr());
+    }
+}
 unsafe extern "system" fn wnd(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Frame;
     match msg {
@@ -379,9 +384,29 @@ unsafe fn run(mut search: Search, trace: bool) -> Result<()> {
         raise_ui(f.ui.view);
         if f.mode == "home" {
             ShowWindow(f.pages.view, SW_HIDE);
+            SetWindowPos(
+                f.pages.view,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+            );
         } else {
             ShowWindow(f.pages.view, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                f.pages.view,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
+        rename_window(f.ui.view);
+        rename_window(f.pages.view);
         if trace && begin.elapsed().as_millis() % 350 < 70 {
             for v in [&f.ui, &f.pages] {
                 let r = rect(v.view);
