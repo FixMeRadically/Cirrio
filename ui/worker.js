@@ -1,5 +1,29 @@
 const host = 'io.cirrio.browser'
 let connection
+const launchReloads = new Set()
+const launchFrames = new Set()
+const launchUrl = chrome.runtime.getURL('launch.html?')
+
+async function openFrame(tab) {
+  if (!tab.url?.startsWith(launchUrl)) return
+  const params = new URL(tab.url).searchParams
+  const key = params.get('key')
+  if (!/^Cirrio[a-f0-9]{24}$/.test(key) || launchFrames.has(key)) return
+  launchFrames.add(key)
+  const frame = new URL(chrome.runtime.getURL('index.html'))
+  frame.searchParams.set('key', key)
+  frame.searchParams.set('content', tab.windowId)
+  frame.searchParams.set('start', tab.id)
+  try {
+    await chrome.windows.create({
+      type: 'popup',
+      url: frame.href,
+      focused: false,
+    })
+  } catch {
+    launchFrames.delete(key)
+  }
+}
 const storeTor = (tor) => chrome.storage.session.set({ tor })
 async function check() {
   try {
@@ -27,6 +51,19 @@ chrome.runtime.onStartup.addListener(async () => {
   await schedule()
   check()
 })
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  openFrame(tab)
+  if (
+    change.status === 'complete' &&
+    tab.url?.startsWith(chrome.runtime.getURL('launch.html?')) &&
+    !launchReloads.has(tabId)
+  ) {
+    launchReloads.add(tabId)
+    chrome.tabs.reload(tabId)
+  }
+})
+chrome.tabs.onCreated.addListener(openFrame)
+chrome.tabs.query({}).then((tabs) => tabs.forEach(openFrame))
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === 'updates') check()
 })

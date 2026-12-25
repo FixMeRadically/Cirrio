@@ -39,7 +39,8 @@ unsafe extern "system" fn find(h: HWND, data: LPARAM) -> i32 {
         return 1;
     }
     let t = title(h);
-    if !t.starts_with(&s.key) {
+    let launch = t.contains(&format!("launch.html?key={}", s.key));
+    if !t.starts_with(&s.key) && !launch {
         return 1;
     }
     let mut pid = 0;
@@ -53,7 +54,7 @@ unsafe extern "system" fn find(h: HWND, data: LPARAM) -> i32 {
     let ok = QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len);
     CloseHandle(proc);
     if ok != 0 && Path::new(&String::from_utf16_lossy(&buf[..len as usize])) == s.exe {
-        if t[s.key.len()..].starts_with("web") {
+        if t.starts_with(&format!("{}web", s.key)) || launch {
             s.pages = h
         }
         if t[s.key.len()..].starts_with("ui") {
@@ -439,7 +440,7 @@ pub fn start(root: &Path, profile: &Path, target: Option<&str>, test: bool) -> R
     }
     cmd.args([
         "--new-window",
-        "--window-position=-12000,0",
+        "--window-position=0,0",
         "--window-size=1280,820",
     ])
     .arg(launch.as_str())

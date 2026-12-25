@@ -162,7 +162,7 @@ fn run() -> Result<()> {
     match first {
         Some(ORIGIN) => {
             if let Err(e) = host(root) {
-                reply(json!({"error":e.to_string()}))?;
+                let _ = reply(json!({"error":e.to_string()}));
             }
         }
         Some("--prepare") => {
@@ -196,7 +196,7 @@ fn main() {
         let message = format!("Cirrio • {e}");
         if matches!(
             env::args().nth(1).as_deref(),
-            Some("--ui-test" | "--prepare" | "--tor-test" | "--register")
+            Some(ORIGIN | "--ui-test" | "--prepare" | "--tor-test" | "--register")
         ) {
             eprintln!("{message}");
             if let Ok(exe) = env::current_exe() {

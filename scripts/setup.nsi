@@ -49,6 +49,8 @@ Function CleanupOldVersions
  RMDir /r "$INSTDIR\app-0.2.0"
  RMDir /r "$INSTDIR\app-0.2.1"
  RMDir /r "$INSTDIR\app-0.2.2"
+ RMDir /r "$INSTDIR\app-0.2.3"
+ RMDir /r "$INSTDIR\app-0.2.4"
 FunctionEnd
 !macro prepare NAME TEXT
  DetailPrint "${TEXT}"
