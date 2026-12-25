@@ -7,6 +7,9 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+mod core;
+#[cfg(windows)]
+mod core_host;
 mod packages;
 mod private;
 mod shell;
@@ -185,6 +188,10 @@ fn run() -> Result<()> {
             true,
         )?,
         Some("--tor") => private::run(root, "auto", "", false)?,
+        Some("--core") => {
+            #[cfg(windows)]
+            core_host::start(root)?;
+        }
         _ => {
             shell::start(root, &local()?.join("Profile"), first, false)?;
         }
@@ -196,7 +203,7 @@ fn main() {
         let message = format!("Cirrio • {e}");
         if matches!(
             env::args().nth(1).as_deref(),
-            Some(ORIGIN | "--ui-test" | "--prepare" | "--tor-test" | "--register")
+            Some(ORIGIN | "--ui-test" | "--prepare" | "--tor-test" | "--register" | "--core")
         ) {
             eprintln!("{message}");
             if let Ok(exe) = env::current_exe() {
