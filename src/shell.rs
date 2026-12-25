@@ -448,7 +448,7 @@ pub fn start(root: &Path, profile: &Path, target: Option<&str>, test: bool) -> R
         run(
             Search {
                 key,
-                exe: root.join("engine/brave.exe"),
+                exe: root.join("engine/chrome.exe"),
                 pages: nil(),
                 ui: nil(),
             },

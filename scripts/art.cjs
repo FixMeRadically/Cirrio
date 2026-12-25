@@ -3,7 +3,7 @@ const path = require('node:path')
 async function make() {
   const { launch } = await import('puppeteer-core')
   const browser = await launch({
-    executablePath: path.resolve('.local/engine/brave.exe'),
+    executablePath: path.resolve('.local/engine/chrome.exe'),
     headless: true,
     pipe: true,
     args: ['--disable-background-networking'],

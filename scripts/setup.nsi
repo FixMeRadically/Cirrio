@@ -25,9 +25,9 @@ ShowInstDetails nevershow
 !define MUI_INSTFILESPAGE_PROGRESSBAR smooth
 !define MUI_WELCOMEPAGE_TITLE "Установка Cirrio"
 !ifdef OFFLINE
- !define MUI_WELCOMEPAGE_TEXT "Установщик включает Brave Chromium, Shazam, [VOT] и клиент Tor.$\r$\n$\r$\nПосле запуска ты сможешь перенести данные и настроить стартовую страницу."
+ !define MUI_WELCOMEPAGE_TEXT "Установщик включает Chromium, Shazam, [VOT] и клиент Tor.$\r$\n$\r$\nПосле запуска ты сможешь перенести данные и настроить стартовую страницу."
 !else
- !define MUI_WELCOMEPAGE_TEXT "Собери свою стартовую страницу из модулей. Для приватного просмотра открой отдельное окно через Tor.$\r$\n$\r$\nВместе с Cirrio установятся Brave Chromium, Shazam и [VOT]. Для загрузки компонентов нужен интернет.$\r$\n$\r$\nДанные из других браузеров можно перенести при первом запуске."
+ !define MUI_WELCOMEPAGE_TEXT "Собери свою стартовую страницу из модулей. Для приватного просмотра открой отдельное окно через Tor.$\r$\n$\r$\nВместе с Cirrio установятся Chromium, Shazam и [VOT]. Для загрузки компонентов нужен интернет.$\r$\n$\r$\nДанные из других браузеров можно перенести при первом запуске."
 !endif
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW welcome
 !insertmacro MUI_PAGE_WELCOME
@@ -45,6 +45,20 @@ ShowInstDetails nevershow
 Function welcome
  GetDlgItem $0 $HWNDPARENT 1
  SendMessage $0 ${WM_SETTEXT} 0 "STR:Установить"
+FunctionEnd
+Function CleanupOldVersions
+ FindFirst $0 $1 "$INSTDIR\app-*"
+ loop:
+  ${If} $0 == ""
+   Goto done
+  ${EndIf}
+  ${If} $0 != "app-${VERSION}"
+   RMDir /r "$INSTDIR\$0"
+  ${EndIf}
+  FindNext $0 $1
+  Goto loop
+ done:
+ FindClose $1
 FunctionEnd
 !macro prepare NAME TEXT
  DetailPrint "${TEXT}"
@@ -73,11 +87,11 @@ Section
  SetOutPath "${ROOT}"
  !ifdef OFFLINE
   SetCompress off
-  File "..\.local\brave.zip"
+  File "..\.local\chromium.zip"
   File "..\.local\shazam.crx"
   File "..\.local\vot.zip"
  !endif
- !insertmacro prepare "engine" "Браузер  /  Brave Chromium  ·  252 МБ"
+ !insertmacro prepare "engine" "Движок  /  Chromium  ·  208 МБ"
  !insertmacro prepare "vot" "Видеоперевод  /  [VOT]"
  !insertmacro prepare "shazam" "Распознавание музыки  /  Shazam"
  DetailPrint "Подключаем службы Cirrio"
@@ -94,7 +108,6 @@ Section
   Return
  ${EndIf}
  SetRegView 64
- WriteRegStr HKCU "Software\BraveSoftware\Brave-Browser\${HOST}" "" "${ROOT}\host.json"
  WriteRegStr HKCU "Software\Google\Chrome\${HOST}" "" "${ROOT}\host.json"
  WriteRegStr HKCU "Software\Classes\CirrioURL" "" "Cirrio"
  WriteRegStr HKCU "Software\Classes\CirrioURL" "URL Protocol" ""
@@ -117,12 +130,12 @@ Section
  CreateShortcut "$DESKTOP\Cirrio.lnk" "${ROOT}\Cirrio.exe"
  CreateShortcut "$SMPROGRAMS\Cirrio.lnk" "${ROOT}\Cirrio.exe"
  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+ Call CleanupOldVersions
 SectionEnd
 
 Section "Uninstall"
  SetShellVarContext current
  SetRegView 64
- DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\${HOST}"
  DeleteRegKey HKCU "Software\Google\Chrome\${HOST}"
  DeleteRegKey HKCU "Software\Classes\CirrioURL"
  DeleteRegKey HKCU "${APPKEY}"

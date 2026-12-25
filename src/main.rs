@@ -14,6 +14,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const HIDDEN: u32 = 0x08000000;
 const ID: &str = "doidfhhojjfphbjglecbgonpmcajgeob";
 const ORIGIN: &str = "chrome-extension://doidfhhojjfphbjglecbgonpmcajgeob/";
+const ENGINE: &str = "chrome.exe";
 fn local() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA")?).join("Cirrio"))
 }
@@ -30,13 +31,12 @@ fn browser(root: &Path, profile: &Path) -> Result<Command> {
         "webrtc":{"ip_handling_policy":"disable_non_proxied_udp"},
         "safebrowsing":{"enabled":true},
         "download":{"prompt_for_download":true},
-        "brave":{"p3a":{"enabled":false},"stats":{"reporting_enabled":false}},
         "dns_prefetching":{"enabled":false},
         "net":{"network_prediction_options":2}
         });
         fs::write(first, serde_json::to_vec(&defaults)?)?;
     }
-    let mut c = Command::new(root.join("engine/brave.exe"));
+    let mut c = Command::new(root.join("engine").join(ENGINE));
     c.arg(format!("--user-data-dir={}", profile.display()))
         .args([
             "--no-first-run",
@@ -55,6 +55,51 @@ fn normal(root: &Path, profile: &Path) -> Result<Command> {
     }
     c.arg(format!("--load-extension={}", paths.join(",")));
     Ok(c)
+}
+fn cleanup_old_versions(root: &Path) {
+    let Some(parent) = root.parent() else { return };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == root || !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with("app-") {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+fn import_bookmarks(source: &str) -> Result<Value> {
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA")?);
+    let relative = match source {
+        "chrome" => PathBuf::from("Google/Chrome/User Data/Default/Bookmarks"),
+        "edge" => PathBuf::from("Microsoft/Edge/User Data/Default/Bookmarks"),
+        "brave" => PathBuf::from("BraveSoftware/Brave-Browser/User Data/Default/Bookmarks"),
+        _ => return Err("Неизвестный источник".into()),
+    };
+    let data: Value = serde_json::from_slice(&fs::read(local.join(relative))?)?;
+    fn walk(node: &Value, out: &mut Vec<Value>) {
+        if node["type"] == "url" {
+            if let (Some(title), Some(url)) = (node["name"].as_str(), node["url"].as_str()) {
+                if matches!(url.split(':').next(), Some("http" | "https")) {
+                    out.push(json!({"title":title,"url":url}));
+                }
+            }
+        }
+        if let Some(children) = node["children"].as_array() {
+            for child in children {
+                walk(child, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&data["roots"], &mut out);
+    Ok(Value::Array(out))
 }
 fn read_message() -> Result<Value> {
     let mut head = [0; 4];
@@ -97,6 +142,7 @@ fn host(root: &Path) -> Result<()> {
             json!(true)
         }
         "check" | "install" => packages::update(&local()?, cmd == "install")?,
+        "import" => import_bookmarks(msg["source"].as_str().unwrap_or(""))?,
         "status" => json!({"version":env!("CARGO_PKG_VERSION")}),
         _ => return Err("Недоступная команда".into()),
     };
@@ -107,6 +153,12 @@ fn run() -> Result<()> {
     let root = exe.parent().unwrap();
     let args: Vec<_> = env::args().skip(1).collect();
     let first = args.first().map(String::as_str);
+    if !matches!(
+        first,
+        Some("--prepare" | "--register" | "--tor-test" | "--ui-test")
+    ) {
+        cleanup_old_versions(&root);
+    }
     match first {
         Some(ORIGIN) => {
             if let Err(e) = host(root) {

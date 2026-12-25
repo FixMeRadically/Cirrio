@@ -15,7 +15,7 @@ async function run() {
   const paths = ['ui', 'shazam', 'vot'].map((s) => path.join(local, s))
   fs.mkdirSync('.local', { recursive: true })
   const browser = await puppeteer.launch({
-    executablePath: path.join(local, 'engine', 'brave.exe'),
+    executablePath: path.join(local, 'engine', 'chrome.exe'),
     headless: true,
     pipe: true,
     timeout: 20000,

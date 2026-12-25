@@ -7,7 +7,7 @@ use std::time::Duration;
 pub const SHAZAM: &str = "mmioliijnhnoblpgimnlajmefafdfilb";
 pub const VOT: &str = "lhcjcppagcbccdfahjleanbanmjeedag";
 const PACKAGES:[(&str,&str,&str,&str);3]=[
- ("engine","brave.zip","https://github.com/brave/brave-browser/releases/download/v1.101.68/brave-v1.101.68-win32-x64.zip","3b0d195a71f5264e5bd22195adc22cd7d97ec1189b217d6e9c1a7b1dab6db891"),
+ ("engine","chromium.zip","https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win64/chrome-win64.zip","15213afbf51b58d415731ad42d53fac7e2151b534c4325c2b14c5899e9ca9f31"),
  ("vot","vot.zip","https://github.com/ilyhalight/voice-over-translation/releases/download/1.12.10/vot-extension-chrome.zip","2a46b7af6b445522c3d9efe6321feec97ed4b261f439a35baae70cf79a03f88a"),
  ("shazam","shazam.crx","https://clients2.google.com/service/update2/crx?response=redirect&prodversion=159.0.0.0&acceptformat=crx3&x=id%3Dmmioliijnhnoblpgimnlajmefafdfilb%26installsource%3Dondemand%26uc","e6596433db464e4e70f5f150a11b3a098f3bb6da550a2da56e25ea1226f61ac1")
 ];
@@ -54,15 +54,10 @@ fn fetch(url: &str, path: &Path, expected: &str) -> Result<()> {
     }
     let tmp = path.with_extension("part");
     let mut last = String::new();
-    for i in 0..5 {
+    for _attempt in 0..5 {
         let attempt = (|| -> Result<()> {
             let offset = fs::metadata(&tmp).map(|m| m.len()).unwrap_or_default();
-            let endpoint = if url == PACKAGES[0].2 && i % 2 == 0 {
-                "https://api.github.com/repos/brave/brave-browser/releases/assets/919550487"
-            } else {
-                url
-            };
-            let res = request(endpoint, offset)?;
+            let res = request(url, offset)?;
             let resume = res.status() == 206 && offset != 0;
             if resume
                 && !res
@@ -124,8 +119,29 @@ pub fn setup(root: &Path, component: &str) -> Result<()> {
     let archive = root.join(file);
     fetch(url, &archive, sum)?;
     let dir = root.join(name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
     let mut zip = zip::ZipArchive::new(BufReader::new(fs::File::open(&archive)?))?;
     zip.extract(&dir)?;
+    if name == "engine" {
+        let nested = dir.join("chrome-win64");
+        if nested.is_dir() {
+            for entry in fs::read_dir(&nested)? {
+                let entry = entry?;
+                let target = dir.join(entry.file_name());
+                if target.exists() {
+                    if target.is_dir() {
+                        fs::remove_dir_all(&target)?;
+                    } else {
+                        fs::remove_file(&target)?;
+                    }
+                }
+                fs::rename(entry.path(), target)?;
+            }
+            fs::remove_dir_all(nested)?;
+        }
+    }
     if name != "engine" && extension_id(&dir)? != if name == "shazam" { SHAZAM } else { VOT } {
         return Err("Неверный ID расширения".into());
     }

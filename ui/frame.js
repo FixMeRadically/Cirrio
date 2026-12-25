@@ -10,7 +10,7 @@ async function startFrame() {
   const blank = chrome.runtime.getURL('blank.html')
   const homeUrl = chrome.runtime.getURL('index.html')
   const isHome = (t) =>
-    [blank, homeUrl, 'chrome://newtab/', 'brave://newtab/'].includes(t.url) ||
+    [blank, homeUrl, 'chrome://newtab/'].includes(t.url) ||
     t.url?.startsWith(chrome.runtime.getURL('launch.html?'))
   const isWeb = (t) => /^https?:\/\//.test(t?.url)
   const bar = $('#address')
@@ -81,6 +81,8 @@ async function startFrame() {
     downloads: ['Download', 'Загрузки'],
     site: ['Shield', 'О странице'],
     tabs: ['Layers3', 'Вкладки'],
+    migration: ['Download', 'Перенос данных'],
+    permissions: ['Shield', 'Разрешения сайтов'],
   })
   const side = (name, fn) => {
     panels[name] = fn
@@ -224,11 +226,7 @@ async function startFrame() {
         ).map((x) => ({ ...x, shape: 'Bookmark' })),
       'Закладок пока нет',
     )
-    n.append(
-      entry('Settings2', 'Управление папками', () =>
-        openTab('chrome://bookmarks/'),
-      ),
-    )
+    n.append(entry('Settings2', 'Управление папками', () => panel('marks')))
   })
   side('tabs', (n) => {
     items(
@@ -314,10 +312,7 @@ async function startFrame() {
         toast('Скопировано')
       }),
       entry('SlidersHorizontal', 'Разрешения сайта', () =>
-        openTab(
-          'chrome://settings/content/siteDetails?site=' +
-            encodeURIComponent(u.origin),
-        ),
+        panel('permissions'),
       ),
       entry('Shield', 'Сертификат и защита сайта', access),
     )
@@ -333,9 +328,7 @@ async function startFrame() {
       text(
         'Озвучка и субтитры доступны в самом плеере на поддерживаемых сайтах.',
       ),
-      entry('Box', 'Управление расширениями', () =>
-        openTab('chrome://extensions/'),
-      ),
+      entry('Box', 'Управление расширениями', () => panel('media')),
     )
   })
   const selectTab = async (t) => {

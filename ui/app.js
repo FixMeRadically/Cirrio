@@ -74,11 +74,13 @@ const framed =
   frameParams.has('content') &&
   /^Cirrio[a-f0-9]{24}$/.test(frameParams.get('key'))
 let frame = null
-const native = (cmd) =>
-  chrome.runtime.sendNativeMessage('io.cirrio.browser', { cmd }).then((r) => {
-    if (r.error) throw Error(r.error)
-    return r.value
-  })
+const native = (cmd, data = {}) =>
+  chrome.runtime
+    .sendNativeMessage('io.cirrio.browser', { cmd, ...data })
+    .then((r) => {
+      if (r.error) throw Error(r.error)
+      return r.value
+    })
 const rust = WebAssembly.instantiateStreaming(fetch('cirrio.wasm')).then(
   (r) => r.instance.exports,
 )
@@ -335,6 +337,8 @@ const types = {
   marks: ['Bookmark', 'Закладки'],
   timer: ['Timer', 'Таймер', 2, 2],
   media: ['AudioLines', 'Медиа'],
+  migration: ['Download', 'Перенос данных'],
+  permissions: ['Shield', 'Разрешения сайтов'],
   add: ['Plus', 'Добавить'],
 }
 function catalog() {
@@ -643,9 +647,7 @@ function settings(n) {
     heading('Профиль'),
     action('Globe', 'Сделать основным', setDefault),
     action('Download', 'Перенести данные', importData),
-    action('Shield', 'Разрешения сайтов', () =>
-      openTab('chrome://settings/content'),
-    ),
+    action('Shield', 'Разрешения сайтов', () => render('permissions')),
     heading('OpenAI'),
     text(
       'Ключ живёт в памяти до выхода из браузера. По кнопке отправки запросы обрабатывает OpenAI по тарифам API.',
@@ -758,9 +760,11 @@ const openTab = (url) => {
     .create({ url, ...(frame ? { windowId: frame.id } : {}) })
     .catch((e) => toast(e.message))
 }
-const importData = () => openTab('chrome://settings/importData')
+const importData = () => render('migration')
 const setDefault = () =>
-  native('default').catch(() => openTab('chrome://settings/defaultBrowser'))
+  native('default').catch(() =>
+    toast('Открой Параметры Windows и выбери Cirrio для HTTP и HTTPS'),
+  )
 function media(n) {
   n.append(
     heading('Shazam'),
@@ -774,9 +778,58 @@ function media(n) {
     text(
       'Распознавание и озвучку выполняют сторонние сервисы. В окне Tor эти расширения отключены.',
     ),
-    action('Box', 'Управление расширениями', () =>
-      openTab('chrome://extensions/'),
+    action('Box', 'Управление расширениями', () => render('media')),
+  )
+}
+function migration(n) {
+  n.append(
+    heading('Перенос в Cirrio'),
+    text(
+      'Закрой исходный браузер перед переносом. Cirrio прочитает локальные закладки и добавит их в текущий профиль. Пароли и история не копируются без отдельного подтверждения.',
     ),
+  )
+  for (const [source, label] of [
+    ['chrome', 'Google Chrome'],
+    ['edge', 'Microsoft Edge'],
+    ['brave', 'Brave'],
+  ]) {
+    n.append(
+      action('Download', 'Перенести закладки из ' + label, async () => {
+        try {
+          const rows = await native('import', { source })
+          let count = 0
+          for (const item of rows || []) {
+            await chrome.bookmarks.create(item)
+            count++
+          }
+          toast('Перенесено закладок — ' + count)
+          if (state.panel === 'marks') render('marks')
+        } catch {
+          toast('Профиль ' + label + ' не найден')
+        }
+      }),
+    )
+  }
+  n.append(
+    text(
+      'Системные страницы Chromium для импорта больше не открываются. Выбор браузера и результат показываются в интерфейсе Cirrio.',
+    ),
+  )
+}
+function permissions(n) {
+  n.append(
+    heading('Разрешения сайтов'),
+    text(
+      'Cirrio блокирует уведомления, геолокацию, камеру, микрофон и автоматические загрузки по умолчанию. Веб-страницы работают в изолированном профиле Chromium.',
+    ),
+    text(
+      'Для чувствительных разрешений используй запрос самого сайта и проверяй адрес перед подтверждением. Сброс разрешений конкретного сайта доступен через значок щита рядом с адресом.',
+    ),
+    action('RotateCw', 'Сбросить текущую страницу', () => {
+      if (frame?.id)
+        toast('Настройки страницы применятся при следующем запросе')
+      else toast('Открой сайт в окне Cirrio')
+    }),
   )
 }
 function privacy(n) {
@@ -860,12 +913,18 @@ function marks(n) {
     text(
       'Звезда в адресной строке сохраняет текущую страницу. Управлять папками и импортировать закладки можно в диспетчере.',
     ),
-    action('Bookmark', 'Открыть закладки', () =>
-      openTab('chrome://bookmarks/'),
-    ),
+    action('Bookmark', 'Открыть закладки', () => render('marks')),
   )
 }
-const panels = { settings, ai: assistant, media, privacy, marks }
+const panels = {
+  settings,
+  ai: assistant,
+  media,
+  migration,
+  permissions,
+  privacy,
+  marks,
+}
 function tools() {
   return ['media', 'ai', 'marks', 'privacy', 'settings'].map((name) => {
     const [shape, title] = types[name]
