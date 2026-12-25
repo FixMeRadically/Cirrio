@@ -199,6 +199,19 @@ impl Frame {
         }
     }
 }
+unsafe fn raise_ui(ui: HWND) {
+    if !ui.is_null() && IsWindow(ui) != 0 {
+        SetWindowPos(
+            ui,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
 unsafe extern "system" fn wnd(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Frame;
     match msg {
@@ -308,15 +321,7 @@ unsafe fn run(mut search: Search, trace: bool) -> Result<()> {
         mode: "home".into(),
     });
     SetWindowLongPtrW(f.ui.view, GWLP_HWNDPARENT, f.pages.view as isize);
-    SetWindowPos(
-        f.ui.view,
-        HWND_TOP,
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-    );
+    raise_ui(f.ui.view);
     SetWindowLongPtrW(parent, GWLP_USERDATA, (&mut *f as *mut Frame) as isize);
     f.layout(parent);
     ShowWindow(parent, if trace { SW_SHOWNOACTIVATE } else { SW_SHOW });
@@ -368,6 +373,15 @@ unsafe fn run(mut search: Search, trace: bool) -> Result<()> {
             }
             last = t;
         }
+        // Chromium can change the owned-window z-order after navigation,
+        // opening a dialog, or showing an internal page. Keep Cirrio's UI
+        // layer above the engine without stealing keyboard focus.
+        raise_ui(f.ui.view);
+        if f.mode == "home" {
+            ShowWindow(f.pages.view, SW_HIDE);
+        } else {
+            ShowWindow(f.pages.view, SW_SHOWNOACTIVATE);
+        }
         if trace && begin.elapsed().as_millis() % 350 < 70 {
             for v in [&f.ui, &f.pages] {
                 let r = rect(v.view);
@@ -390,15 +404,7 @@ unsafe fn run(mut search: Search, trace: bool) -> Result<()> {
                     bb.bottom
                 );
             }
-            SetWindowPos(
-                f.ui.view,
-                HWND_TOP,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            raise_ui(f.ui.view);
         }
         if trace && begin.elapsed() > Duration::from_secs(10) {
             PostMessageW(parent, WM_CLOSE, 0, 0);
@@ -439,11 +445,10 @@ pub fn start(root: &Path, profile: &Path, target: Option<&str>, test: bool) -> R
         ]);
     }
     cmd.args([
-        "--new-window",
-        "--window-position=0,0",
-        "--window-size=1280,820",
+        "--app=".to_owned() + launch.as_str(),
+        "--window-position=0,0".to_owned(),
+        "--window-size=1280,820".to_owned(),
     ])
-    .arg(launch.as_str())
     .spawn()?;
     unsafe {
         run(

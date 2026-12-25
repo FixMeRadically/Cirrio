@@ -27,6 +27,10 @@ body {
   user-select: none;
   overflow: hidden;
 }
+body > :not(.wall) {
+  position: relative;
+  z-index: 1;
+}
 body.dark {
   --ink: #f4f5ff;
   --soft: #c7cdd8;
@@ -45,7 +49,7 @@ body.dark {
 .wall {
   inset: 0;
   overflow: hidden;
-  z-index: -1;
+  z-index: 0;
   background: linear-gradient(
     131deg,
     #efeff0 8%,

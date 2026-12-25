@@ -7,7 +7,7 @@ use std::time::Duration;
 pub const SHAZAM: &str = "mmioliijnhnoblpgimnlajmefafdfilb";
 pub const VOT: &str = "lhcjcppagcbccdfahjleanbanmjeedag";
 const PACKAGES:[(&str,&str,&str,&str);3]=[
- ("engine","chromium.zip","https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win64/chrome-win64.zip","15213afbf51b58d415731ad42d53fac7e2151b534c4325c2b14c5899e9ca9f31"),
+ ("engine","chromium.zip","https://github.com/ungoogled-software/ungoogled-chromium-windows/releases/download/159.0.8154.112-1.1/ungoogled-chromium_159.0.8154.112-1.1_windows_x64.zip","0605aabc71e05a580023bc660d07ba2bbc704c2605f641d955e35d01d27d311f"),
  ("vot","vot.zip","https://github.com/ilyhalight/voice-over-translation/releases/download/1.12.10/vot-extension-chrome.zip","2a46b7af6b445522c3d9efe6321feec97ed4b261f439a35baae70cf79a03f88a"),
  ("shazam","shazam.crx","https://clients2.google.com/service/update2/crx?response=redirect&prodversion=159.0.0.0&acceptformat=crx3&x=id%3Dmmioliijnhnoblpgimnlajmefafdfilb%26installsource%3Dondemand%26uc","e6596433db464e4e70f5f150a11b3a098f3bb6da550a2da56e25ea1226f61ac1")
 ];
@@ -126,8 +126,13 @@ pub fn setup(root: &Path, component: &str) -> Result<()> {
     let mut zip = zip::ZipArchive::new(BufReader::new(fs::File::open(&archive)?))?;
     zip.extract(&dir)?;
     if name == "engine" {
-        let nested = dir.join("chrome-win64");
-        if nested.is_dir() {
+        let nested = {
+            let entries: Vec<_> = fs::read_dir(&dir)?.collect::<std::result::Result<_, _>>()?;
+            (entries.len() == 1)
+                .then(|| entries.into_iter().next().unwrap().path())
+                .filter(|path| path.is_dir())
+        };
+        if let Some(nested) = nested {
             for entry in fs::read_dir(&nested)? {
                 let entry = entry?;
                 let target = dir.join(entry.file_name());
