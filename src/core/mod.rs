@@ -4,12 +4,6 @@ use url::Url;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TabId(u64);
 
-impl TabId {
-    pub const fn value(self) -> u64 {
-        self.0
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabView {
     pub id: TabId,
@@ -32,60 +26,46 @@ pub enum EngineError {
     NavigationFailed(String),
 }
 
+pub enum EngineEvent {
+    Page(TabView),
+    Title(TabId, String, String),
+    Opened(Url, String),
+    Closed(TabId),
+}
+
 pub trait EngineHost {
+    fn open(&mut self, tab: TabId, url: &Url, existing: Option<String>) -> Result<(), EngineError>;
+    fn activate(&mut self, tab: TabId) -> Result<(), EngineError>;
     fn navigate(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError>;
-    fn back(&mut self, tab: TabId) -> Result<(), EngineError>;
-    fn forward(&mut self, tab: TabId) -> Result<(), EngineError>;
+    fn traverse(&mut self, tab: TabId, forward: bool) -> Result<(), EngineError>;
     fn reload(&mut self, tab: TabId) -> Result<(), EngineError>;
     fn close(&mut self, tab: TabId) -> Result<(), EngineError>;
+    fn events(&mut self) -> Vec<EngineEvent>;
+    fn shutdown(&mut self) {}
 }
 
 pub struct BrowserController<E> {
     engine: E,
     next_id: u64,
     active: TabId,
-    tabs: BTreeMap<TabId, TabState>,
-}
-
-struct TabState {
-    view: TabView,
-    request: u64,
-    history: Vec<Url>,
-    history_index: usize,
+    tabs: BTreeMap<TabId, TabView>,
 }
 
 impl<E: EngineHost> BrowserController<E> {
-    pub fn new(mut engine: E, home: Url) -> Result<Self, EngineError> {
-        let id = TabId(1);
-        engine.navigate(id, &home)?;
-        let mut tabs = BTreeMap::new();
-        tabs.insert(
-            id,
-            TabState {
-                view: TabView {
-                    id,
-                    url: home.clone(),
-                    title: "Новая вкладка".into(),
-                    loading: true,
-                    can_back: false,
-                    can_forward: false,
-                },
-                request: 1,
-                history: vec![home.clone()],
-                history_index: 0,
-            },
-        );
-        Ok(Self {
+    pub fn new(engine: E, home: Url) -> Result<Self, EngineError> {
+        let mut controller = Self {
             engine,
-            next_id: 2,
-            active: id,
-            tabs,
-        })
+            next_id: 1,
+            active: TabId(0),
+            tabs: BTreeMap::new(),
+        };
+        controller.new_tab(home)?;
+        Ok(controller)
     }
 
     pub fn snapshot(&self) -> BrowserSnapshot {
         BrowserSnapshot {
-            tabs: self.tabs.values().map(|tab| tab.view.clone()).collect(),
+            tabs: self.tabs.values().cloned().collect(),
             active: self.active,
         }
     }
@@ -95,219 +75,204 @@ impl<E: EngineHost> BrowserController<E> {
     }
 
     pub fn new_tab(&mut self, home: Url) -> Result<TabId, EngineError> {
+        self.open(home, None)
+    }
+
+    fn open(&mut self, url: Url, target: Option<String>) -> Result<TabId, EngineError> {
         let id = TabId(self.next_id);
         self.next_id += 1;
-        self.engine.navigate(id, &home)?;
+        self.engine.open(id, &url, target)?;
         self.tabs.insert(
             id,
-            TabState {
-                view: TabView {
-                    id,
-                    url: home.clone(),
-                    title: "Новая вкладка".into(),
-                    loading: true,
-                    can_back: false,
-                    can_forward: false,
-                },
-                request: 1,
-                history: vec![home.clone()],
-                history_index: 0,
+            TabView {
+                id,
+                title: url.host_str().unwrap_or("Новая вкладка").into(),
+                url,
+                loading: true,
+                can_back: false,
+                can_forward: false,
             },
         );
         self.active = id;
         Ok(id)
     }
 
-    pub fn select_tab(&mut self, id: TabId) -> bool {
-        if self.tabs.contains_key(&id) {
-            self.active = id;
-            true
-        } else {
-            false
+    pub fn select_tab(&mut self, id: TabId) -> Result<(), EngineError> {
+        if !self.tabs.contains_key(&id) {
+            return Err(EngineError::Unavailable);
+        }
+        self.engine.activate(id)?;
+        self.active = id;
+        Ok(())
+    }
+
+    fn remove(&mut self, id: TabId) {
+        self.tabs.remove(&id);
+        if self.active == id {
+            if let Some(&next) = self
+                .tabs
+                .range(id..)
+                .next()
+                .or_else(|| self.tabs.last_key_value())
+                .map(|(key, _)| key)
+            {
+                self.active = next;
+                let _ = self.engine.activate(next);
+            }
         }
     }
 
     pub fn close_tab(&mut self, id: TabId) -> Result<bool, EngineError> {
-        if self.tabs.len() == 1 || self.tabs.remove(&id).is_none() {
+        if self.tabs.len() <= 1 || !self.tabs.contains_key(&id) {
             return Ok(false);
         }
         self.engine.close(id)?;
-        if self.active == id {
-            self.active = self.tabs.keys().next().copied().unwrap();
-        }
+        self.remove(id);
         Ok(true)
     }
 
-    pub fn navigate(&mut self, id: TabId, url: Url) -> Result<u64, EngineError> {
+    pub fn navigate(&mut self, id: TabId, url: Url) -> Result<(), EngineError> {
         let tab = self.tabs.get_mut(&id).ok_or(EngineError::Unavailable)?;
-        tab.request += 1;
         self.engine.navigate(id, &url)?;
-        tab.history.truncate(tab.history_index + 1);
-        tab.history.push(url.clone());
-        tab.history_index = tab.history.len() - 1;
-        tab.view.title = url
-            .host_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| "Новая вкладка".into());
-        tab.view.url = url;
-        tab.view.loading = false;
-        tab.view.can_back = tab.history_index > 0;
-        tab.view.can_forward = false;
-        Ok(tab.request)
+        tab.loading = true;
+        Ok(())
     }
 
     pub fn back(&mut self, id: TabId) -> Result<(), EngineError> {
-        let tab = self.tabs.get_mut(&id).ok_or(EngineError::Unavailable)?;
-        if tab.history_index == 0 {
-            return Ok(());
-        }
-        self.engine.back(id)?;
-        tab.history_index -= 1;
-        tab.view.url = tab.history[tab.history_index].clone();
-        tab.view.title = tab.view.url.host_str().unwrap_or("Новая вкладка").into();
-        tab.view.can_back = tab.history_index > 0;
-        tab.view.can_forward = tab.history_index + 1 < tab.history.len();
-        Ok(())
+        self.engine.traverse(id, false)
     }
-
     pub fn forward(&mut self, id: TabId) -> Result<(), EngineError> {
-        let tab = self.tabs.get_mut(&id).ok_or(EngineError::Unavailable)?;
-        if tab.history_index + 1 >= tab.history.len() {
-            return Ok(());
-        }
-        self.engine.forward(id)?;
-        tab.history_index += 1;
-        tab.view.url = tab.history[tab.history_index].clone();
-        tab.view.title = tab.view.url.host_str().unwrap_or("Новая вкладка").into();
-        tab.view.can_back = tab.history_index > 0;
-        tab.view.can_forward = tab.history_index + 1 < tab.history.len();
-        Ok(())
+        self.engine.traverse(id, true)
     }
-
     pub fn reload(&mut self, id: TabId) -> Result<(), EngineError> {
         self.engine.reload(id)
     }
 
-    pub fn navigation_finished(
-        &mut self,
-        id: TabId,
-        request: u64,
-        url: Url,
-        title: String,
-        can_back: bool,
-        can_forward: bool,
-    ) -> bool {
-        let Some(tab) = self.tabs.get_mut(&id) else {
-            return false;
-        };
-        if tab.request != request {
-            return false;
+    // Only the engine knows which entries actually committed (redirects, SPA
+    // transitions, back/forward cache). Never append a guessed URL on a click.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        for event in self.engine.events() {
+            match event {
+                EngineEvent::Title(id, url, title) => {
+                    if let Some(tab) = self.tabs.get_mut(&id) {
+                        if tab.url.as_str() == url && !title.is_empty() && tab.title != title {
+                            tab.title = title;
+                            changed = true;
+                        }
+                    }
+                }
+                EngineEvent::Page(view) => {
+                    if let Some(tab) = self.tabs.get_mut(&view.id) {
+                        if *tab != view {
+                            *tab = view;
+                            changed = true;
+                        }
+                    }
+                }
+                EngineEvent::Opened(url, target) => changed |= self.open(url, Some(target)).is_ok(),
+                EngineEvent::Closed(id) if self.tabs.contains_key(&id) => {
+                    self.remove(id);
+                    changed = true;
+                }
+                _ => {}
+            }
         }
-        tab.view.url = url;
-        tab.view.title = title;
-        tab.view.loading = false;
-        tab.view.can_back = can_back;
-        tab.view.can_forward = can_forward;
-        true
+        changed
+    }
+
+    pub fn shutdown(&mut self) {
+        self.engine.shutdown();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[derive(Default)]
-    struct FakeEngine {
-        calls: Vec<String>,
+    struct Fake {
+        events: Vec<EngineEvent>,
+        activated: Vec<TabId>,
+        navigated: Vec<Url>,
+        fail: bool,
     }
-
-    impl EngineHost for FakeEngine {
-        fn navigate(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError> {
-            self.calls.push(format!("navigate:{}:{url}", tab.value()));
+    impl EngineHost for Fake {
+        fn open(&mut self, t: TabId, u: &Url, _: Option<String>) -> Result<(), EngineError> {
+            self.navigate(t, u)
+        }
+        fn navigate(&mut self, _: TabId, u: &Url) -> Result<(), EngineError> {
+            self.navigated.push(u.clone());
             Ok(())
         }
-        fn back(&mut self, tab: TabId) -> Result<(), EngineError> {
-            self.calls.push(format!("back:{}", tab.value()));
+        fn activate(&mut self, t: TabId) -> Result<(), EngineError> {
+            self.activated.push(t);
             Ok(())
         }
-        fn forward(&mut self, tab: TabId) -> Result<(), EngineError> {
-            self.calls.push(format!("forward:{}", tab.value()));
+        fn traverse(&mut self, _: TabId, _: bool) -> Result<(), EngineError> {
             Ok(())
         }
-        fn reload(&mut self, tab: TabId) -> Result<(), EngineError> {
-            self.calls.push(format!("reload:{}", tab.value()));
+        fn reload(&mut self, _: TabId) -> Result<(), EngineError> {
             Ok(())
         }
-        fn close(&mut self, tab: TabId) -> Result<(), EngineError> {
-            self.calls.push(format!("close:{}", tab.value()));
-            Ok(())
+        fn close(&mut self, _: TabId) -> Result<(), EngineError> {
+            if self.fail {
+                Err(EngineError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+        fn events(&mut self) -> Vec<EngineEvent> {
+            std::mem::take(&mut self.events)
         }
     }
-
-    fn home() -> Url {
-        Url::parse("https://cirrio.local/").unwrap()
+    fn url(path: &str) -> Url {
+        Url::parse(&format!("https://example.org/{path}")).unwrap()
     }
-
     #[test]
-    fn owns_tabs_and_active_tab() {
-        let mut browser = BrowserController::new(FakeEngine::default(), home()).unwrap();
-        let second = browser.new_tab(home()).unwrap();
-        assert_eq!(browser.snapshot().tabs.len(), 2);
-        assert_eq!(browser.active(), second);
-        assert!(browser.select_tab(TabId(1)));
-        assert_eq!(browser.active().value(), 1);
-        assert!(browser.close_tab(second).unwrap());
-        assert_eq!(browser.snapshot().tabs.len(), 1);
+    fn activation_and_close_do_not_reload_or_lose_the_page() {
+        let mut b = BrowserController::new(Fake::default(), url("a")).unwrap();
+        let a = b.active();
+        let other = b.new_tab(url("b")).unwrap();
+        b.select_tab(a).unwrap();
+        b.engine.fail = true;
+        assert!(b.close_tab(a).is_err());
+        assert_eq!(b.active(), a);
+        b.engine.fail = false;
+        assert!(b.close_tab(a).unwrap());
+        assert_eq!(b.active(), other);
+        assert_eq!(b.engine.navigated, vec![url("a"), url("b")]);
+        assert_eq!(b.engine.activated, vec![a, other]);
+        assert!(!b.close_tab(other).unwrap());
     }
-
     #[test]
-    fn ignores_stale_navigation_events() {
-        let mut browser = BrowserController::new(FakeEngine::default(), home()).unwrap();
-        let tab = browser.active();
-        let first = browser
-            .navigate(tab, Url::parse("https://one.example/").unwrap())
-            .unwrap();
-        let second = browser
-            .navigate(tab, Url::parse("https://two.example/").unwrap())
-            .unwrap();
-        assert!(!browser.navigation_finished(
-            tab,
-            first,
-            Url::parse("https://one.example/").unwrap(),
-            "one".into(),
-            true,
-            false,
-        ));
-        assert!(browser.navigation_finished(
-            tab,
-            second,
-            Url::parse("https://two.example/").unwrap(),
-            "two".into(),
-            true,
-            false,
-        ));
-        assert_eq!(browser.snapshot().tabs[0].title, "two");
-    }
-
-    #[test]
-    fn keeps_address_state_in_sync_with_history_commands() {
-        let mut browser = BrowserController::new(FakeEngine::default(), home()).unwrap();
-        let tab = browser.active();
-        browser
-            .navigate(tab, Url::parse("https://one.example/").unwrap())
-            .unwrap();
-        browser
-            .navigate(tab, Url::parse("https://two.example/").unwrap())
-            .unwrap();
-        browser.back(tab).unwrap();
-        assert_eq!(
-            browser.snapshot().tabs[0].url.as_str(),
-            "https://one.example/"
-        );
-        browser.forward(tab).unwrap();
-        assert_eq!(
-            browser.snapshot().tabs[0].url.as_str(),
-            "https://two.example/"
-        );
+    fn commitments_override_requested_urls_and_closed_tabs_ignore_events() {
+        let mut b = BrowserController::new(Fake::default(), url("a")).unwrap();
+        let a = b.active();
+        b.navigate(a, url("redirect")).unwrap();
+        assert_eq!(b.snapshot().tabs[0].url, url("a"));
+        let page = TabView {
+            id: a,
+            url: url("final"),
+            title: "Final".into(),
+            loading: false,
+            can_back: true,
+            can_forward: false,
+        };
+        b.engine.events.push(EngineEvent::Page(page.clone()));
+        assert!(b.poll());
+        b.back(a).unwrap();
+        assert_eq!(b.snapshot().tabs[0], page);
+        let mut previous = page.clone();
+        previous.url = url("a");
+        previous.can_forward = true;
+        previous.can_back = false;
+        b.engine.events.push(EngineEvent::Page(previous));
+        assert!(b.poll());
+        assert!(b.snapshot().tabs[0].can_forward);
+        b.new_tab(url("other")).unwrap();
+        b.close_tab(a).unwrap();
+        b.engine.events.push(EngineEvent::Page(page));
+        assert!(!b.poll());
+        assert_eq!(b.snapshot().tabs[0].url, url("other"));
     }
 }

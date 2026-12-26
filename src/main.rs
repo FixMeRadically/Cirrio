@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-mod core;
 #[cfg(windows)]
 mod core_host;
 mod packages;
@@ -49,18 +48,29 @@ fn browser(root: &Path, profile: &Path) -> Result<Command> {
 }
 fn cleanup_old_versions(root: &Path) {
     let Some(parent) = root.parent() else { return };
+    let Ok(data) = local() else { return };
+    let installed = data.parent().unwrap().join("Programs/CirrioDesktop");
+    if parent != installed || root != installed.join(concat!("app-", env!("CARGO_PKG_VERSION"))) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path == root || !path.is_dir() {
+        if path == root || !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with("app-") {
+        let Some(old) = name.strip_prefix("app-").and_then(packages::version) else {
+            continue;
+        };
+        if Some(old) < packages::version(env!("CARGO_PKG_VERSION"))
+            && path.join("Cirrio.exe").is_file()
+            && path.join("host.json").is_file()
+        {
             let _ = fs::remove_dir_all(path);
         }
     }
@@ -148,7 +158,7 @@ fn run() -> Result<()> {
         first,
         Some("--prepare" | "--register" | "--tor-test" | "--ui-test")
     ) {
-        cleanup_old_versions(&root);
+        cleanup_old_versions(root);
     }
     match first {
         Some(ORIGIN) => {

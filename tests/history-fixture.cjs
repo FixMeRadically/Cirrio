@@ -1,0 +1,57 @@
+// Loopback-only test site. Record what the visible document actually rendered.
+const http = require('node:http')
+const fs = require('node:fs')
+const path = require('node:path')
+const root = process.argv[2]
+let number = 0
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://localhost')
+  res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/redirect') {
+    res.writeHead(302, {Location: '/two'})
+    return res.end()
+  }
+  if (url.pathname === '/status') {
+    fs.appendFileSync(path.join(root, 'events'), url.searchParams.get('state') + '\n')
+    return res.end()
+  }
+  if (url.pathname === '/action') {
+    const file = path.join(root, 'action')
+    if (!fs.existsSync(file)) return res.end()
+    const action = fs.readFileSync(file, 'utf8').trim()
+    fs.unlinkSync(file)
+    return res.end(action)
+  }
+  const title = {'/one':'First', '/two':'Second', '/three':'Third', '/four':'Fourth'}[url.pathname]
+  if (!title) { res.writeHead(404); return res.end() }
+  res.setHeader('Content-Type', 'text/html; charset=utf-8')
+  res.end(`<!doctype html><title>${title}</title><h1>${title}</h1>
+    <a href="/redirect">Next</a> <input aria-label="Draft">
+    <script>
+      const field = document.querySelector('input'), id = ${++number}
+      function report() {
+        if (!document.hidden)
+          fetch('/status?state=' + encodeURIComponent([location.pathname, id, field.value].join('|')))
+      }
+      window.onpageshow = document.onvisibilitychange = report
+      window.onpopstate = () => {
+        document.title = location.pathname === '/two' ? 'Second' : 'Third'
+        report()
+      }
+      setInterval(async () => {
+        if (document.hidden) return
+        const action = await (await fetch('/action')).text()
+        if (action === 'follow') document.querySelector('a').click()
+        if (action === 'rename') document.title = 'Updated'
+        if (action === 'spa') {
+          history.pushState({}, '', '/three')
+          document.title = 'Third'
+          report()
+        }
+        if (action === 'edit') {field.value = 'draft'; report()}
+        if (action === 'check') report()
+      }, 120)
+    </script>`)
+})
+server.listen(0, '127.0.0.1', () =>
+  fs.writeFileSync(path.join(root, 'port'), String(server.address().port)))

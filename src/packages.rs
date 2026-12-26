@@ -161,7 +161,7 @@ pub fn setup(root: &Path, component: &str) -> Result<()> {
     Ok(())
 }
 const BASE: &str = "https://github.com/FixMeRadically/Cirrio/releases";
-fn version(v: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(v: &str) -> Option<[u32; 3]> {
     let mut out = [0; 3];
     let mut it = v.split('.');
     for part in &mut out {

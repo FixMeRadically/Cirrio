@@ -1,29 +1,29 @@
 #![cfg(windows)]
 
-use crate::core::{BrowserController, EngineError, EngineHost, TabId};
-use base64::{engine::general_purpose::STANDARD, Engine};
-use ring::rand::{SecureRandom, SystemRandom};
+mod chromium;
+use chromium::ChromiumEngine;
+use cirrio::core::{BrowserController, EngineError};
 use serde_json::{json, Value};
 use std::{
     env, fs,
-    io::{Read, Write},
-    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Child,
     thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, RoundRect,
-        SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT, TRANSPARENT,
+        BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
+        FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
+        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT, PS_SOLID,
+        TRANSPARENT,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::{DRAWITEMSTRUCT, ODT_BUTTON},
         HiDpi::SetProcessDpiAwarenessContext,
-        Input::KeyboardAndMouse::ReleaseCapture,
+        Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetFocus},
         WindowsAndMessaging::*,
     },
 };
@@ -51,217 +51,6 @@ fn local_app_data() -> Result<PathBuf, String> {
     ))
 }
 
-fn free_port() -> Result<u16, String> {
-    Ok(TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|e| e.to_string())?
-        .local_addr()
-        .map_err(|e| e.to_string())?
-        .port())
-}
-
-struct Devtools {
-    endpoint: String,
-    next_id: u64,
-}
-
-fn websocket_command(endpoint: &str, payload: &str) -> Result<Vec<u8>, String> {
-    let url = endpoint
-        .strip_prefix("ws://")
-        .ok_or("Only local ws:// DevTools endpoints are supported")?;
-    let (authority, path) = url.split_once('/').ok_or("Malformed DevTools endpoint")?;
-    let mut stream = TcpStream::connect(authority).map_err(|e| e.to_string())?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(8)))
-        .map_err(|e| e.to_string())?;
-    let mut key_bytes = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut key_bytes)
-        .map_err(|_| "Unable to create WebSocket key")?;
-    let key = STANDARD.encode(key_bytes);
-    write!(stream, "GET /{path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-        .map_err(|e| e.to_string())?;
-    let mut headers = Vec::new();
-    loop {
-        let mut byte = [0u8; 1];
-        stream.read_exact(&mut byte).map_err(|e| e.to_string())?;
-        headers.push(byte[0]);
-        if headers.ends_with(b"\r\n\r\n") {
-            break;
-        }
-        if headers.len() > 8192 {
-            return Err("WebSocket handshake is too large".into());
-        }
-    }
-    if !headers.starts_with(b"HTTP/1.1 101") {
-        return Err("DevTools rejected WebSocket handshake".into());
-    }
-    let bytes = payload.as_bytes();
-    let mut frame = Vec::with_capacity(bytes.len() + 16);
-    frame.push(0x81);
-    if bytes.len() < 126 {
-        frame.push(0x80 | bytes.len() as u8);
-    } else if bytes.len() <= u16::MAX as usize {
-        frame.push(0x80 | 126);
-        frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
-    } else {
-        frame.push(0x80 | 127);
-        frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-    }
-    let mask = [0x43, 0x69, 0x72, 0x72];
-    frame.extend_from_slice(&mask);
-    frame.extend(
-        bytes
-            .iter()
-            .enumerate()
-            .map(|(i, value)| value ^ mask[i % 4]),
-    );
-    stream.write_all(&frame).map_err(|e| e.to_string())?;
-    loop {
-        let mut header = [0u8; 2];
-        stream.read_exact(&mut header).map_err(|e| e.to_string())?;
-        let opcode = header[0] & 0x0f;
-        let masked = header[1] & 0x80 != 0;
-        let mut length = (header[1] & 0x7f) as u64;
-        if length == 126 {
-            let mut value = [0u8; 2];
-            stream.read_exact(&mut value).map_err(|e| e.to_string())?;
-            length = u16::from_be_bytes(value) as u64;
-        } else if length == 127 {
-            let mut value = [0u8; 8];
-            stream.read_exact(&mut value).map_err(|e| e.to_string())?;
-            length = u64::from_be_bytes(value);
-        }
-        if length > 16 * 1024 * 1024 {
-            return Err("DevTools frame is too large".into());
-        }
-        let mut mask = [0u8; 4];
-        if masked {
-            stream.read_exact(&mut mask).map_err(|e| e.to_string())?;
-        }
-        let mut data = vec![0u8; length as usize];
-        stream.read_exact(&mut data).map_err(|e| e.to_string())?;
-        if masked {
-            for (index, value) in data.iter_mut().enumerate() {
-                *value ^= mask[index % 4];
-            }
-        }
-        match opcode {
-            1 => return Ok(data),
-            8 => return Err("DevTools closed WebSocket".into()),
-            _ => {}
-        }
-    }
-}
-
-impl Devtools {
-    fn discover(port: u16) -> Result<String, String> {
-        let address = format!("127.0.0.1:{port}");
-        let deadline = Instant::now() + Duration::from_secs(12);
-        while Instant::now() < deadline {
-            if let Ok(mut stream) = TcpStream::connect(&address) {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let request = format!(
-                    "GET /json/list HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
-                );
-                if stream.write_all(request.as_bytes()).is_ok() {
-                    let mut bytes = Vec::new();
-                    let mut buffer = [0u8; 4096];
-                    let mut expected = None;
-                    while let Ok(size) = stream.read(&mut buffer) {
-                        if size == 0 {
-                            break;
-                        }
-                        bytes.extend_from_slice(&buffer[..size]);
-                        if expected.is_none() {
-                            if let Some(header_end) =
-                                bytes.windows(4).position(|w| w == b"\r\n\r\n")
-                            {
-                                let headers = String::from_utf8_lossy(&bytes[..header_end]);
-                                expected = headers.lines().find_map(|line| {
-                                    line.to_ascii_lowercase()
-                                        .strip_prefix("content-length:")?
-                                        .trim()
-                                        .parse::<usize>()
-                                        .ok()
-                                });
-                            }
-                        }
-                        if let (Some(header_end), Some(length)) =
-                            (bytes.windows(4).position(|w| w == b"\r\n\r\n"), expected)
-                        {
-                            if bytes.len() >= header_end + 4 + length {
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(body) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let body = &bytes[body + 4..];
-                        if let Ok(items) = serde_json::from_slice::<Vec<Value>>(body) {
-                            if let Some(url) = items
-                                .iter()
-                                .find_map(|item| item["webSocketDebuggerUrl"].as_str())
-                            {
-                                return Ok(url.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        Err("Chromium DevTools endpoint did not become available".into())
-    }
-
-    fn command(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let payload = json!({"id": id, "method": method, "params": params}).to_string();
-        let response: Value = serde_json::from_slice(&websocket_command(&self.endpoint, &payload)?)
-            .map_err(|e| e.to_string())?;
-        if let Some(error) = response.get("error") {
-            return Err(error.to_string());
-        }
-        Ok(response["result"].clone())
-    }
-}
-
-struct ChromiumEngine {
-    devtools: Devtools,
-}
-
-impl EngineHost for ChromiumEngine {
-    fn navigate(&mut self, _tab: TabId, url: &url::Url) -> Result<(), EngineError> {
-        self.devtools
-            .command("Page.navigate", json!({"url": url.as_str()}))
-            .map(|_| ())
-            .map_err(EngineError::NavigationFailed)
-    }
-    fn back(&mut self, _tab: TabId) -> Result<(), EngineError> {
-        self.devtools
-            .command("Runtime.evaluate", json!({"expression": "history.back()"}))
-            .map(|_| ())
-            .map_err(EngineError::NavigationFailed)
-    }
-    fn forward(&mut self, _tab: TabId) -> Result<(), EngineError> {
-        self.devtools
-            .command(
-                "Runtime.evaluate",
-                json!({"expression": "history.forward()"}),
-            )
-            .map(|_| ())
-            .map_err(EngineError::NavigationFailed)
-    }
-    fn reload(&mut self, _tab: TabId) -> Result<(), EngineError> {
-        self.devtools
-            .command("Page.reload", json!({}))
-            .map(|_| ())
-            .map_err(EngineError::NavigationFailed)
-    }
-    fn close(&mut self, _tab: TabId) -> Result<(), EngineError> {
-        Ok(())
-    }
-}
-
 struct CoreState {
     controller: BrowserController<ChromiumEngine>,
     process: Child,
@@ -269,20 +58,22 @@ struct CoreState {
     address: HWND,
     tab_buttons: Vec<HWND>,
     tabs_path: PathBuf,
+    font: *mut std::ffi::c_void,
+    symbol_font: *mut std::ffi::c_void,
+    brand_font: *mut std::ffi::c_void,
+    checkpoint: Option<Instant>,
 }
 
-fn error_url(message: &str) -> url::Url {
-    let escaped = message
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;");
-    let encoded = format!(
-        "data:text/html,%3Cmeta%20charset=utf-8%3E%3Cbody%20style=font-family:system-ui;padding:48px%3E%3Ch1%3ECirrio%3C/h1%3E%3Cp%3E{escaped}%3C/p%3E%3C/body%3E"
-    );
-    url::Url::parse(&encoded).unwrap_or_else(|_| url::Url::parse("about:blank").unwrap())
+fn blank() -> url::Url {
+    url::Url::parse("about:blank").unwrap()
 }
-
+fn restore_url(value: &str) -> Option<url::Url> {
+    if value == "about:blank" {
+        Some(blank())
+    } else {
+        cirrio::web(value)
+    }
+}
 fn read_saved_tabs(path: &Path) -> (Vec<url::Url>, usize) {
     let Ok(data) = fs::read(path) else {
         return (Vec::new(), 0);
@@ -295,8 +86,7 @@ fn read_saved_tabs(path: &Path) -> (Vec<url::Url>, usize) {
         .into_iter()
         .flatten()
         .filter_map(|tab| tab["url"].as_str())
-        .filter_map(|value| url::Url::parse(value).ok())
-        .filter(|value| matches!(value.scheme(), "http" | "https" | "about"))
+        .filter_map(restore_url)
         .collect::<Vec<_>>();
     let active = value["active"].as_u64().unwrap_or(0) as usize;
     let active = active.min(tabs.len().saturating_sub(1));
@@ -305,11 +95,13 @@ fn read_saved_tabs(path: &Path) -> (Vec<url::Url>, usize) {
 
 fn write_saved_tabs(state: &CoreState) {
     let snapshot = state.controller.snapshot();
+    if snapshot.tabs.is_empty() {
+        return;
+    }
     let value = json!({
         "active": snapshot.tabs.iter().position(|tab| tab.id == snapshot.active).unwrap_or(0),
         "tabs": snapshot.tabs.iter().map(|tab| json!({
-            "url": tab.url.as_str(),
-            "title": tab.title,
+            "url": restore_url(tab.url.as_str()).unwrap_or_else(blank).as_str(),
         })).collect::<Vec<_>>(),
     });
     if let Ok(data) = serde_json::to_vec_pretty(&value) {
@@ -328,6 +120,9 @@ unsafe fn text(hwnd: HWND) -> String {
 }
 
 unsafe fn set_text(hwnd: HWND, value: &str) {
+    if text(hwnd) == value {
+        return;
+    }
     let value = wide(value);
     SetWindowTextW(hwnd, value.as_ptr());
 }
@@ -336,139 +131,204 @@ fn color(red: u8, green: u8, blue: u8) -> u32 {
     red as u32 | ((green as u32) << 8) | ((blue as u32) << 16)
 }
 
+const BAR_HEIGHT: i32 = 106;
+unsafe fn select_address(h: HWND) {
+    SetFocus(h);
+    SendMessageW(h, 0xb1, 0, -1);
+}
 unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
-    let active = item.CtlID >= ID_TAB_BASE as u32 && text(item.hwndItem).starts_with('●');
-    let fill = if active {
-        color(215, 229, 248)
+    let dc = item.hDC;
+    let id = item.CtlID as usize;
+    let active = id >= ID_TAB_BASE && GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) == 1;
+    let down = item.itemState & 1 != 0;
+    let disabled = item.itemState & 4 != 0;
+    let top = !matches!(id, ID_BACK | ID_FORWARD | ID_RELOAD | ID_GO);
+    let base = if top {
+        color(223, 228, 235)
     } else {
-        color(234, 239, 247)
+        color(239, 242, 246)
+    };
+    let background = CreateSolidBrush(base);
+    FillRect(dc, &item.rcItem, background);
+    DeleteObject(background);
+    let fill = match id {
+        ID_CLOSE_WINDOW if down => color(184, 52, 68),
+        _ if down => color(199, 210, 224),
+        ID_GO => color(32, 43, 59),
+        _ if active => color(255, 255, 255),
+        _ if top => color(237, 241, 246),
+        _ => color(250, 252, 254),
     };
     let brush = CreateSolidBrush(fill);
-    RoundRect(
-        item.hDC,
-        item.rcItem.left,
-        item.rcItem.top,
-        item.rcItem.right,
-        item.rcItem.bottom,
-        12,
-        12,
+    let pen = CreatePen(
+        PS_SOLID,
+        1,
+        if id == ID_GO {
+            fill
+        } else {
+            color(255, 255, 255)
+        },
     );
-    FillRect(item.hDC, &item.rcItem, brush);
-    DeleteObject(brush as _);
-    SetBkMode(item.hDC, TRANSPARENT as i32);
-    SetTextColor(item.hDC, color(27, 38, 59));
-    let caption = wide(&text(item.hwndItem));
+    let old_brush = SelectObject(dc, brush);
+    let old_pen = SelectObject(dc, pen);
     let mut rect = item.rcItem;
+    RoundRect(dc, 0, 0, rect.right, rect.bottom, rect.bottom, rect.bottom);
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(
+        dc,
+        if disabled {
+            color(162, 171, 184)
+        } else if id == ID_GO || (id == ID_CLOSE_WINDOW && down) {
+            color(255, 255, 255)
+        } else {
+            color(32, 43, 59)
+        },
+    );
+    let caption = wide(&text(item.hwndItem));
+    if id >= ID_TAB_BASE {
+        rect.left += 10;
+        rect.right -= 10;
+    }
+    let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0);
+    let old = SelectObject(dc, font as _);
     DrawTextW(
-        item.hDC,
+        dc,
         caption.as_ptr(),
         -1,
         &mut rect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
+    SelectObject(dc, old);
 }
 
 unsafe fn paint_frame(hwnd: HWND) {
     let mut paint = PAINTSTRUCT::default();
     let dc = BeginPaint(hwnd, &mut paint);
-    let mut rect = RECT::default();
-    GetClientRect(hwnd, &mut rect);
-    let brush = CreateSolidBrush(color(244, 247, 252));
-    FillRect(dc, &rect, brush);
-    DeleteObject(brush as _);
-    let title = RECT {
-        left: 0,
-        top: 0,
-        right: rect.right,
-        bottom: 40,
-    };
-    let title_brush = CreateSolidBrush(color(232, 238, 247));
-    FillRect(dc, &title, title_brush);
-    DeleteObject(title_brush as _);
-    let divider = RECT {
-        left: 0,
-        top: 78,
-        right: rect.right,
-        bottom: 80,
-    };
-    let divider_brush = CreateSolidBrush(color(216, 224, 235));
-    FillRect(dc, &divider, divider_brush);
-    DeleteObject(divider_brush as _);
+    let mut r = RECT::default();
+    GetClientRect(hwnd, &mut r);
+    let width = r.right;
+    for (top, bottom, col) in [
+        (0, 52, color(223, 228, 235)),
+        (52, r.bottom, color(239, 242, 246)),
+    ] {
+        r.top = top;
+        r.bottom = bottom;
+        let b = CreateSolidBrush(col);
+        FillRect(dc, &r, b);
+        DeleteObject(b);
+    }
+    let b = CreateSolidBrush(color(255, 255, 255));
+    let p = CreatePen(PS_SOLID, 1, color(216, 223, 232));
+    let ob = SelectObject(dc, b);
+    let op = SelectObject(dc, p);
+    RoundRect(dc, 140, 59, width - 10, 99, 40, 40);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(b);
+    DeleteObject(p);
     EndPaint(hwnd, &paint);
 }
 
 unsafe fn layout(hwnd: HWND, state: &CoreState) {
     let mut rect = RECT::default();
     GetClientRect(hwnd, &mut rect);
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    let close_x = (width - 46).max(480);
-    let max_x = close_x - 38;
-    let min_x = max_x - 38;
-    let go_x = (close_x - 98).max(390);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_BRAND as i32), 12, 5, 120, 30, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_MINIMIZE as i32), min_x, 5, 34, 30, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_MAXIMIZE as i32), max_x, 5, 34, 30, 1);
-    let _ = MoveWindow(
-        GetDlgItem(hwnd, ID_CLOSE_WINDOW as i32),
-        close_x,
-        5,
-        34,
-        30,
-        1,
-    );
-    let _ = MoveWindow(state.address, 140, 86, (go_x - 154).max(180), 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_BACK as i32), 12, 86, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_FORWARD as i32), 50, 86, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_RELOAD as i32), 88, 86, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_NEW_TAB as i32), 126, 86, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_GO as i32), go_x, 86, 88, 34, 1);
-    let _ = MoveWindow(
-        GetDlgItem(hwnd, ID_CLOSE_TAB as i32),
-        close_x - 88,
-        86,
-        80,
-        34,
-        1,
-    );
-    let _ = SetWindowPos(
+    let w = rect.right;
+    let count = state.controller.snapshot().tabs.len().max(1) as i32;
+    let width = ((w - 365) / count).clamp(1, 212);
+    let end = 112 + width * count;
+    for (id, x, y, size) in [
+        (ID_BRAND, 10, 9, 92),
+        (ID_MINIMIZE, w - 128, 9, 34),
+        (ID_MAXIMIZE, w - 86, 9, 34),
+        (ID_CLOSE_WINDOW, w - 44, 9, 34),
+        (ID_NEW_TAB, end, 9, 34),
+        (ID_CLOSE_TAB, end + 40, 9, 34),
+        (ID_BACK, 10, 62, 34),
+        (ID_FORWARD, 52, 62, 34),
+        (ID_RELOAD, 94, 62, 34),
+        (ID_GO, w - 47, 62, 34),
+    ] {
+        MoveWindow(GetDlgItem(hwnd, id as i32), x, y, size, 34, 1);
+    }
+    MoveWindow(state.address, 160, 68, (w - 218).max(1), 23, 1);
+    for (i, &button) in state.tab_buttons.iter().take(count as usize).enumerate() {
+        MoveWindow(button, 112 + i as i32 * width, 9, (width - 6).max(1), 34, 1);
+    }
+    SetWindowPos(
         state.content,
         std::ptr::null_mut(),
         0,
-        130,
-        width,
-        (height - 84).max(1),
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+        BAR_HEIGHT,
+        w,
+        (rect.bottom - BAR_HEIGHT).max(1),
+        SWP_NOZORDER | SWP_NOACTIVATE,
     );
-    let tab_width = ((width - 24) / state.tab_buttons.len().max(1) as i32).clamp(100, 180);
-    for (index, button) in state.tab_buttons.iter().enumerate() {
-        let _ = MoveWindow(
-            *button,
-            12 + index as i32 * tab_width,
-            44,
-            tab_width - 6,
-            32,
-            1,
-        );
-    }
+    InvalidateRect(hwnd, std::ptr::null(), 0);
 }
 
-unsafe fn sync_tabs(hwnd: HWND, state: &CoreState) {
+unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
     let snapshot = state.controller.snapshot();
-    for (index, button) in state.tab_buttons.iter().enumerate() {
-        if let Some(tab) = snapshot.tabs.get(index) {
-            let caption = if tab.id == snapshot.active {
-                format!("● {}", tab.title)
-            } else {
-                format!("{}", tab.title)
-            };
-            set_text(*button, &caption);
-            ShowWindow(*button, SW_SHOW);
-        } else {
-            ShowWindow(*button, SW_HIDE);
+    let Some(active) = snapshot.tabs.iter().find(|t| t.id == snapshot.active) else {
+        return;
+    };
+    if force || GetFocus() != state.address {
+        set_text(state.address, &state_address(&state.controller));
+    }
+    for (id, enabled) in [
+        (ID_BACK, active.can_back),
+        (ID_FORWARD, active.can_forward),
+        (ID_CLOSE_TAB, snapshot.tabs.len() > 1),
+    ] {
+        EnableWindow(GetDlgItem(hwnd, id as i32), enabled as i32);
+    }
+    if state.tab_buttons.is_empty() {
+        for id in ID_BACK..=ID_BRAND {
+            let button = GetDlgItem(hwnd, id as i32);
+            if !button.is_null() {
+                let font = match id {
+                    ID_BRAND => state.brand_font,
+                    ID_ADDRESS => state.font,
+                    _ => state.symbol_font,
+                };
+                SendMessageW(button, WM_SETFONT, font as usize, 0);
+            }
         }
     }
-    let _ = hwnd;
+    while state.tab_buttons.len() < snapshot.tabs.len() {
+        let index = state.tab_buttons.len();
+        let button = add_control(
+            hwnd,
+            "BUTTON",
+            "",
+            ID_TAB_BASE + index,
+            WS_CHILD | BS_OWNERDRAW as u32,
+            GetModuleHandleW(std::ptr::null()),
+        );
+        SendMessageW(button, WM_SETFONT, state.font as usize, 0);
+        state.tab_buttons.push(button);
+    }
+    for (index, &button) in state.tab_buttons.iter().enumerate() {
+        if let Some(tab) = snapshot.tabs.get(index) {
+            let selected = (tab.id == snapshot.active) as isize;
+            let changed = SetWindowLongPtrW(button, GWLP_USERDATA, selected) != selected;
+            if changed || text(button) != tab.title {
+                set_text(button, &tab.title);
+                InvalidateRect(button, std::ptr::null(), 0);
+            }
+            if IsWindowVisible(button) == 0 {
+                ShowWindow(button, SW_SHOWNA);
+            }
+        } else {
+            ShowWindow(button, SW_HIDE);
+        }
+    }
+    if force {
+        layout(hwnd, state);
+    }
 }
 
 unsafe fn add_control(
@@ -476,10 +336,6 @@ unsafe fn add_control(
     class: &str,
     caption: &str,
     id: usize,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
     style: u32,
     instance: *mut std::ffi::c_void,
 ) -> HWND {
@@ -490,10 +346,10 @@ unsafe fn add_control(
         class.as_ptr(),
         caption.as_ptr(),
         style,
-        x,
-        y,
-        width,
-        height,
+        0,
+        0,
+        0,
+        0,
         parent,
         id as *mut _,
         instance,
@@ -509,6 +365,11 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_ERASEBKGND => return 1,
+        WM_GETMINMAXINFO => {
+            let m = &mut *(lparam as *mut MINMAXINFO);
+            m.ptMinTrackSize.x = 570;
+            m.ptMinTrackSize.y = 320;
+        }
         WM_LBUTTONDOWN => {
             if ((lparam >> 16) & 0xffff) < 40 {
                 ReleaseCapture();
@@ -532,9 +393,31 @@ unsafe extern "system" fn window_proc(
             }
         }
         WM_COMMAND => {
-            let id = (wparam & 0xffff) as usize;
-            if id == ID_ADDRESS {
+            let id = wparam & 0xffff;
+            if id == ID_ADDRESS || (wparam >> 16) != 0 {
                 return 0;
+            }
+            match id {
+                ID_MINIMIZE => {
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                    return 0;
+                }
+                ID_MAXIMIZE => {
+                    ShowWindow(
+                        hwnd,
+                        if IsZoomed(hwnd) == 0 {
+                            SW_MAXIMIZE
+                        } else {
+                            SW_RESTORE
+                        },
+                    );
+                    return 0;
+                }
+                ID_CLOSE_WINDOW => {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                _ => {}
             }
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
@@ -542,95 +425,41 @@ unsafe extern "system" fn window_proc(
                 let result = match id {
                     ID_GO => {
                         let input = text(state.address);
-                        let candidate = if input.contains("://") {
-                            input
-                        } else {
-                            format!("https://{input}")
+                        let Some(url) =
+                            cirrio::address(&input, "DuckDuckGo").and_then(|s| cirrio::web(&s))
+                        else {
+                            select_address(state.address);
+                            return 0;
                         };
-                        match url::Url::parse(&candidate) {
-                            Ok(url) => {
-                                let result = state.controller.navigate(active, url);
-                                result.map(|_| ())
-                            }
-                            Err(error) => state
-                                .controller
-                                .navigate(
-                                    active,
-                                    error_url(&format!("Некорректный адрес: {error}")),
-                                )
-                                .map(|_| ()),
-                        }
+                        SetFocus(hwnd);
+                        state.controller.navigate(active, url)
                     }
                     ID_BACK => state.controller.back(active),
                     ID_FORWARD => state.controller.forward(active),
                     ID_RELOAD => state.controller.reload(active),
-                    ID_NEW_TAB => state
+                    ID_NEW_TAB => state.controller.new_tab(blank()).map(|_| ()),
+                    ID_CLOSE_TAB => state.controller.close_tab(active).map(|_| ()),
+                    id if id >= ID_TAB_BASE => state
                         .controller
-                        .new_tab(url::Url::parse("https://cirrio.local/").unwrap())
-                        .map(|_| ()),
-                    ID_CLOSE_TAB => (|| {
-                        let closed = state.controller.close_tab(active)?;
-                        if closed {
-                            let next = state.controller.active();
-                            if let Some(tab) = state
-                                .controller
-                                .snapshot()
-                                .tabs
-                                .into_iter()
-                                .find(|tab| tab.id == next)
-                            {
-                                state.controller.navigate(next, tab.url).map(|_| ())?;
-                            }
-                        }
-                        Ok::<(), EngineError>(())
-                    })(),
-                    ID_MINIMIZE => {
-                        ShowWindow(hwnd, SW_MINIMIZE);
-                        Ok(())
-                    }
-                    ID_MAXIMIZE => {
-                        ShowWindow(
-                            hwnd,
-                            if IsZoomed(hwnd) == 0 {
-                                SW_MAXIMIZE
-                            } else {
-                                SW_RESTORE
-                            },
-                        );
-                        Ok(())
-                    }
-                    ID_CLOSE_WINDOW => {
-                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                        Ok(())
-                    }
-                    id if id >= ID_TAB_BASE => {
-                        let index = id - ID_TAB_BASE;
-                        let selected = state
-                            .controller
-                            .snapshot()
-                            .tabs
-                            .get(index)
-                            .map(|tab| (tab.id, tab.url.clone()));
-                        selected
-                            .map(|(tab_id, url)| {
-                                state.controller.select_tab(tab_id);
-                                state.controller.navigate(tab_id, url).map(|_| ())
-                            })
-                            .unwrap_or_else(|| Ok(()))
-                    }
-                    _ => Ok(()),
+                        .snapshot()
+                        .tabs
+                        .get(id - ID_TAB_BASE)
+                        .ok_or(EngineError::Unavailable)
+                        .and_then(|tab| state.controller.select_tab(tab.id)),
+                    _ => return 0,
                 };
                 if result.is_err() {
-                    let _ = state.controller.navigate(
-                        active,
-                        error_url("Страница не ответила. Проверь соединение и повтори попытку."),
-                    );
+                    SetFocus(hwnd);
                 }
-                let current = state.controller.snapshot();
-                if let Some(tab) = current.tabs.iter().find(|tab| tab.id == current.active) {
-                    set_text(state.address, tab.url.as_str());
+                if result.is_ok() {
+                    state.checkpoint.get_or_insert_with(Instant::now);
                 }
-                sync_tabs(hwnd, state);
+                if id != ID_GO || result.is_err() {
+                    sync_tabs(hwnd, state, true);
+                }
+                if id == ID_NEW_TAB {
+                    select_address(state.address);
+                }
             }
         }
         WM_TIMER => {
@@ -638,6 +467,19 @@ unsafe extern "system" fn window_proc(
                 if let Some(state) =
                     (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
                 {
+                    let before = state.controller.active();
+                    if state.controller.poll() {
+                        let active = state.controller.active();
+                        sync_tabs(hwnd, state, active != before);
+                        state.checkpoint.get_or_insert_with(Instant::now);
+                    }
+                    if state
+                        .checkpoint
+                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(650))
+                    {
+                        write_saved_tabs(state);
+                        state.checkpoint = None;
+                    }
                     if state.process.try_wait().ok().flatten().is_some() {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
@@ -651,7 +493,21 @@ unsafe extern "system" fn window_proc(
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
                 write_saved_tabs(state);
-                let _ = state.process.kill();
+                state.controller.shutdown();
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let start = Instant::now();
+                while matches!(state.process.try_wait(), Ok(None))
+                    && start.elapsed() < Duration::from_secs(2)
+                {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                if matches!(state.process.try_wait(), Ok(None)) {
+                    let _ = state.process.kill();
+                }
+                let _ = state.process.wait();
+                DeleteObject(state.font);
+                DeleteObject(state.symbol_font);
+                DeleteObject(state.brand_font);
             }
             PostQuitMessage(0);
         }
@@ -669,7 +525,11 @@ fn find_content_window(pid: u32) -> Option<HWND> {
         let search = &mut *(data as *mut Search);
         let mut current = 0;
         GetWindowThreadProcessId(hwnd, &mut current);
-        if current == search.pid && IsWindowVisible(hwnd) != 0 {
+        let mut class = [0u16; 64];
+        if current == search.pid && IsWindowVisible(hwnd) != 0 && {
+            let count = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            String::from_utf16_lossy(&class[..count as usize]) == "Chrome_WidgetWin_1"
+        } {
             search.result = hwnd;
             return 0;
         }
@@ -695,69 +555,43 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
     }
     let profile = local_app_data()?.join("Cirrio").join("CoreProfile");
     fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-    let port = free_port()?;
-    let mut process = Command::new(engine)
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .args([
-            "--app=about:blank",
-            "--kiosk",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-background-networking",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        ])
-        .arg(format!("--remote-debugging-port={port}"))
-        .args((env::var_os("CIRRIO_TEST_NO_SANDBOX").is_some()).then_some("--no-sandbox"))
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let endpoint = Devtools::discover(port)?;
-    let content = find_content_window(process.id()).ok_or("Не найдено окно Chromium")?;
+    let (mut process, adapter) = ChromiumEngine::launch(&engine, &profile)?;
+    let start = Instant::now();
+    let content = loop {
+        if let Some(window) = find_content_window(process.id()) {
+            break window;
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err("Не найдено окно Chromium".into());
+        }
+        thread::sleep(Duration::from_millis(40));
+    };
     let tabs_path = profile.join("tabs.json");
     let (saved_tabs, saved_active) = read_saved_tabs(&tabs_path);
-    let home = initial
-        .filter(|value| !value.starts_with('-'))
-        .and_then(|value| url::Url::parse(value).ok())
-        .or_else(|| saved_tabs.first().cloned())
-        .unwrap_or_else(|| url::Url::parse("about:blank").unwrap());
-    let mut controller = BrowserController::new(
-        ChromiumEngine {
-            devtools: Devtools {
-                endpoint,
-                next_id: 1,
-            },
-        },
-        home,
-    )
-    .map_err(|e| format!("Core engine: {e:?}"))?;
-    if let Some(history) = env::var_os("CIRRIO_TEST_HISTORY") {
-        for value in history.to_string_lossy().split('|') {
-            if let Ok(url) = url::Url::parse(value) {
-                let active = controller.active();
-                if controller
-                    .snapshot()
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == active)
-                    .map(|tab| tab.url.as_str() != url.as_str())
-                    .unwrap_or(false)
-                {
-                    controller
-                        .navigate(active, url)
-                        .map_err(|e| format!("Core history seed: {e:?}"))?;
-                }
-            }
+    let external = initial.and_then(cirrio::web);
+    let home = saved_tabs
+        .first()
+        .cloned()
+        .or_else(|| external.clone())
+        .unwrap_or_else(blank);
+    let mut controller = match BrowserController::new(adapter, home) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err(format!("Core engine: {e:?}"));
         }
-    }
-    if initial.is_none() {
-        for tab in saved_tabs.iter().skip(1) {
-            let _ = controller.new_tab(tab.clone());
+    };
+    if !saved_tabs.is_empty() {
+        for url in saved_tabs.into_iter().skip(1) {
+            let _ = controller.new_tab(url);
         }
-        if let Some(tab) = controller.snapshot().tabs.get(saved_active) {
-            let id = tab.id;
-            let url = tab.url.clone();
-            controller.select_tab(id);
-            let _ = controller.navigate(id, url);
+        if let Some(url) = external {
+            let _ = controller.new_tab(url);
+        } else if let Some(tab) = controller.snapshot().tabs.get(saved_active) {
+            let _ = controller.select_tab(tab.id);
         }
     }
 
@@ -777,8 +611,8 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             class.as_ptr(),
             wide("Cirrio").as_ptr(),
             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            34,
+            34,
             1360,
             900,
             std::ptr::null_mut(),
@@ -796,35 +630,16 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             "EDIT",
             &initial_address,
             ID_ADDRESS,
-            140,
-            42,
-            900,
-            34,
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL as u32,
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
             instance,
         );
-        for (caption, id, x) in [
-            ("‹", ID_BACK, 12),
-            ("›", ID_FORWARD, 46),
-            ("↻", ID_RELOAD, 80),
-            ("+", ID_NEW_TAB, 124),
-            ("Перейти", ID_GO, 1050),
-            ("Закрыть", ID_CLOSE_TAB, 1145),
-        ] {
-            add_control(
-                hwnd,
-                "BUTTON",
-                caption,
-                id,
-                x,
-                42,
-                if id == ID_GO { 90 } else { 28 },
-                34,
-                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
-                instance,
-            );
-        }
         for (caption, id) in [
+            ("←", ID_BACK),
+            ("→", ID_FORWARD),
+            ("↻", ID_RELOAD),
+            ("+", ID_NEW_TAB),
+            ("→", ID_GO),
+            ("×", ID_CLOSE_TAB),
             ("Cirrio", ID_BRAND),
             ("−", ID_MINIMIZE),
             ("□", ID_MAXIMIZE),
@@ -835,15 +650,33 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
                 "BUTTON",
                 caption,
                 id,
-                0,
-                0,
-                34,
-                30,
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 instance,
             );
         }
+        let font = |name: &str, height, weight| {
+            CreateFontW(
+                height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide(name).as_ptr(),
+            )
+        };
         let mut state = Box::new(CoreState {
+            font: font("Segoe UI", -16, 400),
+            symbol_font: font("Segoe UI Symbol", -22, 400),
+            brand_font: font("Segoe UI", -19, 700),
+            checkpoint: Some(Instant::now()),
             controller,
             process,
             content,
@@ -851,27 +684,20 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             tab_buttons: Vec::new(),
             tabs_path,
         });
-        for index in 0..8 {
-            state.tab_buttons.push(add_control(
-                hwnd,
-                "BUTTON",
-                "Новая вкладка",
-                ID_TAB_BASE + index,
-                12 + index as i32 * 150,
-                6,
-                140,
-                30,
-                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
-                instance,
-            ));
-        }
         ShowWindow(content, SW_HIDE);
-        SetParent(content, hwnd);
         SetWindowLongPtrW(
             content,
             GWL_STYLE,
-            (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as isize,
+            (WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as isize,
         );
+        SetParent(content, hwnd);
+        if GetParent(content) != hwnd {
+            state.controller.shutdown();
+            let _ = state.process.kill();
+            let _ = state.process.wait();
+            DestroyWindow(hwnd);
+            return Err("Не удалось подключить окно Chromium".into());
+        }
         SetWindowPos(
             content,
             std::ptr::null_mut(),
@@ -887,13 +713,46 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
                 | SWP_NOREDRAW,
         );
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state) as *mut _ as isize);
+        sync_tabs(hwnd, &mut state, true);
         ShowWindow(hwnd, SW_SHOW);
-        layout(hwnd, &state);
-        sync_tabs(hwnd, &state);
         ShowWindow(content, SW_SHOW);
-        SetTimer(hwnd, 1, 500, None);
+        SetTimer(hwnd, 1, 80, None);
+        if state_address(&state.controller).is_empty() {
+            select_address(address);
+        }
         let mut message = MSG::default();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            if message.message == WM_KEYDOWN {
+                let ctrl = GetKeyState(0x11) < 0;
+                match (ctrl, message.wParam) {
+                    (true, 0x4c) => {
+                        select_address(address);
+                        continue;
+                    }
+                    (false, 0x1b) if message.hwnd == address => {
+                        set_text(address, &state_address(&state.controller));
+                        SetFocus(hwnd);
+                        continue;
+                    }
+                    (false, 0x0d) if message.hwnd == address => {
+                        SendMessageW(hwnd, WM_COMMAND, ID_GO, 0);
+                        continue;
+                    }
+                    (true, 0x54) => {
+                        SendMessageW(hwnd, WM_COMMAND, ID_NEW_TAB, 0);
+                        continue;
+                    }
+                    (true, 0x57) => {
+                        SendMessageW(hwnd, WM_COMMAND, ID_CLOSE_TAB, 0);
+                        continue;
+                    }
+                    (true, 0x52) | (false, 0x74) => {
+                        SendMessageW(hwnd, WM_COMMAND, ID_RELOAD, 0);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -908,6 +767,7 @@ fn state_address(controller: &BrowserController<ChromiumEngine>) -> String {
         .tabs
         .iter()
         .find(|tab| tab.id == controller.active())
-        .map(|tab| tab.url.as_str().to_string())
-        .unwrap_or_else(|| "about:blank".into())
+        .filter(|tab| tab.url.as_str() != "about:blank")
+        .map(|tab| tab.url.to_string())
+        .unwrap_or_default()
 }

@@ -25,9 +25,9 @@ ShowInstDetails nevershow
 !define MUI_INSTFILESPAGE_PROGRESSBAR smooth
 !define MUI_WELCOMEPAGE_TITLE "Установка Cirrio"
 !ifdef OFFLINE
- !define MUI_WELCOMEPAGE_TEXT "Установщик включает Chromium, Shazam, [VOT] и клиент Tor.$\r$\n$\r$\nПосле запуска ты сможешь перенести данные и настроить стартовую страницу."
+ !define MUI_WELCOMEPAGE_TEXT "Предварительная версия Cirrio Core для Windows. Все файлы для установки уже в комплекте.$\r$\n$\r$\nВ этом окне доступны вкладки, поиск и история переходов. Расширения и Tor пока отключены в Core."
 !else
- !define MUI_WELCOMEPAGE_TEXT "Собери свою стартовую страницу из модулей. Для приватного просмотра открой отдельное окно через Tor.$\r$\n$\r$\nВместе с Cirrio установятся Chromium, Shazam и [VOT]. Для загрузки компонентов нужен интернет.$\r$\n$\r$\nДанные из других браузеров можно перенести при первом запуске."
+ !define MUI_WELCOMEPAGE_TEXT "Предварительная версия Cirrio Core для Windows. Для загрузки компонентов нужен интернет.$\r$\n$\r$\nРасширения и Tor пока отключены в окне Core."
 !endif
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW welcome
 !insertmacro MUI_PAGE_WELCOME
@@ -35,7 +35,7 @@ ShowInstDetails nevershow
 !define MUI_PAGE_HEADER_SUBTEXT "Загружаем и проверяем компоненты"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Cirrio готов"
-!define MUI_FINISHPAGE_TEXT "Всё установлено.$\r$\n$\r$\nНажми «Настроить» на новой вкладке, чтобы изменить сетку. Кнопка со щитом открывает настройки сети Tor."
+!define MUI_FINISHPAGE_TEXT "Открой Cirrio с рабочего стола или из меню «Пуск». Введи адрес или поисковый запрос и нажми Enter.$\r$\n$\r$\nПри следующем запуске Cirrio заново загрузит открытые страницы."
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
