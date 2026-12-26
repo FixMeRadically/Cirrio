@@ -25,7 +25,7 @@ The offline installer test runs the visual suite in a temporary profile after ch
 
 Переход на Chromium 159 или новее блокируется отсутствием стабильного Windows x64 CEF с таким Chromium. CEF 160 Beta запускается изолированно, но не используется в установщике до появления стабильного CEF и обновления bindings.
 
-Remaining work includes a clean Windows VM, expanded DPI and resize coverage, permissions and sandbox review, background tab throttling, download cancellation tests and a supported Chromium update path. A restart reloads URLs. The session file does not preserve form values or
+Remaining work includes a clean Windows VM, expanded DPI and resize coverage, independent permissions and sandbox review, download cancellation tests and a supported Chromium update path. The signed updater now verifies releases, but its automatic bootstrap hook is still pending. A restart reloads URLs. The session file does not preserve form values or
 previous navigation entries.
 
 The first Core build is complete when a clean profile can do all of the

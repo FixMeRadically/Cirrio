@@ -1,6 +1,6 @@
 {
   "name": "cirrio",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "private": true,
   "scripts": {
     "build": "powershell.exe -NoProfile -File scripts/build.ps1",
@@ -9,6 +9,7 @@
     "smoke": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-install.ps1",
     "visual": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-ui-visual.ps1",
     "sandbox": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-sandbox.ps1",
+    "update": "node scripts/update.cjs",
     "sign": "node scripts/key.cjs"
   },
   "devDependencies": {
