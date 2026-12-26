@@ -1,12 +1,12 @@
 param(
-    [string]$Executable = "$PSScriptRoot\..\target\release\cirrio.exe",
+    [string]$Executable = "$PSScriptRoot\..\dist\Core\Cirrio.exe",
     [string]$Baseline = "$PSScriptRoot\baselines\core-toolbar.png",
     [switch]$UpdateBaseline,
     [switch]$Https
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-Add-Type @"
+Add-Type -ReferencedAssemblies System.Drawing @"
 using System;
 using System.Runtime.InteropServices;
 public static class CirrioVisualNative {
@@ -21,6 +21,29 @@ public static class CirrioVisualNative {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT rect);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr h, System.Drawing.Point p, uint flags);
+    [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref System.Drawing.Point p, uint n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    public static void ClickContent(IntPtr parent, int x, int y) {
+        var p = new System.Drawing.Point(x,y+106);
+        var h = ChildWindowFromPointEx(parent,p,7);
+        if(h == IntPtr.Zero || h == parent) throw new Exception("View not found");
+        MapWindowPoints(parent,h,ref p,1);
+        while(true){
+            var name = new System.Text.StringBuilder(256);
+            GetClassNameW(h,name,256);
+            if(name.ToString() == "Chrome_WidgetWin_0") break;
+            var inner = ChildWindowFromPointEx(h,p,7);
+            if(inner == IntPtr.Zero || inner==h)break;
+            MapWindowPoints(h,inner,ref p,1);
+            h=inner;
+        }
+        IntPtr packed = (IntPtr)((p.Y<<16)|p.X);
+        PostMessageW(h,512,IntPtr.Zero,packed);
+        PostMessageW(h,513,(IntPtr)1,packed);
+        PostMessageW(h,514,IntPtr.Zero,packed);
+    }
     public static string Text(IntPtr h) {
         var text = new System.Text.StringBuilder(4096);
         Read(h, 13, (IntPtr)text.Capacity, text);
@@ -29,7 +52,7 @@ public static class CirrioVisualNative {
 }
 "@
 function Wait-Until([scriptblock]$Condition, [string]$Failure) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(22)
+    $deadline = [DateTime]::UtcNow.AddSeconds(18)
     while ([DateTime]::UtcNow -lt $deadline) {
         if (& $Condition) { return }
         if ($process -and $process.HasExited) {
@@ -58,8 +81,11 @@ function Invoke-Page([string]$Action) {
 }
 function Wait-Page([string]$Path,[string]$Title,[int]$Tab=200) {
     Wait-Until {
-        (Read-Control 110) -eq "$base/$Path" -and (Read-Control $Tab) -eq $Title -and
-          (Get-Document) -like "/$Path|*"
+        if ((Read-Control 110) -ne "$base/$Path" -or (Read-Control $Tab) -ne $Title) { return $false }
+        if ((Get-Document) -like "/$Path|*") { return $true }
+        # A background tab can finish restoring last. Ask the visible view to report.
+        [CirrioVisualNative]::ClickContent($window,240,150)
+        return $false
     } "Expected $Title at /$Path"
     Write-Output "Visible $Title $(Get-Document)"
 }
@@ -86,7 +112,7 @@ function Start-Core([string]$Argument) {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardError = $true
     $psi.EnvironmentVariables['LOCALAPPDATA'] = $profile
-    $psi.Arguments = if ([string]::IsNullOrWhiteSpace($Argument)) { '--core' } else { $Argument }
+    $psi.Arguments = if ([string]::IsNullOrWhiteSpace($Argument)) { '' } else { $Argument }
     $script:process = [Diagnostics.Process]::Start($psi)
     $script:window = [IntPtr]::Zero
     Wait-Until {
@@ -108,6 +134,17 @@ function Close-Core {
         if (!$process.WaitForExit(6000)) { $process.Kill(); throw 'Core did not close normally' }
         if ($process.ExitCode) { throw "Core closed with $($process.ExitCode)" }
     }
+}
+function Save-Panel([string]$Name) {
+    $rect = [CirrioVisualNative+RECT]::new()
+    [void][CirrioVisualNative]::GetClientRect($window,[ref]$rect)
+    $img=[Drawing.Bitmap]::new($rect.Right,$rect.Bottom)
+    $g=[Drawing.Graphics]::FromImage($img)
+    $dc=$g.GetHdc()
+    try { if (![CirrioVisualNative]::PrintWindow($window,$dc,3)) {throw 'Panel capture failed'} }
+    finally { $g.ReleaseHdc($dc); $g.Dispose() }
+    try { $img.Save("$PSScriptRoot\..\dist\core-$Name.png",[Drawing.Imaging.ImageFormat]::Png) }
+    finally { $img.Dispose() }
 }
 function Test-Toolbar {
     # Never sample the desktop. Capture only this process's native client area.
@@ -171,7 +208,7 @@ try {
             (Get-Content "$coreRoot/Downloads/cirrio.txt" -Raw) -eq 'Cirrio download check'
     } 'Missing downloaded file or wrong history'
     Write-Output 'Native download and source origin verified'
-    Invoke-Page follow
+    [CirrioVisualNative]::ClickContent($window,36,32)
     Wait-Page two Second
     Invoke-Click 101
     Wait-Page one First
@@ -181,7 +218,7 @@ try {
     Invoke-Click 103
     Wait-Until { (Get-Document) -ne $before } 'Reload did not create a new document'
     Wait-Page two Second
-    Invoke-Page spa
+    [CirrioVisualNative]::ClickContent($window,36,32)
     Wait-Page three Third
     Invoke-Click 101
     Wait-Page two Second
@@ -195,11 +232,34 @@ try {
     Wait-Internal new
     Invoke-Click 113
     Wait-Internal settings
+    Start-Sleep -Milliseconds 450
+    Save-Panel settings
+    $scale = [CirrioVisualNative]::GetDpiForWindow($window) / 96.0
+    $cw = [CirrioVisualNative+RECT]::new()
+    [void][CirrioVisualNative]::GetClientRect($window,[ref]$cw)
+    $switchX = [int]($cw.Right/2 + 355*$scale)
+    $themeY = [int](($cw.Bottom-106)*0.07 + 305*$scale)
+    foreach ($value in @($true,$false)) {
+        [CirrioVisualNative]::ClickContent($window,$switchX,$themeY)
+        Wait-Until {
+            (Test-Path "$coreRoot/settings.json") -and (Get-Content "$coreRoot/settings.json" -Raw | ConvertFrom-Json).dark_mode -eq $value
+        } "Theme switch failed at $switchX,$themeY"
+    }
     Invoke-Click 114
     Wait-Internal downloads
+    Start-Sleep -Milliseconds 450
+    Save-Panel downloads
+    [CirrioVisualNative]::ClickContent($window,[int]($cw.Right/2 + 330*$scale),[int](($cw.Bottom-106)*0.07 + 106*$scale))
+    Wait-Until { (Get-Content "$coreRoot/downloads.json" -Raw).Trim() -eq '[]' } 'Clear history failed'
+    if (!(Test-Path "$coreRoot/Downloads/cirrio.txt")) {throw 'Clearing history removed the file'}
+    Write-Output 'Panel actions and file retention verified'
     $edit = [CirrioVisualNative]::GetDlgItem($window,110)
     [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,'file:///unsupported')
     Invoke-Click 105
+    Wait-Internal error
+    [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,"$base/broken")
+    Invoke-Click 105
+    Start-Sleep -Milliseconds 750
     Wait-Internal error
     foreach ($width in 720,1200,1000) {
         [void][CirrioVisualNative]::MoveWindow($window,30,30,$width,660,$true)
@@ -209,13 +269,13 @@ try {
     Invoke-Click 105
     Wait-Page four Fourth 201
     Invoke-Click 200
-    Invoke-Page check
+    [CirrioVisualNative]::ClickContent($window,240,150)
     Wait-Page three Third
     if ((Get-Document) -ne $edited) { throw 'Switching tabs lost the draft or reloaded the page' }
     Invoke-Click 101
     Wait-Page two Second
     Invoke-Click 201
-    Invoke-Page check
+    [CirrioVisualNative]::ClickContent($window,240,150)
     Wait-Page four Fourth 201
     Invoke-Click 101
     Wait-Internal error
@@ -225,7 +285,7 @@ try {
     Start-Core ''
     Wait-Page four Fourth 201
     Invoke-Click 106
-    Invoke-Page check
+    [CirrioVisualNative]::ClickContent($window,240,150)
     Wait-Page two Second
     Invoke-Click 104
     Wait-Until { (Read-Control 110) -eq '' -and (Read-Control 201) -ne '' } 'New tab after restart failed'
@@ -233,21 +293,23 @@ try {
     Start-Sleep -Milliseconds 600
     Test-Toolbar
     Invoke-Click 200
-    Invoke-Page check
+    [CirrioVisualNative]::ClickContent($window,240,150)
     Wait-Page two Second
     Wait-Until {
         $session = Get-Content "$profile/Cirrio/CoreProfile/tabs.json" -Raw | ConvertFrom-Json
         $session.active -eq 0 -and $session.tabs[1].url -eq 'about:blank'
     } 'Session was not checkpointed'
-    $expected = Join-Path (Split-Path (Resolve-Path $Executable).Path) 'engine\chrome.exe'
-    $engine = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' AND ParentProcessId = $($process.Id)" |
-        Where-Object { $_.ExecutablePath -eq $expected -and $_.CommandLine.Contains($profile) })
-    $unsafeFlags = '-no-sandbox' + [char]124 + '-remote-debugging-port'
-    $pipeFlag = '-remote-debugging-pipe'
-    if (($engine.Count -ne 1) -or ($engine[0].CommandLine -match $unsafeFlags) -or ($engine[0].CommandLine -notmatch $pipeFlag)) {throw 'Unexpected engine or launch flags'}
-    # Simulate a crash only in this test's verified, isolated engine child.
-    Stop-Process -Id $engine[0].ProcessId -Force -ErrorAction Stop
-    if (!$process.WaitForExit(6000)) {throw 'Stale frame after engine exit'}
+    $expected = (Resolve-Path $Executable).Path
+    $engine = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" |
+        Where-Object { $_.ExecutablePath -eq $expected })
+    $renderers = @($engine | Where-Object { $_.CommandLine -match '--type=renderer' -and $_.CommandLine.Contains($profile) -and $_.CommandLine -notmatch '--extension-process' })
+    if (!($process.Modules.ModuleName -contains 'libcef.dll') -or !$renderers.Count -or
+        ($engine.CommandLine -match '--(no-sandbox|remote-debugging|kiosk|disable-gpu-sandbox)')) {throw 'Unexpected engine or launch flags'}
+    $before = Get-Document
+    foreach ($renderer in $renderers) { Stop-Process -Id $renderer.ProcessId -Force -ErrorAction Stop }
+    Wait-Until { (Get-Document) -ne $before } 'No new document after renderer crash'
+    Wait-Page two Second
+    Close-Core
     Start-Core ''
     Wait-Page two Second
     Wait-Until { (Read-Control 201) -ne '' } 'Second tab lost after engine restart'
@@ -261,6 +323,18 @@ try {
     Invoke-Click 105
     Wait-Page four Fourth
     if ([CirrioVisualNative]::IsWindowEnabled([CirrioVisualNative]::GetDlgItem($window,102))) {throw 'Forward history survived a new navigation'}
+    $again = [Diagnostics.ProcessStartInfo]::new()
+    $again.FileName = $expected
+    $again.UseShellExecute = $false
+    $again.EnvironmentVariables['LOCALAPPDATA'] = $profile
+    $again.Arguments = "$base/one"
+    $secondary = [Diagnostics.Process]::Start($again)
+    if (!$secondary.WaitForExit(7000)) { $secondary.Kill(); throw 'Duplicate browser instance' }
+    Wait-Page one First 202
+    Invoke-Click 106
+    Invoke-Click 200
+    Wait-Page four Fourth
+    Write-Output 'External link routed to running Cirrio'
     Close-Core
     if ($Https) {
         Start-Core 'https://example.com/'
@@ -272,6 +346,9 @@ try {
         Close-Core
     }
     Write-Output 'History, redirect, reload, SPA, independent tabs, address entry, restart and engine crash recovery passed'
+} catch {
+    Write-Output $_.Exception.Message
+    throw
 } finally {
     try { Close-Core } finally {
         if ($fixture -and !$fixture.HasExited) { $fixture.Kill(); [void]$fixture.WaitForExit(3000) }

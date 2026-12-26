@@ -182,7 +182,8 @@ impl Profile {
             else {
                 return;
             };
-            let Some(state @ ("inProgress" | "completed" | "canceled")) = event["state"].as_str()
+            let Some(state @ ("inProgress" | "completed" | "canceled" | "interrupted")) =
+                event["state"].as_str()
             else {
                 return;
             };
@@ -242,10 +243,10 @@ impl Profile {
                 .changed(action)
                 .ok_or("Неизвестная настройка")?;
             engine
-                .configure(&next, &self.directory())
+                .configure(&next)
                 .map_err(|_| "Не удалось применить параметры движка")?;
             if save(&self.root.join("settings.json"), &next.value()).is_err() {
-                let _ = engine.configure(&self.settings, &self.directory());
+                let _ = engine.configure(&self.settings);
                 return Err("Не удалось сохранить настройки");
             }
             self.settings = next;

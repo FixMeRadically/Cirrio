@@ -40,7 +40,7 @@ if (process.argv[2] === 'init') {
   )
 } else {
   const { version } = require('../package.json')
-  const exe = fs.readFileSync('dist/Cirrio-' + version + '.exe')
+  const exe = fs.readFileSync('dist/Cirrio-' + version + '-offline.exe')
   const digest = crypto.createHash('sha256').update(exe).digest('hex')
   const key = crypto.createPrivateKey({
     key: protect('Unprotect', fs.readFileSync(file)),

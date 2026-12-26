@@ -9,10 +9,7 @@
 
 ## Stage 1 acceptance
 
-Core 0.2.12 uses a Rust window and a separate Chromium process. Each tab
-owns a page target and a session. The adapter issues history commands using
-committed entry IDs, reads the current URL on navigation events and refreshes
-titles once per second. It communicates over inherited pipes.
+Core 0.3.0 embeds Chromium via CEF in the Rust window. See [ADR 0003](adr/0003-embedded-chromium.md).
 
 The Windows test in `tests/core-ui-visual.ps1` uses a local fixture, real native
 button messages and reports from the visible document. It checks redirects,
@@ -22,17 +19,9 @@ It resizes the window and compares a 960 × 106 capture of the native toolbar
 with a checked-in reference. Use `-UpdateBaseline` only for intentional visual
 changes. Review the PNG before committing it.
 
-Core 0.2.12 embeds the settings and downloads documents in the executable.
-The host verifies the committed main frame and exact document URL before
-handling an action. A pending promise waits for input. Updates are sent when
-profile state changes. Chromium download events supply progress and final
-status. The Cirrio log records the source origin without URL parameters.
-The separate Windows test `live_panels` uses input events and a loopback
-attachment server to exercise both documents.
+The offline installer test runs the visual suite in a temporary profile after checking the installed libraries. Settings and downloads are embedded documents. Renderer messages are accepted only from the matching main frame. Tests cover theme toggling, download history removal without file deletion and a dropped HTTP connection.
 
-Remaining gaps include the transition from a reparented kiosk window to an
-embeddable engine, actual network error pages and coverage of the rendered content during resizing. A
-restart reloads URLs. The session file does not preserve form values or
+Remaining work includes a clean Windows VM, expanded DPI and resize coverage, permissions and sandbox review, background tab throttling, download cancellation tests and a supported Chromium update path. A restart reloads URLs. The session file does not preserve form values or
 previous navigation entries.
 
 The first Core build is complete when a clean profile can do all of the

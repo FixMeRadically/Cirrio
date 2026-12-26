@@ -7,6 +7,7 @@ let number = 0
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/broken') return req.socket.destroy()
   if (url.pathname === '/file') {
     res.setHeader('Content-Disposition', 'attachment; filename="cirrio.txt"')
     res.setHeader('Content-Type', 'text/plain')
@@ -31,31 +32,33 @@ const server = http.createServer((req, res) => {
   if (!title) { res.writeHead(404); return res.end() }
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
   res.end(`<!doctype html><title>${title}</title><h1>${title}</h1>
-    <a href="/redirect">Next</a> <input aria-label="Draft">
+    <a href="/redirect" style="position:fixed;left:0;top:0;width:120px;height:60px;">Next</a> <input aria-label="Draft">
     <script>
       const field = document.querySelector('input'), id = ${++number}
       function report() {
         if (!document.hidden)
           fetch('/status?state=' + encodeURIComponent([location.pathname, id, field.value].join('|')))
       }
+      document.addEventListener('click', e => { if (!e.target.closest('a')) report() })
       window.onpageshow = document.onvisibilitychange = report
       window.onpopstate = () => {
         document.title = location.pathname === '/two' ? 'Second' : 'Third'
         report()
       }
+      document.querySelector('a').onclick = e => {
+        if (location.pathname !== '/two') return
+        e.preventDefault()
+        history.pushState({}, '', '/three')
+        document.title = 'Third'
+        report()
+      }
       setInterval(async () => {
         if (document.hidden) return
         const action = await (await fetch('/action')).text()
-        if (action === 'follow') document.querySelector('a').click()
         if (action === 'download') location.href='/file?private=omitted'
         if (action === 'rename') document.title = 'Updated'
-        if (action === 'spa') {
-          history.pushState({}, '', '/three')
-          document.title = 'Third'
-          report()
-        }
         if (action === 'edit') {field.value = 'draft'; report()}
-        if (action === 'check') report()
+
       }, 120)
     </script>`)
 })

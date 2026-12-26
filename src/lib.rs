@@ -1,6 +1,10 @@
 use url::Url;
 
 pub mod core;
+#[cfg(windows)]
+extern crate self as cirrio;
+#[cfg(windows)]
+mod core_host;
 
 pub fn web(s: &str) -> Option<Url> {
     if s.len() > 8192 || s.chars().any(|c| c.is_control() || c == '\\') {

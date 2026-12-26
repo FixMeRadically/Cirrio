@@ -64,13 +64,8 @@ input{flex:1;min-width:160px}
 <script>
 'use strict'
 const $ = s=>document.querySelector(s)
-const queue=[]
 let items=[]
-let waiting
-function request(action){
-    if(waiting){const resolve=waiting;waiting=null;resolve(action)}
-    else if(queue.length<16) queue.push(action)
-}
+function request(action){window.cirrioAction(action)}
 document.addEventListener('click',e=>{
     const action=e.target.closest('button')?.dataset.action
     if(e.isTrusted && action) request(action)
@@ -115,7 +110,7 @@ function render(){
     if(focus) Array.from(list.querySelectorAll('button')).find(b=>b.dataset.action===focus)?.focus({preventScroll:true})
 }
 $('#filter').oninput=render
-window.syncCirrio=(data,listen)=>{
+window.syncCirrio=data=>{
     if(data){
         const s=data.settings
         document.documentElement.classList.toggle('dark',s.dark_mode)
@@ -131,7 +126,6 @@ window.syncCirrio=(data,listen)=>{
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
         }
     }
-    if(listen) return queue.length ? queue.shift() : new Promise(resolve=>{waiting=resolve})
 }
 </script>
 </html>

@@ -28,13 +28,12 @@ pub enum EngineError {
 
 pub enum EngineEvent {
     Page(TabView),
-    Title(TabId, String, String),
-    Opened(Url, String),
+    Opened(Url),
     Closed(TabId),
 }
 
 pub trait EngineHost {
-    fn open(&mut self, tab: TabId, url: &Url, existing: Option<String>) -> Result<(), EngineError>;
+    fn open(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError>;
     fn activate(&mut self, tab: TabId) -> Result<(), EngineError>;
     fn navigate(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError>;
     fn traverse(&mut self, tab: TabId, forward: bool) -> Result<(), EngineError>;
@@ -74,14 +73,10 @@ impl<E: EngineHost> BrowserController<E> {
         self.active
     }
 
-    pub fn new_tab(&mut self, home: Url) -> Result<TabId, EngineError> {
-        self.open(home, None)
-    }
-
-    fn open(&mut self, url: Url, target: Option<String>) -> Result<TabId, EngineError> {
+    pub fn new_tab(&mut self, url: Url) -> Result<TabId, EngineError> {
         let id = TabId(self.next_id);
         self.next_id += 1;
-        self.engine.open(id, &url, target)?;
+        self.engine.open(id, &url)?;
         self.tabs.insert(
             id,
             TabView {
@@ -154,14 +149,6 @@ impl<E: EngineHost> BrowserController<E> {
         let mut changed = false;
         for event in self.engine.events() {
             match event {
-                EngineEvent::Title(id, url, title) => {
-                    if let Some(tab) = self.tabs.get_mut(&id) {
-                        if tab.url.as_str() == url && !title.is_empty() && tab.title != title {
-                            tab.title = title;
-                            changed = true;
-                        }
-                    }
-                }
                 EngineEvent::Page(view) => {
                     if let Some(tab) = self.tabs.get_mut(&view.id) {
                         if *tab != view {
@@ -170,7 +157,7 @@ impl<E: EngineHost> BrowserController<E> {
                         }
                     }
                 }
-                EngineEvent::Opened(url, target) => changed |= self.open(url, Some(target)).is_ok(),
+                EngineEvent::Opened(url) => changed |= self.new_tab(url).is_ok(),
                 EngineEvent::Closed(id) if self.tabs.contains_key(&id) => {
                     self.remove(id);
                     changed = true;
@@ -205,7 +192,7 @@ mod tests {
         fail: bool,
     }
     impl EngineHost for Fake {
-        fn open(&mut self, t: TabId, u: &Url, _: Option<String>) -> Result<(), EngineError> {
+        fn open(&mut self, t: TabId, u: &Url) -> Result<(), EngineError> {
             self.navigate(t, u)
         }
         fn navigate(&mut self, _: TabId, u: &Url) -> Result<(), EngineError> {

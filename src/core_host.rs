@@ -9,8 +9,6 @@ use serde_json::{json, Value};
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Child,
-    thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -24,8 +22,8 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::{DRAWITEMSTRUCT, ODT_BUTTON},
-        HiDpi::SetProcessDpiAwarenessContext,
         Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetFocus},
+        Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
 };
@@ -57,8 +55,7 @@ fn local_app_data() -> Result<PathBuf, String> {
 
 struct CoreState {
     controller: BrowserController<ChromiumEngine>,
-    process: Child,
-    content: HWND,
+    closing: bool,
     address: HWND,
     tab_buttons: Vec<HWND>,
     tabs_path: PathBuf,
@@ -84,7 +81,7 @@ fn html_escape(value: &str) -> String {
 
 fn cirrio_page(title: &str, body: &str, dark_mode: bool) -> url::Url {
     let html = format!(
-        r#"<!doctype html><html lang="ru" class="{}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><style>
+        r#"<!doctype html><html lang="ru" class="{}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><style>
         :root{{color-scheme:light;--ink:#202b3b;--muted:#6d7888;--panel:rgba(255,255,255,.82);--line:#d8dfe8;--accent:#202b3b;--page:#e0e5ec;--field:#fff}}
         :root.dark{{color-scheme:dark;--ink:#edf2f8;--muted:#aab5c4;--panel:rgba(29,36,48,.9);--line:#3d4859;--accent:#f0f4f8;--page:#151b24;--field:#252e3b}}
         :root.dark body{{background:radial-gradient(circle at 75% 18%,#35445c,var(--page))}} :root.dark .card,:root.dark .hint{{background:var(--field)}} :root.dark main{{border-color:var(--line)}} :root.dark .mark{{background:#edf2f8;color:#202b3b}} :root.dark .pill{{background:#edf2f8;color:#202b3b}} :root.dark code{{background:#313b49}}
@@ -206,7 +203,17 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
     let active = id >= ID_TAB_BASE && GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) == 1;
     let down = item.itemState & 1 != 0;
     let disabled = item.itemState & 4 != 0;
-    let top = !matches!(id, ID_BACK | ID_FORWARD | ID_RELOAD | ID_GO);
+    let top = !matches!(
+        id,
+        ID_BACK
+            | ID_FORWARD
+            | ID_RELOAD
+            | ID_GO
+            | ID_NEW_TAB
+            | ID_CLOSE_TAB
+            | ID_SETTINGS
+            | ID_DOWNLOADS
+    );
     let base = if top {
         color(223, 228, 235)
     } else {
@@ -289,7 +296,7 @@ unsafe fn paint_frame(hwnd: HWND) {
     let p = CreatePen(PS_SOLID, 1, color(216, 223, 232));
     let ob = SelectObject(dc, b);
     let op = SelectObject(dc, p);
-    RoundRect(dc, 140, 59, width - 10, 99, 40, 40);
+    RoundRect(dc, 260, 59, width - 10, 99, 40, 40);
     SelectObject(dc, ob);
     SelectObject(dc, op);
     DeleteObject(b);
@@ -297,7 +304,7 @@ unsafe fn paint_frame(hwnd: HWND) {
     EndPaint(hwnd, &paint);
 }
 
-unsafe fn layout(hwnd: HWND, state: &CoreState) {
+unsafe fn layout(hwnd: HWND, state: &mut CoreState) {
     let mut rect = RECT::default();
     GetClientRect(hwnd, &mut rect);
     let w = rect.right;
@@ -319,19 +326,14 @@ unsafe fn layout(hwnd: HWND, state: &CoreState) {
     ] {
         MoveWindow(GetDlgItem(hwnd, id as i32), x, y, size, 34, 1);
     }
-    MoveWindow(state.address, 264, 68, (w - 322).max(1), 23, 1);
+    MoveWindow(state.address, 273, 68, (w - 331).max(1), 23, 1);
     for (i, &button) in state.tab_buttons.iter().take(count as usize).enumerate() {
         MoveWindow(button, 112 + i as i32 * width, 9, (width - 6).max(1), 34, 1);
     }
-    SetWindowPos(
-        state.content,
-        std::ptr::null_mut(),
-        0,
-        BAR_HEIGHT,
-        w,
-        (rect.bottom - BAR_HEIGHT).max(1),
-        SWP_NOZORDER | SWP_NOACTIVATE,
-    );
+    state
+        .controller
+        .engine_mut()
+        .resize(w, (rect.bottom - BAR_HEIGHT).max(1));
     InvalidateRect(hwnd, std::ptr::null(), 0);
 }
 
@@ -500,8 +502,20 @@ unsafe extern "system" fn window_proc(
             }
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
+                if state.closing {
+                    return 0;
+                }
                 let active = state.controller.active();
                 let result = match id {
+                    ID_FOCUS => {
+                        select_address(state.address);
+                        return 0;
+                    }
+                    116 => {
+                        set_text(state.address, &state_address(&state.controller));
+                        SetFocus(hwnd);
+                        return 0;
+                    }
                     ID_GO => {
                         SetFocus(hwnd);
                         let input = text(state.address);
@@ -565,6 +579,13 @@ unsafe extern "system" fn window_proc(
                 if let Some(state) =
                     (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
                 {
+                    state.controller.engine_mut().finish_closing_tabs();
+                    if state.closing {
+                        if state.controller.engine_mut().closed() {
+                            DestroyWindow(hwnd);
+                        }
+                        return 0;
+                    }
                     let before = state.controller.active();
                     if state.controller.poll() {
                         let active = state.controller.active();
@@ -591,127 +612,79 @@ unsafe extern "system" fn window_proc(
                         write_saved_tabs(state);
                         state.checkpoint = None;
                     }
-                    if state.process.try_wait().ok().flatten().is_some() {
+                    if state.controller.active_view().is_none() {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
                 }
             }
         }
         WM_CLOSE => {
-            DestroyWindow(hwnd);
-        }
-        WM_DESTROY => {
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
-                write_saved_tabs(state);
-                state.controller.shutdown();
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                let start = Instant::now();
-                while matches!(state.process.try_wait(), Ok(None))
-                    && start.elapsed() < Duration::from_secs(2)
-                {
-                    thread::sleep(Duration::from_millis(25));
+                if !state.closing {
+                    state.closing = true;
+                    write_saved_tabs(state);
+                    state.controller.shutdown();
                 }
-                if matches!(state.process.try_wait(), Ok(None)) {
-                    let _ = state.process.kill();
-                }
-                let _ = state.process.wait();
+            }
+        }
+        WM_DESTROY => {
+            let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut CoreState;
+            if !ptr.is_null() {
+                let state = Box::from_raw(ptr);
                 DeleteObject(state.font);
                 DeleteObject(state.symbol_font);
                 DeleteObject(state.brand_font);
             }
-            PostQuitMessage(0);
+            cef::quit_message_loop();
         }
         _ => return DefWindowProcW(hwnd, message, wparam, lparam),
     }
     0
 }
 
-fn find_content_window(pid: u32) -> Option<HWND> {
-    struct Search {
-        pid: u32,
-        result: HWND,
-    }
-    unsafe extern "system" fn callback(hwnd: HWND, data: LPARAM) -> i32 {
-        let search = &mut *(data as *mut Search);
-        let mut current = 0;
-        GetWindowThreadProcessId(hwnd, &mut current);
-        let mut class = [0u16; 64];
-        if current == search.pid && IsWindowVisible(hwnd) != 0 && {
-            let count = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
-            String::from_utf16_lossy(&class[..count as usize]) == "Chrome_WidgetWin_1"
-        } {
-            search.result = hwnd;
+pub(super) fn shortcut(key: usize, ctrl: bool) -> Option<usize> {
+    Some(match (ctrl, key) {
+        (true, 0x4c) => ID_FOCUS,
+        (true, 0x54) => ID_NEW_TAB,
+        (true, 0x57) => ID_CLOSE_TAB,
+        (true, 0x52) | (false, 0x74) => ID_RELOAD,
+        (true, 0x4a) => ID_DOWNLOADS,
+        (true, 0xbc) => ID_SETTINGS,
+        _ => return None,
+    })
+}
+const ID_FOCUS: usize = 115;
+unsafe extern "system" fn edit_proc(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_KEYDOWN {
+        let parent = GetParent(h);
+        let id = match w {
+            13 => Some(ID_GO),
+            27 => Some(116),
+            _ => shortcut(w, GetKeyState(0x11) < 0),
+        };
+        if let Some(id) = id {
+            PostMessageW(parent, WM_COMMAND, id, 0);
             return 0;
         }
-        1
     }
-    let mut search = Search {
-        pid,
-        result: std::ptr::null_mut(),
-    };
-    unsafe {
-        EnumWindows(Some(callback), &mut search as *mut _ as isize);
+    if msg == WM_CHAR && matches!(w, 13 | 27) {
+        return 0;
     }
-    (!search.result.is_null()).then_some(search.result)
+    DefSubclassProc(h, msg, w, l)
 }
 
-pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
-    unsafe {
-        SetProcessDpiAwarenessContext(-4isize as _);
-    }
-    let engine = root.join("engine").join("chrome.exe");
-    if !engine.exists() {
-        return Err(format!("Не найден Chromium: {}", engine.display()));
-    }
+fn start(initial: Option<&str>) -> Result<(), String> {
     let profile = local_app_data()?.join("Cirrio").join("CoreProfile");
-    fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
     let prefs = Profile::open(&profile).map_err(|e| e.to_string())?;
     let settings = &prefs.settings;
-    let (mut process, adapter) = ChromiumEngine::launch(&engine, &profile, &prefs)?;
-    let start = Instant::now();
-    let content = loop {
-        if let Some(window) = find_content_window(process.id()) {
-            break window;
-        }
-        if start.elapsed() > Duration::from_secs(8) {
-            let _ = process.kill();
-            let _ = process.wait();
-            return Err("Не найдено окно Chromium".into());
-        }
-        thread::sleep(Duration::from_millis(40));
-    };
-    let tabs_path = profile.join("tabs.json");
-    let (saved_tabs, saved_active) = if settings.restore {
-        read_saved_tabs(&tabs_path, settings)
-    } else {
-        (vec![], 0)
-    };
-    let external = initial.and_then(cirrio::web);
-    let home = saved_tabs
-        .first()
-        .cloned()
-        .or_else(|| external.clone())
-        .unwrap_or_else(|| new_tab_page(settings));
-    let mut controller = match BrowserController::new(adapter, home) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = process.kill();
-            let _ = process.wait();
-            return Err(format!("Core engine: {e:?}"));
-        }
-    };
-    if !saved_tabs.is_empty() {
-        for url in saved_tabs.into_iter().skip(1) {
-            let _ = controller.new_tab(url);
-        }
-        if let Some(url) = external {
-            let _ = controller.new_tab(url);
-        } else if let Some(tab) = controller.snapshot().tabs.get(saved_active) {
-            let _ = controller.select_tab(tab.id);
-        }
-    }
-
     unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
         let class = wide("CirrioCoreWindow");
@@ -719,6 +692,19 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             lpszClassName: class.as_ptr(),
+            hIcon: std::env::current_exe()
+                .ok()
+                .map(|exe| {
+                    LoadImageW(
+                        std::ptr::null_mut(),
+                        wide(&exe.with_file_name("icon.ico").to_string_lossy()).as_ptr(),
+                        IMAGE_ICON,
+                        0,
+                        0,
+                        LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                    )
+                })
+                .unwrap_or_default(),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             ..Default::default()
         };
@@ -738,9 +724,39 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             std::ptr::null(),
         );
         if hwnd.is_null() {
-            let _ = process.kill();
             return Err("Не удалось создать окно Cirrio Core".into());
         }
+        let adapter = ChromiumEngine::new(hwnd, &prefs)?;
+        let tabs_path = profile.join("tabs.json");
+        let (saved_tabs, saved_active) = if settings.restore {
+            read_saved_tabs(&tabs_path, settings)
+        } else {
+            (vec![], 0)
+        };
+        let external = initial.and_then(cirrio::web);
+        let home = saved_tabs
+            .first()
+            .cloned()
+            .or_else(|| external.clone())
+            .unwrap_or_else(|| new_tab_page(settings));
+        let mut controller = match BrowserController::new(adapter, home) {
+            Ok(c) => c,
+            Err(e) => {
+                DestroyWindow(hwnd);
+                return Err(format!("Core engine: {e:?}"));
+            }
+        };
+        if !saved_tabs.is_empty() {
+            for url in saved_tabs.into_iter().skip(1) {
+                let _ = controller.new_tab(url);
+            }
+            if let Some(url) = external {
+                let _ = controller.new_tab(url);
+            } else if let Some(tab) = controller.snapshot().tabs.get(saved_active) {
+                let _ = controller.select_tab(tab.id);
+            }
+        }
+
         let initial_address = state_address(&controller);
         let address = add_control(
             hwnd,
@@ -750,6 +766,7 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
             instance,
         );
+        SetWindowSubclass(address, Some(edit_proc), 1, 0);
         for (caption, id) in [
             ("←", ID_BACK),
             ("→", ID_FORWARD),
@@ -797,86 +814,20 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             brand_font: font("Segoe UI", -19, 700),
             checkpoint: Some(Instant::now()),
             controller,
-            process,
-            content,
+            closing: false,
             address,
             tab_buttons: Vec::new(),
             tabs_path,
             profile: prefs,
         });
-        ShowWindow(content, SW_HIDE);
-        SetWindowLongPtrW(
-            content,
-            GWL_STYLE,
-            (WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as isize,
-        );
-        SetParent(content, hwnd);
-        if GetParent(content) != hwnd {
-            state.controller.shutdown();
-            let _ = state.process.kill();
-            let _ = state.process.wait();
-            DestroyWindow(hwnd);
-            return Err("Не удалось подключить окно Chromium".into());
-        }
-        SetWindowPos(
-            content,
-            std::ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE
-                | SWP_NOSIZE
-                | SWP_NOZORDER
-                | SWP_NOACTIVATE
-                | SWP_FRAMECHANGED
-                | SWP_NOREDRAW,
-        );
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state) as *mut _ as isize);
         sync_tabs(hwnd, &mut state, true);
+        let focus = state_address(&state.controller).is_empty();
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         ShowWindow(hwnd, SW_SHOW);
-        ShowWindow(content, SW_SHOW);
-        SetTimer(hwnd, 1, 80, None);
-        if state_address(&state.controller).is_empty() {
+        SetTimer(hwnd, 1, 50, None);
+        if focus {
             select_address(address);
         }
-        let mut message = MSG::default();
-        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
-            if message.message == WM_KEYDOWN {
-                let ctrl = GetKeyState(0x11) < 0;
-                match (ctrl, message.wParam) {
-                    (true, 0x4c) => {
-                        select_address(address);
-                        continue;
-                    }
-                    (false, 0x1b) if message.hwnd == address => {
-                        set_text(address, &state_address(&state.controller));
-                        SetFocus(hwnd);
-                        continue;
-                    }
-                    (false, 0x0d) if message.hwnd == address => {
-                        SendMessageW(hwnd, WM_COMMAND, ID_GO, 0);
-                        continue;
-                    }
-                    (true, 0x54) => {
-                        SendMessageW(hwnd, WM_COMMAND, ID_NEW_TAB, 0);
-                        continue;
-                    }
-                    (true, 0x57) => {
-                        SendMessageW(hwnd, WM_COMMAND, ID_CLOSE_TAB, 0);
-                        continue;
-                    }
-                    (true, 0x52) | (false, 0x74) => {
-                        SendMessageW(hwnd, WM_COMMAND, ID_RELOAD, 0);
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-        drop(state);
     }
     Ok(())
 }

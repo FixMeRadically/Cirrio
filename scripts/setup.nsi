@@ -4,7 +4,6 @@ RequestExecutionLevel user
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 !define APPKEY "Software\Clients\StartMenuInternet\Cirrio"
-!define HOST "NativeMessagingHosts\io.cirrio.browser"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\CirrioDesktop"
 !define ROOT "$INSTDIR\app-${VERSION}"
 Name "Cirrio"
@@ -12,7 +11,7 @@ Caption "Cirrio    /    ${VERSION}"
 OutFile "..\dist\Cirrio-${VERSION}${SUFFIX}.exe"
 InstallDir "$LOCALAPPDATA\Programs\CirrioDesktop"
 BrandingText "Cirrio    ·    ${VERSION}    /    x64"
-SetCompressor lzma
+SetCompressor zlib
 ShowInstDetails nevershow
 !define MUI_ICON "..\ui\icon.ico"
 !define MUI_UNICON "..\ui\icon.ico"
@@ -24,15 +23,12 @@ ShowInstDetails nevershow
 !define MUI_TEXTCOLOR "1B263B"
 !define MUI_INSTFILESPAGE_PROGRESSBAR smooth
 !define MUI_WELCOMEPAGE_TITLE "Установка Cirrio"
-!ifdef OFFLINE
  !define MUI_WELCOMEPAGE_TEXT "Предварительная версия Cirrio Core для Windows. Все файлы для установки уже в комплекте.$\r$\n$\r$\nВ этом окне доступны вкладки, поиск и история переходов. Расширения и Tor пока отключены в Core."
-!else
- !define MUI_WELCOMEPAGE_TEXT "Предварительная версия Cirrio Core для Windows. Для загрузки компонентов нужен интернет.$\r$\n$\r$\nРасширения и Tor пока отключены в окне Core."
-!endif
+
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW welcome
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_HEADER_TEXT "Подготовка Cirrio"
-!define MUI_PAGE_HEADER_SUBTEXT "Загружаем и проверяем компоненты"
+!define MUI_PAGE_HEADER_SUBTEXT "Устанавливаем Cirrio и встроенный Chromium"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Cirrio готов"
 !define MUI_FINISHPAGE_TEXT "Открой Cirrio с рабочего стола или из меню «Пуск». Введи адрес или поисковый запрос и нажми Enter.$\r$\n$\r$\nПри следующем запуске Cirrio заново загрузит открытые страницы."
@@ -44,54 +40,19 @@ Function welcome
  GetDlgItem $0 $HWNDPARENT 1
  SendMessage $0 ${WM_SETTEXT} 0 "STR:Установить"
 FunctionEnd
-Function CleanupOldVersions
- RMDir /r "$INSTDIR\app-0.1.0"
- RMDir /r "$INSTDIR\app-0.2.0"
- RMDir /r "$INSTDIR\app-0.2.1"
- RMDir /r "$INSTDIR\app-0.2.2"
- RMDir /r "$INSTDIR\app-0.2.3"
- RMDir /r "$INSTDIR\app-0.2.4"
-FunctionEnd
-!macro prepare NAME TEXT
- DetailPrint "${TEXT}"
- ClearErrors
- ExecWait '"${ROOT}\Cirrio.exe" --prepare ${NAME}' $0
- ${If} ${Errors}
- ${OrIf} $0 != 0
-  MessageBox MB_OK|MB_ICONSTOP "Не удалось получить ${NAME}. Проверь интернет, затем повтори установку. Журнал в ${ROOT}\Cirrio.error.txt" /SD IDOK
-  SetErrorLevel 1
-  Abort
- ${EndIf}
-!macroend
 Section
  SetShellVarContext current
  SetOutPath "${ROOT}"
- File /oname=Cirrio.exe "..\target\release\cirrio.exe"
- SetOutPath "${ROOT}\ui"
- File /x *.ico "..\ui\*.*"
- SetOutPath "${ROOT}\bundle\tor"
- File "..\.local\bundle\tor\tor.exe"
- SetOutPath "${ROOT}\bundle\tor\pluggable_transports"
- File "..\.local\bundle\tor\pluggable_transports\lyrebird.exe"
- File "..\.local\bundle\tor\pluggable_transports\pt_config.json"
- SetOutPath "${ROOT}\bundle\docs"
- File "..\.local\bundle\docs\*.txt"
+ File "..\dist\Core\Cirrio.exe"
+ File "..\dist\Core\Cirrio.dll"
+ File "..\dist\Core\icon.ico"
+ File "..\dist\Core\LICENSE.cef.txt"
+ File "..\dist\Core\CREDITS.html"
+ File "..\dist\Core\vk_swiftshader_icd.json"
+ !include "..\dist\runtime.nsh"
+ SetOutPath "${ROOT}\locales"
+ File "..\dist\Core\locales\*.pak"
  SetOutPath "${ROOT}"
- !ifdef OFFLINE
-  SetCompress off
-  File "..\.local\chromium.zip"
-  File "..\.local\shazam.crx"
-  File "..\.local\vot.zip"
- !endif
- !insertmacro prepare "engine" "Движок  /  Chromium  ·  208 МБ"
- !insertmacro prepare "vot" "Видеоперевод  /  [VOT]"
- !insertmacro prepare "shazam" "Распознавание музыки  /  Shazam"
- DetailPrint "Подключаем службы Cirrio"
- ExecWait '"${ROOT}\Cirrio.exe" --register' $0
- ${If} $0 != 0
-  SetErrorLevel 2
-  Abort
- ${EndIf}
  ${GetParameters} $0
  ClearErrors
  ${GetOptions} $0 "/IsolatedTest" $1
@@ -100,17 +61,16 @@ Section
   Return
  ${EndIf}
  SetRegView 64
- WriteRegStr HKCU "Software\Google\Chrome\${HOST}" "" "${ROOT}\host.json"
  WriteRegStr HKCU "Software\Classes\CirrioURL" "" "Cirrio"
  WriteRegStr HKCU "Software\Classes\CirrioURL" "URL Protocol" ""
- WriteRegStr HKCU "Software\Classes\CirrioURL\DefaultIcon" "" '"${ROOT}\Cirrio.exe",0'
+ WriteRegStr HKCU "Software\Classes\CirrioURL\DefaultIcon" "" '"${ROOT}\icon.ico",0'
  WriteRegStr HKCU "Software\Classes\CirrioURL\shell\open\command" "" '"${ROOT}\Cirrio.exe" "%1"'
  WriteRegStr HKCU "${APPKEY}" "" "Cirrio"
- WriteRegStr HKCU "${APPKEY}\DefaultIcon" "" '"${ROOT}\Cirrio.exe",0'
+ WriteRegStr HKCU "${APPKEY}\DefaultIcon" "" '"${ROOT}\icon.ico",0'
  WriteRegStr HKCU "${APPKEY}\shell\open\command" "" '"${ROOT}\Cirrio.exe"'
  WriteRegStr HKCU "${APPKEY}\Capabilities" "ApplicationName" "Cirrio"
- WriteRegStr HKCU "${APPKEY}\Capabilities" "ApplicationIcon" '"${ROOT}\Cirrio.exe",0'
- WriteRegStr HKCU "${APPKEY}\Capabilities" "ApplicationDescription" "Браузер с модульной стартовой страницей"
+ WriteRegStr HKCU "${APPKEY}\Capabilities" "ApplicationIcon" '"${ROOT}\icon.ico",0'
+ WriteRegStr HKCU "${APPKEY}\Capabilities" "ApplicationDescription" "Браузер Cirrio Core"
  WriteRegStr HKCU "${APPKEY}\Capabilities\URLAssociations" "http" "CirrioURL"
  WriteRegStr HKCU "${APPKEY}\Capabilities\URLAssociations" "https" "CirrioURL"
  WriteRegStr HKCU "Software\RegisteredApplications" "Cirrio" "${APPKEY}\Capabilities"
@@ -119,16 +79,14 @@ Section
  WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "${ROOT}\Cirrio.exe"
  WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Remove.exe"'
- CreateShortcut "$DESKTOP\Cirrio.lnk" "${ROOT}\Cirrio.exe"
- CreateShortcut "$SMPROGRAMS\Cirrio.lnk" "${ROOT}\Cirrio.exe"
+ CreateShortcut "$DESKTOP\Cirrio.lnk" "${ROOT}\Cirrio.exe" "" "${ROOT}\icon.ico"
+ CreateShortcut "$SMPROGRAMS\Cirrio.lnk" "${ROOT}\Cirrio.exe" "" "${ROOT}\icon.ico"
  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
- Call CleanupOldVersions
 SectionEnd
 
 Section "Uninstall"
  SetShellVarContext current
  SetRegView 64
- DeleteRegKey HKCU "Software\Google\Chrome\${HOST}"
  DeleteRegKey HKCU "Software\Classes\CirrioURL"
  DeleteRegKey HKCU "${APPKEY}"
  DeleteRegValue HKCU "Software\RegisteredApplications" "Cirrio"
