@@ -1,3 +1,4 @@
+use super::profile::{Panel, Profile, Settings};
 use cirrio::core::{EngineError, EngineEvent, EngineHost, TabId, TabView};
 use serde_json::{json, Value};
 use std::{
@@ -12,6 +13,9 @@ use std::{
 };
 use url::Url;
 use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+
+#[cfg(test)]
+mod panel_tests;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -35,7 +39,8 @@ impl Pipe {
                 return Err(io::Error::last_os_error());
             }
         }
-        let child = Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .arg(format!("--user-data-dir={}", profile.display()))
             .args([
                 "--kiosk",
@@ -50,9 +55,8 @@ impl Pipe {
             .arg(format!(
                 "--remote-debugging-io-pipes={},{}",
                 read as usize, write as usize
-            ))
-            .arg("about:blank")
-            .spawn()?;
+            ));
+        let child = command.arg("about:blank").spawn()?;
         drop((input, output));
         let (tx, incoming) = mpsc::sync_channel(512);
         thread::spawn(move || {
@@ -130,6 +134,9 @@ struct Page {
     session: String,
     dirty: bool,
     pending: Option<u64>,
+    document: Option<Panel>,
+    panel_request: Option<(u64, Panel)>,
+    rendered: Option<(Panel, u64)>,
     loading: bool,
     title: Option<(String, String)>,
 }
@@ -140,6 +147,9 @@ pub(super) struct ChromiumEngine {
     first: Option<String>,
     next_titles: Instant,
     title_request: Option<u64>,
+    cookies: bool,
+    downloads: Vec<(bool, Value)>,
+    actions: Vec<(TabId, Panel, String)>,
 }
 
 fn history_position(history: &Value) -> Option<(&[Value], usize)> {
@@ -183,65 +193,127 @@ fn snapshot(tab: TabId, page: &Page, history: &Value) -> Option<TabView> {
     })
 }
 
+fn set_downloads(pipe: &mut Pipe, allow: bool, dir: &Path) -> Result<()> {
+    pipe.call(
+        None,
+        "Browser.setDownloadBehavior",
+        json!({"behavior":if allow {"allow"}else{"deny"},"downloadPath":dir,"eventsEnabled":true}),
+    )?;
+    Ok(())
+}
+fn cookies(pipe: &mut Pipe, session: &str, block: bool) -> Result<()> {
+    pipe.call(
+        Some(session),
+        "Network.setCookieControls",
+        json!({"enableThirdPartyCookieRestriction":block}),
+    )?;
+    Ok(())
+}
 impl ChromiumEngine {
-    pub(super) fn launch(exe: &Path, profile: &Path) -> std::result::Result<(Child, Self), String> {
+    pub(super) fn configure(&mut self, settings: &Settings, dir: &Path) -> Result<()> {
+        let change = settings.block_third_party != self.cookies;
+        let result = (|| {
+            if change {
+                for page in self.pages.values() {
+                    cookies(&mut self.pipe, &page.session, settings.block_third_party)?
+                }
+            }
+            set_downloads(&mut self.pipe, settings.allow_downloads, dir)
+        })();
+        if result.is_err() && change {
+            for page in self.pages.values() {
+                let _ = cookies(&mut self.pipe, &page.session, self.cookies);
+            }
+        } else if result.is_ok() {
+            self.cookies = settings.block_third_party
+        }
+        result
+    }
+    pub(super) fn cancel(&mut self, guid: &str) -> Result<()> {
+        self.pipe
+            .call(None, "Browser.cancelDownload", json!({"guid":guid}))?;
+        Ok(())
+    }
+    pub(super) fn sync_profile(&mut self, tab: TabId, panel: Option<Panel>, profile: &mut Profile) {
+        for (start, event) in std::mem::take(&mut self.downloads) {
+            profile.download(start, &event)
+        }
+        for (id, kind, action) in std::mem::take(&mut self.actions) {
+            if self
+                .pages
+                .get(&id)
+                .is_some_and(|p| p.document == Some(kind))
+            {
+                profile.action(self, kind, &action)
+            }
+        }
+        let Some(panel) = panel else { return };
+        let Some(page) = self.pages.get_mut(&tab) else {
+            return;
+        };
+        // A newly opened tab already has a requested URL before the first
+        // frame commit. Wait for that commit before subscribing to clicks.
+        if page.document != Some(panel) {
+            return;
+        }
+        let version = (panel, profile.revision);
+        let listen = page.panel_request.is_none();
+        if !listen && page.rendered == Some(version) {
+            return;
+        }
+        // Only send state on change. A pending promise wakes us on user input.
+        // Recheck the exact built-in document inside the renderer in case a
+        // navigation committed since the last history snapshot.
+        let data = if page.rendered == Some(version) {
+            Value::Null
+        } else {
+            profile.view(panel)
+        };
+        let expression = format!(
+            "window===top && location.href==={} && window.syncCirrio?.({},{})",
+            json!(panel.url().as_str()),
+            data,
+            listen
+        );
+        if let Ok(id) = self.pipe.send(
+            Some(&page.session),
+            "Runtime.evaluate",
+            json!({"expression":expression,"returnByValue":true,"awaitPromise":listen}),
+        ) {
+            if listen {
+                page.panel_request = Some((id, panel))
+            }
+            page.rendered = Some(version);
+        }
+    }
+    pub(super) fn launch(
+        exe: &Path,
+        profile: &Path,
+        prefs: &Profile,
+    ) -> std::result::Result<(Child, Self), String> {
         let (mut child, mut pipe) = Pipe::launch(exe, profile).map_err(|e| e.to_string())?;
         let init = (|| {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 let targets = pipe.call(None, "Target.getTargets", json!({}))?;
-                let pages = targets["targetInfos"]
+                if let Some(first) = targets["targetInfos"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|t| t["type"] == "page")
-                    .collect::<Vec<_>>();
-                if let Some(blank) = pages.iter().find(|t| t["url"] == "about:blank") {
-                    let Some(first) = blank["targetId"].as_str() else {
-                        continue;
-                    };
-                    let first = first.to_owned();
-                    for target in pages {
-                        if target["targetId"].as_str() != Some(first.as_str()) {
-                            if let Some(target_id) = target["targetId"].as_str() {
-                                let _ = pipe.call(
-                                    None,
-                                    "Target.closeTarget",
-                                    json!({"targetId": target_id}),
-                                );
-                            }
-                        }
-                    }
+                    .find(|t| t["type"] == "page" && t["url"] == "about:blank")
+                    .and_then(|t| t["targetId"].as_str())
+                {
                     pipe.call(
                         None,
                         "Target.setDiscoverTargets",
                         json!({"discover":true,"filter":[{"type":"page"}]}),
                     )?;
-                    return Ok(first);
-                }
-                if !pages.is_empty() {
-                    let created = pipe.call(
-                        None,
-                        "Target.createTarget",
-                        json!({"url":"about:blank","newWindow":false,"background":true}),
+                    set_downloads(
+                        &mut pipe,
+                        prefs.settings.allow_downloads,
+                        &prefs.directory(),
                     )?;
-                    for target in pages {
-                        if let Some(target_id) = target["targetId"].as_str() {
-                            let _ = pipe.call(
-                                None,
-                                "Target.closeTarget",
-                                json!({"targetId": target_id}),
-                            );
-                        }
-                    }
-                    if let Some(first) = created["targetId"].as_str() {
-                        pipe.call(
-                            None,
-                            "Target.setDiscoverTargets",
-                            json!({"discover":true,"filter":[{"type":"page"}]}),
-                        )?;
-                        return Ok(first.to_owned());
-                    }
+                    return Ok(first.to_owned());
                 }
                 if Instant::now() > deadline {
                     return Err(EngineError::Unavailable);
@@ -258,6 +330,9 @@ impl ChromiumEngine {
                     first: Some(first),
                     next_titles: Instant::now() + Duration::from_secs(1),
                     title_request: None,
+                    cookies: prefs.settings.block_third_party,
+                    downloads: vec![],
+                    actions: vec![],
                 },
             )),
             Err(e) => {
@@ -274,6 +349,22 @@ impl ChromiumEngine {
 
     fn receive(&mut self, msg: Value, events: &mut Vec<EngineEvent>) {
         if let Some(id) = msg["id"].as_u64() {
+            if let Some((&tab, page)) = self
+                .pages
+                .iter_mut()
+                .find(|(_, p)| p.panel_request.is_some_and(|(request, _)| request == id))
+            {
+                let (_, panel) = page.panel_request.take().unwrap();
+                if let Some(action) = msg["result"]["result"]["value"]
+                    .as_str()
+                    .filter(|s| s.len() <= 96)
+                {
+                    self.actions.push((tab, panel, action.into()));
+                } else {
+                    page.rendered = None
+                }
+                return;
+            }
             if self.title_request == Some(id) {
                 self.title_request = None;
                 for info in msg["result"]["targetInfos"]
@@ -320,6 +411,10 @@ impl ChromiumEngine {
         }
         let params = &msg["params"];
         match msg["method"].as_str().unwrap_or_default() {
+            "Browser.downloadWillBegin" | "Browser.downloadProgress" => {
+                self.downloads
+                    .push((msg["method"] == "Browser.downloadWillBegin", params.clone()));
+            }
             "Target.targetCreated" | "Target.targetInfoChanged" => {
                 let info = &params["targetInfo"];
                 let Some(t) = info["targetId"].as_str() else {
@@ -353,11 +448,22 @@ impl ChromiumEngine {
                 }
             }
             method => {
-                if let Some(p) = self
+                if let Some((&tab, p)) = self
                     .pages
-                    .values_mut()
-                    .find(|p| msg["sessionId"] == p.session)
+                    .iter_mut()
+                    .find(|(_, p)| msg["sessionId"] == p.session)
                 {
+                    if method == "Page.frameNavigated" && params["frame"]["parentId"].is_null() {
+                        p.document = params["frame"]["url"]
+                            .as_str()
+                            .filter(|s| s.starts_with("data:"))
+                            .and_then(|s| Url::parse(s).ok())
+                            .as_ref()
+                            .and_then(Panel::identify);
+                        p.rendered = None;
+                        p.panel_request = None;
+                        self.actions.retain(|(id, _, _)| *id != tab);
+                    }
                     match method {
                         "Page.frameStartedLoading" => p.loading = true,
                         "Page.frameStoppedLoading" => p.loading = false,
@@ -398,6 +504,7 @@ impl EngineHost for ChromiumEngine {
                 .ok_or(EngineError::Unavailable)?
                 .to_owned();
             self.pipe.send(Some(&session), "Page.enable", json!({}))?;
+            cookies(&mut self.pipe, &session, self.cookies)?;
             self.pages.insert(
                 id,
                 Page {
@@ -407,6 +514,9 @@ impl EngineHost for ChromiumEngine {
                     pending: None,
                     loading: false,
                     title: None,
+                    document: None,
+                    rendered: None,
+                    panel_request: None,
                 },
             );
             self.activate(id)?;

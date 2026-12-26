@@ -162,6 +162,15 @@ try {
     Wait-Page one First
     Invoke-Page rename
     Wait-Page one Updated
+    Invoke-Page download
+    $coreRoot = Join-Path $profile 'Cirrio/CoreProfile'
+    Wait-Until {
+        if (!(Test-Path "$coreRoot/downloads.json")) {return $false}
+        $files = Get-Content "$coreRoot/downloads.json" -Raw | ConvertFrom-Json
+        $files[0].state -eq 'completed' -and $files[0].source -eq $base -and
+            (Get-Content "$coreRoot/Downloads/cirrio.txt" -Raw) -eq 'Cirrio download check'
+    } 'Missing downloaded file or wrong history'
+    Write-Output 'Native download and source origin verified'
     Invoke-Page follow
     Wait-Page two Second
     Invoke-Click 101
@@ -207,6 +216,10 @@ try {
     Wait-Page two Second
     Invoke-Click 201
     Invoke-Page check
+    Wait-Page four Fourth 201
+    Invoke-Click 101
+    Wait-Internal error
+    Invoke-Click 102
     Wait-Page four Fourth 201
     Close-Core
     Start-Core ''

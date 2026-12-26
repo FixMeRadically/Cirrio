@@ -9,7 +9,7 @@
 
 ## Stage 1 acceptance
 
-Core 0.2.11 uses a Rust window and a separate Chromium process. Each tab
+Core 0.2.12 uses a Rust window and a separate Chromium process. Each tab
 owns a page target and a session. The adapter issues history commands using
 committed entry IDs, reads the current URL on navigation events and refreshes
 titles once per second. It communicates over inherited pipes.
@@ -22,8 +22,16 @@ It resizes the window and compares a 960 × 106 capture of the native toolbar
 with a checked-in reference. Use `-UpdateBaseline` only for intentional visual
 changes. Review the PNG before committing it.
 
+Core 0.2.12 embeds the settings and downloads documents in the executable.
+The host verifies the committed main frame and exact document URL before
+handling an action. A pending promise waits for input. Updates are sent when
+profile state changes. Chromium download events supply progress and final
+status. The Cirrio log records the source origin without URL parameters.
+The separate Windows test `live_panels` uses input events and a loopback
+attachment server to exercise both documents.
+
 Remaining gaps include the transition from a reparented kiosk window to an
-embeddable engine and coverage of the rendered content during resizing. A
+embeddable engine, actual network error pages and coverage of the rendered content during resizing. A
 restart reloads URLs. The session file does not preserve form values or
 previous navigation entries.
 

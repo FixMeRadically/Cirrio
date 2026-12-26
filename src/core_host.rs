@@ -1,8 +1,10 @@
 #![cfg(windows)]
 
 mod chromium;
+mod profile;
 use chromium::ChromiumEngine;
 use cirrio::core::{BrowserController, EngineError};
+use profile::{Panel, Profile, Settings};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -60,6 +62,7 @@ struct CoreState {
     address: HWND,
     tab_buttons: Vec<HWND>,
     tabs_path: PathBuf,
+    profile: Profile,
     font: *mut std::ffi::c_void,
     symbol_font: *mut std::ffi::c_void,
     brand_font: *mut std::ffi::c_void,
@@ -79,18 +82,22 @@ fn html_escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn cirrio_page(title: &str, body: &str) -> url::Url {
+fn cirrio_page(title: &str, body: &str, dark_mode: bool) -> url::Url {
     let html = format!(
-        r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><style>
-        :root{{color-scheme:light;--ink:#202b3b;--muted:#6d7888;--panel:rgba(255,255,255,.82);--line:#d8dfe8;--accent:#202b3b}}
-        *{{box-sizing:border-box}} body{{margin:0;min-height:100vh;font:16px "Segoe UI",system-ui,sans-serif;color:var(--ink);background:radial-gradient(circle at 75% 18%,#fff 0,#eef2f7 42%,#e0e5ec 100%);display:flex;align-items:center;justify-content:center;padding:32px}}
+        r#"<!doctype html><html lang="ru" class="{}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><style>
+        :root{{color-scheme:light;--ink:#202b3b;--muted:#6d7888;--panel:rgba(255,255,255,.82);--line:#d8dfe8;--accent:#202b3b;--page:#e0e5ec;--field:#fff}}
+        :root.dark{{color-scheme:dark;--ink:#edf2f8;--muted:#aab5c4;--panel:rgba(29,36,48,.9);--line:#3d4859;--accent:#f0f4f8;--page:#151b24;--field:#252e3b}}
+        :root.dark body{{background:radial-gradient(circle at 75% 18%,#35445c,var(--page))}} :root.dark .card,:root.dark .hint{{background:var(--field)}} :root.dark main{{border-color:var(--line)}} :root.dark .mark{{background:#edf2f8;color:#202b3b}} :root.dark .pill{{background:#edf2f8;color:#202b3b}} :root.dark code{{background:#313b49}}
+        *{{box-sizing:border-box}} body{{margin:0;min-height:100vh;font:16px "Segoe UI",system-ui,sans-serif;color:var(--ink);background:radial-gradient(circle at 75% 18%,#fff 0,#eef2f7 42%,var(--page) 100%);display:flex;align-items:center;justify-content:center;padding:32px}}
         main{{width:min(920px,100%);background:var(--panel);border:1px solid rgba(255,255,255,.9);border-radius:28px;padding:42px;box-shadow:0 24px 70px rgba(32,43,59,.16);backdrop-filter:blur(18px)}}
         .brand{{display:flex;align-items:center;gap:14px;color:var(--ink);font-size:28px;font-weight:700;letter-spacing:-.03em}} .mark{{width:48px;height:48px;border-radius:16px;background:#202b3b;color:white;display:grid;place-items:center;font-size:30px;font-weight:700}}
         h1{{font-size:34px;margin:28px 0 10px;letter-spacing:-.04em}} p{{color:var(--muted);line-height:1.55;margin:8px 0}} .hint{{margin-top:22px;padding:18px 20px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.66)}}
         .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-top:26px}} .card{{padding:20px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.68)}} .card b{{display:block;margin-bottom:7px}} .pill{{display:inline-block;margin-top:20px;padding:12px 17px;border-radius:14px;background:var(--accent);color:white;text-decoration:none}}
-        code{{font-family:ui-monospace,Consolas,monospace;background:#edf1f5;border-radius:8px;padding:3px 6px;word-break:break-word}}
+        code{{font-family:ui-monospace,Consolas,monospace;background:#edf1f5;border-radius:8px;padding:3px 6px;word-break:break-word}} .card a{{margin-right:8px;margin-bottom:8px}} .status{{color:var(--muted);font-size:14px}}
         </style></head><body><main><div class="brand"><div class="mark">C</div><span>Cirrio</span></div>{}</main></body></html>"#,
-        title, body
+        if dark_mode { "dark" } else { "" },
+        title,
+        body
     );
     let encoded = url::form_urlencoded::byte_serialize(html.as_bytes())
         .collect::<String>()
@@ -98,28 +105,15 @@ fn cirrio_page(title: &str, body: &str) -> url::Url {
     url::Url::parse(&format!("data:text/html;charset=utf-8,{encoded}")).unwrap()
 }
 
-fn new_tab_page() -> url::Url {
+fn new_tab_page(settings: &Settings) -> url::Url {
     cirrio_page(
         "Новая вкладка",
-        "<h1>Добро пожаловать в Cirrio</h1><p>Быстрый доступ к поиску и инструментам браузера.</p><div class=hint>Введи адрес или запрос в адресной строке сверху</div><div class=grid><div class=card><b>Приватность</b><p>Разрешения и защита профиля управляются из настроек Cirrio.</p></div><div class=card><b>Загрузки</b><p>Здесь появится список файлов, загруженных из этой вкладки.</p></div><div class=card><b>Гибкая рабочая область</b><p>В следующих версиях здесь появятся модули и виджеты.</p></div></div>",
+        "<h1>Новая вкладка</h1><p>Введи адрес или запрос в строке сверху.</p><div class=grid><div class=card><b>Поиск</b><p>Ctrl + L переводит фокус в адресную строку.</p></div><div class=card><b>Загрузки</b><p>Нажми ↓ на панели, чтобы найти файл или отменить загрузку.</p></div><div class=card><b>Настройки</b><p>Нажми ⚙, чтобы выбрать поиск, тему и режим запуска.</p></div></div>",
+        settings.dark_mode,
     )
 }
 
-fn settings_page() -> url::Url {
-    cirrio_page(
-        "Настройки",
-        "<h1>Настройки Cirrio</h1><p>Все параметры браузера собраны в одном интерфейсе Cirrio.</p><div class=grid><div class=card><b>Профиль</b><p>Сессия, запуск и перенос данных из других браузеров.</p></div><div class=card><b>Приватность и безопасность</b><p>Защита от трекеров, разрешения сайтов и сетевой режим.</p></div><div class=card><b>Внешний вид</b><p>Тема, плотность интерфейса и будущая сетка модулей.</p></div></div><div class=hint>Расширенные параметры появятся здесь по мере готовности Core.</div>",
-    )
-}
-
-fn downloads_page() -> url::Url {
-    cirrio_page(
-        "Загрузки",
-        "<h1>Загрузки</h1><p>История файлов этого профиля пока пуста.</p><div class=hint>Когда загрузка начнётся, Cirrio покажет файл, источник, размер и состояние здесь.</div>",
-    )
-}
-
-fn error_page(input: &str, reason: &str) -> url::Url {
+fn error_page(input: &str, reason: &str, settings: &Settings) -> url::Url {
     cirrio_page(
         "Ошибка Cirrio",
         &format!(
@@ -127,17 +121,21 @@ fn error_page(input: &str, reason: &str) -> url::Url {
             html_escape(reason),
             html_escape(input)
         ),
+        settings.dark_mode,
     )
 }
 
-fn restore_url(value: &str) -> Option<url::Url> {
+fn restore_url(value: &str, settings: &Settings) -> Option<url::Url> {
     if value == "about:blank" {
-        Some(new_tab_page())
+        Some(new_tab_page(settings))
     } else {
         cirrio::web(value)
     }
 }
-fn read_saved_tabs(path: &Path) -> (Vec<url::Url>, usize) {
+fn persist_url(url: &url::Url) -> url::Url {
+    cirrio::web(url.as_str()).unwrap_or_else(blank)
+}
+fn read_saved_tabs(path: &Path, settings: &Settings) -> (Vec<url::Url>, usize) {
     let Ok(data) = fs::read(path) else {
         return (Vec::new(), 0);
     };
@@ -149,7 +147,7 @@ fn read_saved_tabs(path: &Path) -> (Vec<url::Url>, usize) {
         .into_iter()
         .flatten()
         .filter_map(|tab| tab["url"].as_str())
-        .filter_map(restore_url)
+        .filter_map(|url| restore_url(url, settings))
         .collect::<Vec<_>>();
     let active = value["active"].as_u64().unwrap_or(0) as usize;
     let active = active.min(tabs.len().saturating_sub(1));
@@ -157,6 +155,9 @@ fn read_saved_tabs(path: &Path) -> (Vec<url::Url>, usize) {
 }
 
 fn write_saved_tabs(state: &CoreState) {
+    if !state.profile.settings.restore {
+        return;
+    }
     let snapshot = state.controller.snapshot();
     if snapshot.tabs.is_empty() {
         return;
@@ -164,7 +165,7 @@ fn write_saved_tabs(state: &CoreState) {
     let value = json!({
         "active": snapshot.tabs.iter().position(|tab| tab.id == snapshot.active).unwrap_or(0),
         "tabs": snapshot.tabs.iter().map(|tab| json!({
-            "url": restore_url(tab.url.as_str()).unwrap_or_else(blank).as_str(),
+            "url": persist_url(&tab.url).as_str(),
         })).collect::<Vec<_>>(),
     });
     if let Ok(data) = serde_json::to_vec_pretty(&value) {
@@ -502,12 +503,12 @@ unsafe extern "system" fn window_proc(
                 let active = state.controller.active();
                 let result = match id {
                     ID_GO => {
+                        SetFocus(hwnd);
                         let input = text(state.address);
-                        match cirrio::address(&input, "DuckDuckGo").and_then(|s| cirrio::web(&s)) {
-                            Some(url) => {
-                                SetFocus(hwnd);
-                                state.controller.navigate(active, url)
-                            }
+                        match cirrio::address(&input, state.profile.settings.search_engine)
+                            .and_then(|s| cirrio::web(&s))
+                        {
+                            Some(url) => state.controller.navigate(active, url),
                             None => state.controller.navigate(
                                 active,
                                 error_page(
@@ -517,6 +518,7 @@ unsafe extern "system" fn window_proc(
                                     } else {
                                         "Адрес использует неподдерживаемую схему"
                                     },
+                                    &state.profile.settings,
                                 ),
                             ),
                         }
@@ -524,10 +526,17 @@ unsafe extern "system" fn window_proc(
                     ID_BACK => state.controller.back(active),
                     ID_FORWARD => state.controller.forward(active),
                     ID_RELOAD => state.controller.reload(active),
-                    ID_NEW_TAB => state.controller.new_tab(new_tab_page()).map(|_| ()),
+                    ID_NEW_TAB => state
+                        .controller
+                        .new_tab(new_tab_page(&state.profile.settings))
+                        .map(|_| ()),
                     ID_CLOSE_TAB => state.controller.close_tab(active).map(|_| ()),
-                    ID_SETTINGS => state.controller.navigate(active, settings_page()),
-                    ID_DOWNLOADS => state.controller.navigate(active, downloads_page()),
+                    ID_SETTINGS => state
+                        .controller
+                        .navigate(active, Panel::Settings.url().clone()),
+                    ID_DOWNLOADS => state
+                        .controller
+                        .navigate(active, Panel::Downloads.url().clone()),
                     id if id >= ID_TAB_BASE => state
                         .controller
                         .snapshot()
@@ -561,6 +570,19 @@ unsafe extern "system" fn window_proc(
                         let active = state.controller.active();
                         sync_tabs(hwnd, state, active != before);
                         state.checkpoint.get_or_insert_with(Instant::now);
+                    }
+                    let active = state.controller.active();
+                    let panel = state
+                        .controller
+                        .active_view()
+                        .and_then(|tab| Panel::identify(&tab.url));
+                    let restore = state.profile.settings.restore;
+                    state
+                        .controller
+                        .engine_mut()
+                        .sync_profile(active, panel, &mut state.profile);
+                    if !restore && state.profile.settings.restore {
+                        state.checkpoint = Some(Instant::now())
                     }
                     if state
                         .checkpoint
@@ -644,7 +666,9 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
     }
     let profile = local_app_data()?.join("Cirrio").join("CoreProfile");
     fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-    let (mut process, adapter) = ChromiumEngine::launch(&engine, &profile)?;
+    let prefs = Profile::open(&profile).map_err(|e| e.to_string())?;
+    let settings = &prefs.settings;
+    let (mut process, adapter) = ChromiumEngine::launch(&engine, &profile, &prefs)?;
     let start = Instant::now();
     let content = loop {
         if let Some(window) = find_content_window(process.id()) {
@@ -658,13 +682,17 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
         thread::sleep(Duration::from_millis(40));
     };
     let tabs_path = profile.join("tabs.json");
-    let (saved_tabs, saved_active) = read_saved_tabs(&tabs_path);
+    let (saved_tabs, saved_active) = if settings.restore {
+        read_saved_tabs(&tabs_path, settings)
+    } else {
+        (vec![], 0)
+    };
     let external = initial.and_then(cirrio::web);
     let home = saved_tabs
         .first()
         .cloned()
         .or_else(|| external.clone())
-        .unwrap_or_else(new_tab_page);
+        .unwrap_or_else(|| new_tab_page(settings));
     let mut controller = match BrowserController::new(adapter, home) {
         Ok(c) => c,
         Err(e) => {
@@ -774,6 +802,7 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             address,
             tab_buttons: Vec::new(),
             tabs_path,
+            profile: prefs,
         });
         ShowWindow(content, SW_HIDE);
         SetWindowLongPtrW(

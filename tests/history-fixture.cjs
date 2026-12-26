@@ -7,6 +7,11 @@ let number = 0
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/file') {
+    res.setHeader('Content-Disposition', 'attachment; filename="cirrio.txt"')
+    res.setHeader('Content-Type', 'text/plain')
+    return res.end('Cirrio download check')
+  }
   if (url.pathname === '/redirect') {
     res.writeHead(302, {Location: '/two'})
     return res.end()
@@ -42,6 +47,7 @@ const server = http.createServer((req, res) => {
         if (document.hidden) return
         const action = await (await fetch('/action')).text()
         if (action === 'follow') document.querySelector('a').click()
+        if (action === 'download') location.href='/file?private=omitted'
         if (action === 'rename') document.title = 'Updated'
         if (action === 'spa') {
           history.pushState({}, '', '/three')

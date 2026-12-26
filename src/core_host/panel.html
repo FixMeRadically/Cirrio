@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ru" data-page="@kind">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@title</title>
+<style>
+:root{color-scheme:light;--text:#202b3b;--sub:#546175;--paper:#eef3f8dc;--glass:#ffffffa8;--edge:#fff;--line:#25365118;--on:#283951;--bg:#ced6e1;--halo:white;--active:#fff}
+.dark{color-scheme:dark;--text:#f1f5fb;--sub:#b0bfd1;--paper:#1d2737de;--glass:#364355bf;--edge:#ffffff26;--line:#ffffff1a;--on:#abcaff;--bg:#121925;--halo:#374457;--active:#17263d}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);font:15px "Segoe UI",sans-serif;background:radial-gradient(ellipse at 32% 14%,var(--halo),transparent 62%),linear-gradient(48deg,var(--bg) 26%,var(--halo) 26.3%,var(--bg) 65%);background-attachment:fixed}
+main{width:min(820px,94%);margin:clamp(20px,7vh,76px) auto}
+header,section,.row,.actions{display:flex;align-items:center;gap:12px}
+header,.row{justify-content:space-between}
+header,.actions{flex-wrap:wrap}
+header{margin:0 6px 18px}
+h1{font-size:clamp(27px,4vw,36px);letter-spacing:-.04em;margin:0;font-weight:600}
+small{font-size:13px;font-weight:650;letter-spacing:.04em}
+section{display:block;border:1px solid var(--edge);background:var(--paper);border-radius:26px;box-shadow:0 14px 40px #182f5015;padding:6px 24px;margin:12px 0}
+.row{padding:18px 0}
+.row+.row{border-top:1px solid var(--line)}
+.row>div{min-width:0;flex:1}
+b{font-size:16px;font-weight:600;overflow-wrap:anywhere;unicode-bidi:isolate}
+p,output{color:var(--sub);font-size:14px;line-height:1.55;margin:5px 0 0;overflow-wrap:anywhere}
+button,select,input{font:inherit;background:var(--glass);color:inherit;border:1px solid var(--edge);border-radius:28px;padding:9px 16px;max-width:100%}
+button,select{cursor:pointer;flex:none}
+button:hover,select:hover{box-shadow:0 3px 14px #10274624}
+:focus-visible{outline:3px solid #538ed9;outline-offset:3px}
+button[role=switch]{background:#7d8a9e;padding:3px;width:46px;height:26px;border:none}
+button[role=switch]::after{content:"";display:block;width:20px;height:20px;border-radius:100%;background:white}
+button[aria-checked=true],.primary{background:var(--on);color:var(--active);border-color:transparent}
+button[aria-checked=true]::after{transform:translateX(20px);background:var(--active)}
+progress{width:100%;height:8px;accent-color:var(--on)}
+output{display:block;text-align:center;min-height:23px}
+#empty{text-align:center;padding:56px 10px}
+#empty b{font-size:21px}
+input::placeholder{color:var(--sub)}
+input{flex:1;min-width:160px}
+[hidden],[data-page=settings] #downloads,[data-page=downloads] #settings{display:none}
+@media(max-width:600px){section{padding:4px 14px}.row{flex-wrap:wrap}select{font-size:14px}}
+</style>
+<main>
+<header><div><small>Cirrio</small><h1>@title</h1></div><button data-action="folder" class="primary">Открыть папку загрузок</button></header>
+<div id="settings">
+<section>
+<div class="row"><div><b id="search">Поисковая система</b><p>Для запросов в адресной строке</p></div>
+<select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
+<div class="row"><div><b>Восстанавливать вкладки</b><p>Если отключить, при запуске откроется новая вкладка.</p></div><button role="switch" aria-label="Восстанавливать вкладки" data-action="restore"></button></div>
+<div class="row"><div><b>Тёмная тема</b><p>Для внутренних страниц Cirrio</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
+</section>
+<section>
+<div class="row"><div><b>Ограничить сторонние cookie</b><p>Обнови открытые сайты после изменения. Некоторые формы входа могут перестать работать.</p></div><button role="switch" aria-label="Ограничить сторонние cookie" data-action="cookies"></button></div>
+<div class="row"><div><b>Разрешить скачивание файлов</b><p id="path"></p></div><button role="switch" aria-label="Разрешить скачивание файлов" data-action="allow"></button></div>
+</section>
+<button data-action="reset">Вернуть стандартные настройки</button>
+</div>
+<div id="downloads">
+<div class="actions"><input id="filter" type="search" placeholder="Поиск по имени или сайту" aria-label="Поиск по загрузкам"><button data-action="clear">Очистить историю</button></div>
+<p id="info"></p>
+<section id="list"></section>
+</div>
+<output role="status"></output>
+</main>
+<script>
+'use strict'
+const $ = s=>document.querySelector(s)
+const queue=[]
+let items=[]
+let waiting
+function request(action){
+    if(waiting){const resolve=waiting;waiting=null;resolve(action)}
+    else if(queue.length<16) queue.push(action)
+}
+document.addEventListener('click',e=>{
+    const action=e.target.closest('button')?.dataset.action
+    if(e.isTrusted && action) request(action)
+})
+$('select').onchange=e=>{if(e.isTrusted) request(e.target.value)}
+function size(n){
+    const i=n>=1048576?2:n>=1024?1:0
+    return (n/1024**i).toLocaleString('ru',{maximumFractionDigits:1})+' '+['Б','КБ','МБ'][i]
+}
+function node(tag,text){const el=document.createElement(tag);el.textContent=text;return el}
+function render(){
+    const filter=$('#filter').value.toLowerCase().trim()
+    const list=$('#list')
+    const rows=[]
+    for(const d of items){
+        if(!(d.name+' '+d.source).toLowerCase().includes(filter))continue
+        const row=node('div',''), detail=node('div','')
+        row.className='row'
+        const live=d.state==='inProgress'
+        const label={inProgress:'Скачивается',completed:'Загружено',canceled:'Отменено',interrupted:'Прервано'}[d.state]
+        const stats=size(d.received)+(live&&d.total?' из '+size(d.total):'')
+        detail.append(node('b',d.name),node('p',label+' · '+stats+' · '+d.source+' · '+new Date(d.time*1000).toLocaleString('ru')))
+        if(live){
+            const bar=node('progress','')
+            bar.setAttribute('aria-label',d.name)
+            if(d.total){bar.max=d.total;bar.value=d.received}
+            detail.append(bar)
+        }
+        const button=node('button',live?'Отменить':'Скрыть')
+        button.dataset.action=(live?'cancel:':'forget:')+d.guid
+        row.append(detail,button)
+        rows.push(row)
+    }
+    if(!rows.length){
+        const empty=node('div','')
+        empty.id='empty'
+        empty.append(node('b',filter?'Совпадений нет':'Загрузок пока нет'),node('p',filter?'Попробуй другой запрос.':'Здесь появятся файлы, которые ты скачаешь в Cirrio.'))
+        rows.push(empty)
+    }
+    const focus=document.activeElement?.dataset.action
+    list.replaceChildren(...rows)
+    if(focus) Array.from(list.querySelectorAll('button')).find(b=>b.dataset.action===focus)?.focus({preventScroll:true})
+}
+$('#filter').oninput=render
+window.syncCirrio=(data,listen)=>{
+    if(data){
+        const s=data.settings
+        document.documentElement.classList.toggle('dark',s.dark_mode)
+        $('output').textContent=data.message
+        if(data.items){
+            $('#info').textContent=s.allow_downloads?'Очистка истории не удаляет файлы.':'Новые загрузки запрещены в настройках.'
+            items=data.items
+            render()
+        }else{
+            $('select').value={DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
+            $('#path').textContent=s.allow_downloads?'Сохранять в '+data.path:'Новые загрузки заблокированы'
+            for(const [key,value] of Object.entries({theme:s.dark_mode,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads}))
+                $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
+        }
+    }
+    if(listen) return queue.length ? queue.shift() : new Promise(resolve=>{waiting=resolve})
+}
+</script>
+</html>

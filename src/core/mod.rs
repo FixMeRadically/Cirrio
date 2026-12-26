@@ -181,6 +181,14 @@ impl<E: EngineHost> BrowserController<E> {
         changed
     }
 
+    pub fn active_view(&self) -> Option<&TabView> {
+        self.tabs.get(&self.active)
+    }
+
+    pub fn engine_mut(&mut self) -> &mut E {
+        &mut self.engine
+    }
+
     pub fn shutdown(&mut self) {
         self.engine.shutdown();
     }
