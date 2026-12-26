@@ -14,10 +14,8 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-        FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
-        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT, PS_SOLID,
-        TRANSPARENT,
+        BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+        InvalidateRect, RoundRect, SelectObject, PAINTSTRUCT, PS_SOLID,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
@@ -50,6 +48,49 @@ const ID_LAST: usize = 121;
 const ID_DUPLICATE: usize = 122;
 const ID_LIST: usize = 123;
 const ID_DUPLICATE_AT: usize = 124;
+const ID_HOME: usize = 125;
+const ID_BOOKMARK: usize = 126;
+const ID_HISTORY: usize = 127;
+const ID_SECURITY: usize = 128;
+const ID_MENU: usize = 129;
+const ID_FIND: usize = 130;
+const ID_QUERY: usize = 131;
+const ID_MATCH: usize = 132;
+const ID_PREV_MATCH: usize = 133;
+const ID_END_FIND: usize = 134;
+const ID_ZOOM_IN: usize = 135;
+const ID_ZOOM_OUT: usize = 136;
+const ID_ZOOM_RESET: usize = 137;
+const ID_PRINT: usize = 138;
+const ID_MUTE: usize = 139;
+const ID_STOP: usize = 140;
+const ID_COLLECTION: usize = 141;
+const PICK_FOLDER: u32 = WM_APP + 10;
+
+unsafe fn pick_directory(owner: HWND) -> windows::core::Result<PathBuf> {
+    use windows::core::w;
+    use windows::Win32::{Foundation::HWND as Window, System::Com::*, UI::Shell::*};
+    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    let result = (|| {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(
+            dialog.GetOptions()?
+                | FOS_PICKFOLDERS
+                | FOS_FORCEFILESYSTEM
+                | FOS_DONTADDTORECENT
+                | FOS_PATHMUSTEXIST,
+        )?;
+        dialog.SetTitle(w!("Папка загрузок Cirrio"))?;
+        dialog.Show(Some(Window(owner)))?;
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(PathBuf::from(text?))
+    })();
+    CoUninitialize();
+    result
+}
 const CLOSE_WIDTH: i32 = 30;
 
 fn wide(value: &str) -> Vec<u16> {
@@ -66,6 +107,7 @@ struct CoreState {
     controller: BrowserController<ChromiumEngine>,
     closing: bool,
     address: HWND,
+    query: HWND,
     tab_buttons: Vec<HWND>,
     tab_count: usize,
     tabs_path: PathBuf,
@@ -112,12 +154,8 @@ fn cirrio_page(title: &str, body: &str, dark_mode: bool) -> url::Url {
     url::Url::parse(&format!("data:text/html;charset=utf-8,{encoded}")).unwrap()
 }
 
-fn new_tab_page(settings: &Settings) -> url::Url {
-    cirrio_page(
-        "Новая вкладка",
-        "<h1>Новая вкладка</h1><p>Введи адрес или запрос в строке сверху.</p><div class=grid><div class=card><b>Поиск</b><p>Ctrl + L переводит фокус в адресную строку.</p></div><div class=card><b>Загрузки</b><p>Нажми ↓ на панели, чтобы найти файл или отменить загрузку.</p></div><div class=card><b>Настройки</b><p>Нажми ⚙, чтобы выбрать поиск, тему и режим запуска.</p></div></div>",
-        settings.dark_mode,
-    )
+fn new_tab_page(_: &Settings) -> url::Url {
+    Panel::Home.url().clone()
 }
 
 fn error_page(input: &str, reason: &str, settings: &Settings) -> url::Url {
@@ -204,93 +242,224 @@ unsafe fn select_address(h: HWND) {
     SetFocus(h);
     SendMessageW(h, 0xb1, 0, -1);
 }
-unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
-    let dc = item.hDC;
-    let id = item.CtlID as usize;
-    let active = id >= ID_TAB_BASE && GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) == 1;
-    let down = item.itemState & 1 != 0;
-    let disabled = item.itemState & 4 != 0;
-    let top = !matches!(
-        id,
-        ID_BACK
-            | ID_FORWARD
-            | ID_RELOAD
-            | ID_GO
-            | ID_LIST
-            | ID_CLOSE_TAB
-            | ID_SETTINGS
-            | ID_DOWNLOADS
-    );
-    let base = if top {
-        color(223, 228, 235)
+unsafe fn dark(hwnd: HWND) -> bool {
+    !GetPropW(hwnd, wide("CirrioDark").as_ptr()).is_null()
+}
+fn blend(a: u32, b: u32, n: u32) -> u32 {
+    let mix = |i: u32| (((a >> i) & 255) * (100 - n) + ((b >> i) & 255) * n) / 100;
+    mix(0) | (mix(8) << 8) | (mix(16) << 16)
+}
+fn bar_color(night: bool, top: bool) -> u32 {
+    match (night, top) {
+        (true, true) => color(33, 39, 50),
+        (true, false) => color(42, 49, 62),
+        (false, true) => color(221, 227, 235),
+        (false, false) => color(232, 237, 244),
+    }
+}
+fn field_color(night: bool) -> u32 {
+    if night {
+        color(27, 32, 43)
     } else {
-        color(239, 242, 246)
+        color(252, 253, 255)
+    }
+}
+unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let id = item.CtlID as usize;
+    let h = item.hwndItem;
+    let parent = GetParent(h);
+    let night = dark(parent);
+    let active = id >= ID_TAB_BASE && GetWindowLongPtrW(h, GWLP_USERDATA) == 1;
+    let pressed = item.itemState & 1 != 0;
+    let disabled = item.itemState & 4 != 0;
+    let upper = id >= ID_TAB_BASE
+        || matches!(
+            id,
+            ID_BRAND | ID_LIST | ID_MINIMIZE | ID_MAXIMIZE | ID_CLOSE_WINDOW | ID_NEW_TAB
+        );
+    let mut rect = item.rcItem;
+    let (w, height) = (rect.right, rect.bottom);
+    if w < 1 || height < 1 {
+        return;
+    }
+    let dc = CreateCompatibleDC(item.hDC);
+    let bmp = CreateCompatibleBitmap(item.hDC, w, height);
+    let oldbmp = SelectObject(dc, bmp);
+    let inside = matches!(
+        id,
+        ID_SECURITY | ID_GO | ID_BOOKMARK | ID_MATCH | ID_PREV_MATCH | ID_END_FIND
+    );
+    let base = if inside {
+        field_color(night)
+    } else {
+        bar_color(night, upper)
+    };
+    let ink = if night {
+        color(239, 244, 253)
+    } else {
+        color(29, 36, 48)
     };
     let background = CreateSolidBrush(base);
-    FillRect(dc, &item.rcItem, background);
+    FillRect(dc, &rect, background);
     DeleteObject(background);
-    let fill = match id {
-        ID_CLOSE_WINDOW if down => color(184, 52, 68),
-        _ if down => color(199, 210, 224),
-        ID_GO => color(32, 43, 59),
-        _ if active => color(255, 255, 255),
-        _ if top => color(237, 241, 246),
-        _ => color(250, 252, 254),
-    };
-    let brush = CreateSolidBrush(fill);
-    let pen = CreatePen(
-        PS_SOLID,
-        1,
-        if id == ID_GO {
-            fill
+    let hover = GetPropW(h, wide("Hover").as_ptr()) as u32;
+    let fill = if id == ID_GO {
+        ink
+    } else if active || id == ID_BRAND {
+        if night {
+            color(66, 78, 97)
         } else {
-            color(255, 255, 255)
+            color(253, 254, 255)
+        }
+    } else if upper {
+        blend(
+            base,
+            if night { ink } else { color(255, 255, 255) },
+            if night { 8 } else { 43 },
+        )
+    } else {
+        base
+    };
+    let fill = blend(
+        fill,
+        if id == ID_CLOSE_WINDOW {
+            color(220, 58, 77)
+        } else {
+            ink
+        },
+        if pressed {
+            22
+        } else if id == ID_CLOSE_WINDOW {
+            hover * 9
+        } else {
+            hover
         },
     );
-    let old_brush = SelectObject(dc, brush);
-    let old_pen = SelectObject(dc, pen);
-    let mut rect = item.rcItem;
-    RoundRect(dc, 0, 0, rect.right, rect.bottom, rect.bottom, rect.bottom);
-    SelectObject(dc, old_brush);
-    SelectObject(dc, old_pen);
-    DeleteObject(brush);
-    DeleteObject(pen);
+    if upper || hover > 0 || pressed || id == ID_GO {
+        let brush = CreateSolidBrush(fill);
+        let edge = if upper && !night {
+            color(249, 251, 255)
+        } else if upper {
+            blend(fill, ink, 10)
+        } else {
+            fill
+        };
+        let pen = CreatePen(PS_SOLID, 1, edge);
+        let ob = SelectObject(dc, brush);
+        let op = SelectObject(dc, pen);
+        RoundRect(dc, 0, 0, w, height, height, height);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(brush);
+        DeleteObject(pen);
+    }
+    let label = text(h);
+    let glyph = match id {
+        ID_BACK => "\u{e72b}",
+        ID_FORWARD | ID_GO => "\u{e72a}",
+        ID_RELOAD if label == "Остановить" => "\u{e711}",
+        ID_RELOAD => "\u{e72c}",
+        ID_HOME => "\u{e80f}",
+        ID_BOOKMARK if label == "В закладках" => "\u{e735}",
+        ID_BOOKMARK => "\u{e734}",
+        ID_SECURITY if IsWindowVisible(GetDlgItem(parent, ID_QUERY as i32)) != 0 => "\u{e721}",
+        ID_SECURITY if label == "HTTPS" => "\u{e72e}",
+        ID_SECURITY if label == "HTTP" => "\u{e7ba}",
+        ID_SECURITY => "\u{e774}",
+        ID_NEW_TAB => "\u{e710}",
+        ID_CLOSE_WINDOW | ID_END_FIND => "\u{e711}",
+        ID_MAXIMIZE if IsZoomed(parent) != 0 => "\u{e923}",
+        ID_MAXIMIZE => "\u{e922}",
+        ID_MINIMIZE => "\u{e921}",
+        ID_LIST | ID_MATCH => "\u{e70d}",
+        ID_PREV_MATCH => "\u{e70e}",
+        ID_DOWNLOADS => "\u{e896}",
+        ID_SETTINGS => "\u{e713}",
+        ID_MENU => "\u{e712}",
+        ID_HISTORY => "\u{e81c}",
+        _ => &label,
+    };
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(
         dc,
         if disabled {
-            color(162, 171, 184)
-        } else if id == ID_GO || (id == ID_CLOSE_WINDOW && down) {
-            color(255, 255, 255)
+            blend(base, ink, 35)
+        } else if id == ID_GO {
+            field_color(night)
+        } else if id == ID_SECURITY && label == "HTTP" {
+            if night {
+                color(255, 181, 99)
+            } else {
+                color(178, 60, 15)
+            }
         } else {
-            color(32, 43, 59)
+            ink
         },
     );
-    let caption = wide(&text(item.hwndItem));
-    let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0);
-    let old = SelectObject(dc, font as _);
+    let old = SelectObject(dc, SendMessageW(h, WM_GETFONT, 0, 0) as _);
+    let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+    if id == ID_BRAND {
+        let icon = GetClassLongPtrW(parent, GCLP_HICON);
+        if icon != 0 {
+            DrawIconEx(
+                dc,
+                10,
+                7,
+                icon as _,
+                20,
+                20,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+            rect.left += 24;
+        }
+    }
     if id >= ID_TAB_BASE {
         let mut close = rect;
-        close.left = (rect.right - CLOSE_WIDTH).max(0);
+        close.left = w - CLOSE_WIDTH;
         close.right -= 4;
-        DrawTextW(
-            dc,
-            wide("×").as_ptr(),
-            -1,
-            &mut close,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-        rect.left += 10;
+        DrawTextW(dc, wide("×").as_ptr(), -1, &mut close, flags);
+        if w > 120 {
+            let sym = SelectObject(
+                dc,
+                SendMessageW(GetDlgItem(parent, ID_HOME as i32), WM_GETFONT, 0, 0) as _,
+            );
+            let mut symbol = rect;
+            symbol.left = 9;
+            symbol.right = 35;
+            DrawTextW(
+                dc,
+                wide(if label == "Новая вкладка" {
+                    "\u{e80a}"
+                } else {
+                    "\u{e774}"
+                })
+                .as_ptr(),
+                -1,
+                &mut symbol,
+                flags,
+            );
+            SelectObject(dc, sym);
+            rect.left = 36;
+        } else {
+            rect.left = 8
+        }
         rect.right -= CLOSE_WIDTH;
     }
     DrawTextW(
         dc,
-        caption.as_ptr(),
+        wide(glyph).as_ptr(),
         -1,
         &mut rect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        flags | DT_END_ELLIPSIS,
     );
     SelectObject(dc, old);
+    BitBlt(item.hDC, 0, 0, w, height, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldbmp);
+    DeleteObject(bmp);
+    DeleteDC(dc);
 }
 
 unsafe fn paint_frame(hwnd: HWND) {
@@ -299,9 +468,10 @@ unsafe fn paint_frame(hwnd: HWND) {
     let mut r = RECT::default();
     GetClientRect(hwnd, &mut r);
     let width = r.right;
+    let night = dark(hwnd);
     for (top, bottom, col) in [
-        (0, 52, color(223, 228, 235)),
-        (52, r.bottom, color(239, 242, 246)),
+        (0, 52, bar_color(night, true)),
+        (52, r.bottom, bar_color(night, false)),
     ] {
         r.top = top;
         r.bottom = bottom;
@@ -309,11 +479,19 @@ unsafe fn paint_frame(hwnd: HWND) {
         FillRect(dc, &r, b);
         DeleteObject(b);
     }
-    let b = CreateSolidBrush(color(255, 255, 255));
-    let p = CreatePen(PS_SOLID, 1, color(216, 223, 232));
+    let b = CreateSolidBrush(field_color(night));
+    let p = CreatePen(
+        PS_SOLID,
+        1,
+        if night {
+            color(61, 70, 86)
+        } else {
+            color(255, 255, 255)
+        },
+    );
     let ob = SelectObject(dc, b);
     let op = SelectObject(dc, p);
-    RoundRect(dc, 260, 59, width - 10, 99, 40, 40);
+    RoundRect(dc, 168, 57, width - 170, 101, 44, 44);
     SelectObject(dc, ob);
     SelectObject(dc, op);
     DeleteObject(b);
@@ -331,28 +509,45 @@ unsafe fn layout(hwnd: HWND, state: &mut CoreState) {
         .iter()
         .position(|tab| tab.id == snapshot.active)
         .unwrap_or(0);
-    let space = (w - 312).max(80);
+    let space = (w - 354).max(80);
     let count = snapshot.tabs.len().max(1).min((space / 80) as usize);
     let start = (active + 1).saturating_sub(count);
     let width = (space / count as i32).min(212);
+    let finding = IsWindowVisible(state.query) != 0;
     for (id, x, y, size) in [
         (ID_BRAND, 10, 9, 92),
         (ID_MINIMIZE, w - 128, 9, 34),
         (ID_MAXIMIZE, w - 86, 9, 34),
         (ID_CLOSE_WINDOW, w - 44, 9, 34),
-        (ID_BACK, 10, 62, 34),
-        (ID_FORWARD, 52, 62, 34),
-        (ID_RELOAD, 94, 62, 34),
-        (ID_NEW_TAB, 112 + width * count as i32, 9, 34),
-        (ID_LIST, 126, 62, 30),
-        (ID_CLOSE_TAB, 160, 62, 30),
-        (ID_SETTINGS, 194, 62, 30),
-        (ID_DOWNLOADS, 228, 62, 30),
-        (ID_GO, w - 47, 62, 34),
+        (ID_BACK, 12, 61, 36),
+        (ID_FORWARD, 50, 61, 36),
+        (ID_RELOAD, 88, 61, 36),
+        (ID_HOME, 126, 61, 36),
+        (ID_NEW_TAB, 112 + width * count as i32, 9, 36),
+        (ID_LIST, w - 183, 9, 36),
+        (ID_SECURITY, 176, 61, 34),
+        (ID_BOOKMARK, w - 246, 61, 34),
+        (ID_GO, w - 210, 61, 34),
+        (ID_HISTORY, w - 164, 61, 36),
+        (ID_DOWNLOADS, w - 126, 61, 36),
+        (ID_SETTINGS, w - 88, 61, 36),
+        (ID_MENU, w - 50, 61, 36),
+        (ID_PREV_MATCH, w - 278, 61, 34),
+        (ID_MATCH, w - 244, 61, 34),
+        (ID_END_FIND, w - 210, 61, 34),
     ] {
-        MoveWindow(GetDlgItem(hwnd, id as i32), x, y, size, 34, 1);
+        let control = GetDlgItem(hwnd, id as i32);
+        MoveWindow(control, x, y, size, 34, 1);
+        if matches!(
+            id,
+            ID_PREV_MATCH | ID_MATCH | ID_END_FIND | ID_GO | ID_BOOKMARK
+        ) {
+            let want = matches!(id, ID_PREV_MATCH | ID_MATCH | ID_END_FIND) == finding;
+            ShowWindow(control, if want { SW_SHOWNA } else { SW_HIDE });
+        }
     }
-    MoveWindow(state.address, 273, 68, (w - 331).max(1), 23, 1);
+    MoveWindow(state.address, 213, 67, (w - 463).max(1), 23, 1);
+    MoveWindow(state.query, 213, 67, (w - 497).max(1), 23, 1);
     for (i, &button) in state.tab_buttons.iter().enumerate() {
         if (start..start + count).contains(&i) && i < snapshot.tabs.len() {
             MoveWindow(
@@ -380,14 +575,34 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
     let Some(active) = snapshot.tabs.iter().find(|t| t.id == snapshot.active) else {
         return;
     };
+    set_text(
+        GetDlgItem(hwnd, ID_RELOAD as i32),
+        if active.loading {
+            "Остановить"
+        } else {
+            "Обновить"
+        },
+    );
+    set_text(
+        GetDlgItem(hwnd, ID_BOOKMARK as i32),
+        if state.profile.marked(&active.url) {
+            "В закладках"
+        } else {
+            "Добавить в закладки"
+        },
+    );
+    set_text(
+        GetDlgItem(hwnd, ID_SECURITY as i32),
+        match active.url.scheme() {
+            "https" => "HTTPS",
+            "http" => "HTTP",
+            _ => "Страница Cirrio",
+        },
+    );
     if force || GetFocus() != state.address {
         set_text(state.address, &state_address(&state.controller));
     }
-    for (id, enabled) in [
-        (ID_BACK, active.can_back),
-        (ID_FORWARD, active.can_forward),
-        (ID_CLOSE_TAB, !snapshot.tabs.is_empty()),
-    ] {
+    for (id, enabled) in [(ID_BACK, active.can_back), (ID_FORWARD, active.can_forward)] {
         EnableWindow(GetDlgItem(hwnd, id as i32), enabled as i32);
     }
     if state.tab_buttons.is_empty() {
@@ -398,12 +613,20 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
             ID_NEW_TAB,
             ID_LIST,
             ID_GO,
-            ID_CLOSE_TAB,
             ID_MINIMIZE,
             ID_MAXIMIZE,
             ID_CLOSE_WINDOW,
             ID_ADDRESS,
             ID_BRAND,
+            ID_QUERY,
+            ID_MENU,
+            ID_HOME,
+            ID_SECURITY,
+            ID_BOOKMARK,
+            ID_HISTORY,
+            ID_MATCH,
+            ID_PREV_MATCH,
+            ID_END_FIND,
             ID_SETTINGS,
             ID_DOWNLOADS,
         ] {
@@ -411,7 +634,7 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
             if !button.is_null() {
                 let font = match id {
                     ID_BRAND => state.brand_font,
-                    ID_ADDRESS => state.font,
+                    ID_ADDRESS | ID_QUERY => state.font,
                     _ => state.symbol_font,
                 };
                 SendMessageW(button, WM_SETFONT, font as usize, 0);
@@ -484,6 +707,22 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_ERASEBKGND => return 1,
+        WM_CTLCOLOREDIT => {
+            use windows_sys::Win32::Graphics::Gdi::*;
+            let dc = wparam as HDC;
+            let bg = field_color(dark(hwnd));
+            SetTextColor(
+                dc,
+                if dark(hwnd) {
+                    color(244, 247, 251)
+                } else {
+                    color(29, 36, 48)
+                },
+            );
+            SetBkColor(dc, bg);
+            SetDCBrushColor(dc, bg);
+            return GetStockObject(DC_BRUSH) as isize;
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if let Some(id) = native_shortcut(wparam) {
                 PostMessageW(hwnd, WM_COMMAND, id, 0);
@@ -518,12 +757,85 @@ unsafe extern "system" fn window_proc(
                 layout(hwnd, state);
             }
         }
+        PICK_FOLDER => {
+            // Show runs a modal message loop. Don't hold a CoreState reference across it.
+            let result = pick_directory(hwnd);
+            if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
+            {
+                match result {
+                    Ok(dir) => state
+                        .profile
+                        .choose_folder(state.controller.engine_mut(), dir),
+                    Err(e) if e.code().0 as u32 != 0x800704c7 => {
+                        MessageBoxW(
+                            hwnd,
+                            wide(&format!("Не удалось открыть выбор папки. {e}")).as_ptr(),
+                            wide("Cirrio").as_ptr(),
+                            MB_ICONERROR,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return 0;
+        }
+        WM_COMMAND if wparam == ID_MENU => {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return 0;
+            }
+            for (id, label) in [
+                (ID_BOOKMARK, "Закладка\tCtrl+D"),
+                (ID_COLLECTION, "Все закладки\tCtrl+Shift+O"),
+                (ID_HISTORY, "История сеанса\tCtrl+H"),
+                (ID_FIND, "Найти на странице\tCtrl+F"),
+                (ID_PRINT, "Печать\tCtrl+P"),
+                (ID_ZOOM_IN, "Увеличить\tCtrl++"),
+                (ID_ZOOM_OUT, "Уменьшить\tCtrl+−"),
+                (ID_ZOOM_RESET, "Масштаб 100%\tCtrl+0"),
+                (ID_MUTE, "Включить или выключить звук\tCtrl+M"),
+                (ID_REOPEN, "Вернуть страницу\tCtrl+Shift+T"),
+                (ID_CLOSE_TAB, "Закрыть вкладку\tCtrl+W"),
+                (ID_SETTINGS, "Настройки и обновления"),
+            ] {
+                AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
+            }
+            let mut r = RECT::default();
+            GetWindowRect(GetDlgItem(hwnd, ID_MENU as i32), &mut r);
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY,
+                r.right,
+                r.bottom,
+                0,
+                hwnd,
+                std::ptr::null(),
+            );
+            DestroyMenu(menu);
+            if chosen > 0 {
+                PostMessageW(hwnd, WM_COMMAND, chosen as usize, 0);
+            }
+            return 0;
+        }
         WM_COMMAND if wparam == ID_LIST => {
             tab_menu(GetDlgItem(hwnd, ID_LIST as i32), -1);
             return 0;
         }
         WM_COMMAND => {
             let id = wparam & 0xffff;
+            if id == ID_QUERY && wparam >> 16 == 0x300 {
+                if let Some(state) =
+                    (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CoreState).as_ref()
+                {
+                    state.controller.engine_ref().find(
+                        state.controller.active(),
+                        &text(state.query),
+                        false,
+                        false,
+                    );
+                }
+                return 0;
+            }
             if id == ID_ADDRESS || (wparam >> 16) != 0 {
                 return 0;
             }
@@ -555,7 +867,79 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 let active = state.controller.active();
+                if IsWindowVisible(state.query) != 0
+                    && !matches!(id, ID_FIND | ID_MATCH | ID_PREV_MATCH | ID_END_FIND)
+                {
+                    state.controller.engine_mut().find(active, "", false, false);
+                    ShowWindow(state.query, SW_HIDE);
+                    ShowWindow(state.address, SW_SHOWNA);
+                    layout(hwnd, state);
+                }
                 let result = match id {
+                    ID_FIND => {
+                        ShowWindow(state.address, SW_HIDE);
+                        ShowWindow(state.query, SW_SHOWNA);
+                        layout(hwnd, state);
+                        select_address(state.query);
+                        return 0;
+                    }
+                    ID_MATCH | ID_PREV_MATCH => {
+                        state.controller.engine_mut().find(
+                            active,
+                            &text(state.query),
+                            true,
+                            id == ID_PREV_MATCH,
+                        );
+                        SetFocus(state.query);
+                        return 0;
+                    }
+                    ID_END_FIND => {
+                        state.controller.engine_mut().find(active, "", false, false);
+                        ShowWindow(state.query, SW_HIDE);
+                        ShowWindow(state.address, SW_SHOWNA);
+                        layout(hwnd, state);
+                        state.controller.select_tab(active)
+                    }
+                    ID_BOOKMARK => {
+                        if let Some(t) = state.controller.active_view() {
+                            if cirrio::web(t.url.as_str()).is_some() {
+                                if let Err(e) = state.profile.bookmark(&t.url, &t.title) {
+                                    MessageBoxW(
+                                        hwnd,
+                                        wide(e).as_ptr(),
+                                        wide("Закладки").as_ptr(),
+                                        MB_ICONERROR,
+                                    );
+                                }
+                            } else {
+                                PostMessageW(hwnd, WM_COMMAND, ID_COLLECTION, 0);
+                            }
+                        }
+                        Ok(())
+                    }
+                    ID_SECURITY => {
+                        let desc=state.controller.active_view().map(|t|match t.url.scheme(){
+                            "https"=>format!("{}\n\nСоединение использует HTTPS. Проверь адрес перед вводом личных данных.",t.url.origin().ascii_serialization()),
+                            "http"=>format!("{}\n\nHTTP без шифрования. Не вводи пароли или данные карты.",t.url.origin().ascii_serialization()),
+                            _=>"Внутренняя страница Cirrio".into(),
+                        }).unwrap_or_default();
+                        MessageBoxW(
+                            hwnd,
+                            wide(&desc).as_ptr(),
+                            wide("Подключение").as_ptr(),
+                            MB_OK,
+                        );
+                        return 0;
+                    }
+                    ID_COLLECTION => state
+                        .controller
+                        .navigate(active, Panel::Bookmarks.url().clone()),
+                    ID_HISTORY => state
+                        .controller
+                        .navigate(active, Panel::History.url().clone()),
+                    ID_ZOOM_IN | ID_ZOOM_OUT | ID_ZOOM_RESET | ID_PRINT | ID_MUTE | ID_STOP => {
+                        state.controller.engine_mut().tools(active, id)
+                    }
                     ID_FOCUS => {
                         select_address(state.address);
                         return 0;
@@ -588,6 +972,9 @@ unsafe extern "system" fn window_proc(
                     }
                     ID_BACK => state.controller.back(active),
                     ID_FORWARD => state.controller.forward(active),
+                    ID_RELOAD if state.controller.active_view().is_some_and(|t| t.loading) => {
+                        state.controller.engine_mut().tools(active, ID_STOP)
+                    }
                     ID_RELOAD => state.controller.reload(active),
                     ID_NEW_TAB => state
                         .controller
@@ -626,7 +1013,7 @@ unsafe extern "system" fn window_proc(
                         .ok_or(EngineError::Unavailable)
                         .and_then(|url| state.controller.new_tab(url))
                         .map(|_| ()),
-                    ID_BRAND => state
+                    ID_BRAND | ID_HOME => state
                         .controller
                         .navigate(active, new_tab_page(&state.profile.settings)),
                     ID_SETTINGS => state
@@ -687,6 +1074,20 @@ unsafe extern "system" fn window_proc(
                         .controller
                         .engine_mut()
                         .sync_profile(active, panel, &mut state.profile);
+                    if dark(hwnd) != state.profile.settings.dark_mode {
+                        SetPropW(
+                            hwnd,
+                            wide("CirrioDark").as_ptr(),
+                            state.profile.settings.dark_mode as usize as _,
+                        );
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                        for id in (101..=134).chain(200..200 + state.tab_count as i32) {
+                            let child = GetDlgItem(hwnd, id);
+                            if !child.is_null() {
+                                InvalidateRect(child, std::ptr::null(), 0);
+                            }
+                        }
+                    }
                     if !restore && state.profile.settings.restore {
                         state.checkpoint = Some(Instant::now())
                     }
@@ -739,6 +1140,15 @@ pub(super) fn shortcut(key: usize, ctrl: bool, shift: bool, alt: bool) -> Option
         };
     }
     Some(match (ctrl, key) {
+        (true, 0x4f) if shift => ID_COLLECTION,
+        (true, 0x44) => ID_BOOKMARK,
+        (true, 0x46) | (false, 0x72) => ID_FIND,
+        (true, 0x48) => ID_HISTORY,
+        (true, 0x50) => ID_PRINT,
+        (true, 0x4d) => ID_MUTE,
+        (true, 0xbb | 0x6b) => ID_ZOOM_IN,
+        (true, 0xbd | 0x6d) => ID_ZOOM_OUT,
+        (true, 0x30 | 0x60) => ID_ZOOM_RESET,
         (true, 0x54) if shift => ID_REOPEN,
         (true, 0x09) if shift => ID_PREVIOUS,
         (true, 0x09 | 0x22) => ID_NEXT,
@@ -846,6 +1256,36 @@ unsafe extern "system" fn button_proc(
     _id: usize,
     tab: usize,
 ) -> LRESULT {
+    if msg == WM_MOUSEMOVE && GetPropW(h, wide("Hover").as_ptr()).is_null() {
+        SetTimer(h, 92, 16, None);
+    }
+    if msg == WM_TIMER && w == 92 {
+        let mut p = windows_sys::Win32::Foundation::POINT::default();
+        let mut r = RECT::default();
+        GetCursorPos(&mut p);
+        GetWindowRect(h, &mut r);
+        let inside = p.x >= r.left
+            && p.x < r.right
+            && p.y >= r.top
+            && p.y < r.bottom
+            && IsWindowVisible(h) != 0;
+        let key = wide("Hover");
+        let n = GetPropW(h, key.as_ptr()) as usize;
+        let next = if inside {
+            (n + 2).min(10)
+        } else {
+            n.saturating_sub(2)
+        };
+        if next != n {
+            SetPropW(h, key.as_ptr(), next as _);
+            InvalidateRect(h, std::ptr::null(), 0);
+        }
+        if next == 0 {
+            KillTimer(h, 92);
+            RemovePropW(h, key.as_ptr());
+        }
+        return 0;
+    }
     if tab != 0 && msg == WM_CONTEXTMENU {
         tab_menu(h, l);
         return 0;
@@ -904,6 +1344,12 @@ unsafe extern "system" fn edit_proc(
     if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
         let parent = GetParent(h);
         let id = match w {
+            13 if _data == 1 => Some(if GetKeyState(0x10) < 0 {
+                ID_PREV_MATCH
+            } else {
+                ID_MATCH
+            }),
+            27 if _data == 1 => Some(ID_END_FIND),
             13 => Some(ID_GO),
             27 => Some(116),
             _ => native_shortcut(w),
@@ -1005,16 +1451,44 @@ fn start(initial: Option<&str>) -> Result<(), String> {
             instance,
         );
         SetWindowSubclass(address, Some(edit_proc), 1, 0);
+        let query = add_control(
+            hwnd,
+            "EDIT",
+            "",
+            ID_QUERY,
+            WS_CHILD | ES_AUTOHSCROLL as u32,
+            instance,
+        );
+        SetWindowSubclass(query, Some(edit_proc), 1, 1);
+        SendMessageW(
+            query,
+            0x1501,
+            1,
+            wide("Найти на странице · Enter").as_ptr() as isize,
+        );
+        SendMessageW(
+            address,
+            0x1501,
+            0,
+            wide("Поиск или адрес сайта").as_ptr() as isize,
+        );
         for (caption, id) in [
-            ("←", ID_BACK),
-            ("→", ID_FORWARD),
-            ("↻", ID_RELOAD),
-            ("+", ID_NEW_TAB),
-            ("⌄", ID_LIST),
-            ("×", ID_CLOSE_TAB),
-            ("⚙", ID_SETTINGS),
-            ("↓", ID_DOWNLOADS),
-            ("→", ID_GO),
+            ("Главная", ID_HOME),
+            ("Закладки", ID_BOOKMARK),
+            ("История", ID_HISTORY),
+            ("Подключение", ID_SECURITY),
+            ("Меню", ID_MENU),
+            ("Предыдущее", ID_PREV_MATCH),
+            ("Следующее", ID_MATCH),
+            ("Закрыть поиск", ID_END_FIND),
+            ("Назад", ID_BACK),
+            ("Вперёд", ID_FORWARD),
+            ("Обновить", ID_RELOAD),
+            ("Новая вкладка", ID_NEW_TAB),
+            ("Список вкладок", ID_LIST),
+            ("Настройки", ID_SETTINGS),
+            ("Загрузки", ID_DOWNLOADS),
+            ("Перейти", ID_GO),
             ("Cirrio", ID_BRAND),
             ("−", ID_MINIMIZE),
             ("□", ID_MAXIMIZE),
@@ -1050,17 +1524,23 @@ fn start(initial: Option<&str>) -> Result<(), String> {
         };
         let mut state = Box::new(CoreState {
             font: font("Segoe UI", -16, 400),
-            symbol_font: font("Segoe UI Symbol", -22, 400),
-            brand_font: font("Segoe UI", -19, 700),
+            symbol_font: font("Segoe Fluent Icons", -17, 400),
+            brand_font: font("Segoe UI", -18, 700),
             checkpoint: Some(Instant::now()),
             controller,
             closing: false,
             address,
+            query,
             tab_buttons: Vec::new(),
             tab_count: 0,
             tabs_path,
             profile: prefs,
         });
+        SetPropW(
+            hwnd,
+            wide("CirrioDark").as_ptr(),
+            state.profile.settings.dark_mode as usize as _,
+        );
         sync_tabs(hwnd, &mut state, true);
         let focus = state_address(&state.controller).is_empty();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);

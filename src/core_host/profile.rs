@@ -11,21 +11,37 @@ use url::Url;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Panel {
+    Home,
+    Bookmarks,
+    History,
     Settings,
     Downloads,
 }
 
 impl Panel {
     pub fn url(self) -> &'static Url {
+        static HOME: OnceLock<Url> = OnceLock::new();
+        static BOOKMARKS: OnceLock<Url> = OnceLock::new();
+        static HISTORY: OnceLock<Url> = OnceLock::new();
         static SETTINGS: OnceLock<Url> = OnceLock::new();
         static DOWNLOADS: OnceLock<Url> = OnceLock::new();
         let (slot, kind, title) = match self {
+            Self::Home => (&HOME, "home", "Новая вкладка"),
+            Self::Bookmarks => (&BOOKMARKS, "bookmarks", "Закладки"),
+            Self::History => (&HISTORY, "history", "История"),
             Self::Settings => (&SETTINGS, "settings", "Настройки"),
             Self::Downloads => (&DOWNLOADS, "downloads", "Загрузки"),
         };
         slot.get_or_init(|| {
             use base64::{engine::general_purpose::STANDARD, Engine};
-            let html = include_str!("panel.html")
+            let html = if matches!(self, Self::Home | Self::Bookmarks | Self::History) {
+                include_str!("home.html")
+            } else {
+                include_str!("panel.html")
+            };
+            let html = html
+                .replace("@wall", include_str!("wall.css"))
+                .replace("@brands", include_str!("brands.js"))
                 .replace("@kind", kind)
                 .replace("@title", title);
             Url::parse(&format!(
@@ -40,9 +56,15 @@ impl Panel {
         if url.scheme() != "data" {
             return None;
         }
-        [Self::Settings, Self::Downloads]
-            .into_iter()
-            .find(|p| p.url() == url)
+        [
+            Self::Home,
+            Self::Bookmarks,
+            Self::History,
+            Self::Settings,
+            Self::Downloads,
+        ]
+        .into_iter()
+        .find(|p| p.url() == url)
     }
 }
 
@@ -52,6 +74,9 @@ pub(super) struct Settings {
     pub dark_mode: bool,
     pub restore: bool,
     pub block_third_party: bool,
+    pub ask: bool,
+    pub https_only: bool,
+    pub directory: Option<PathBuf>,
     pub allow_downloads: bool,
 }
 impl Settings {
@@ -65,12 +90,18 @@ impl Settings {
             dark_mode: v["dark_mode"].as_bool().unwrap_or(false),
             restore: v["restore"].as_bool().unwrap_or(true),
             block_third_party: v["block_third_party"].as_bool().unwrap_or(true),
+            https_only: v["https_only"].as_bool().unwrap_or(true),
+            ask: v["ask"].as_bool().unwrap_or(false),
+            directory: v["directory"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|p| local_directory(p)),
             allow_downloads: v["allow_downloads"].as_bool().unwrap_or(true),
         }
     }
     fn value(&self) -> Value {
         json!({"search_engine":self.search_engine,"dark_mode":self.dark_mode,"restore":self.restore,
-        "block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads})
+        "block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory})
     }
     fn changed(&self, action: &str) -> Option<Self> {
         let mut next = self.clone();
@@ -81,6 +112,9 @@ impl Settings {
             "theme" => next.dark_mode = !self.dark_mode,
             "restore" => next.restore = !self.restore,
             "cookies" => next.block_third_party = !self.block_third_party,
+            "https" => next.https_only = !self.https_only,
+            "ask" => next.ask = !self.ask,
+            "default-folder" => next.directory = None,
             "allow" => next.allow_downloads = !self.allow_downloads,
             "reset" => next = Self::from(&Value::Null),
             _ => return None,
@@ -101,9 +135,31 @@ fn save(path: &Path, data: &Value) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
+fn local_directory(path: &Path) -> bool {
+    path.is_absolute()
+        && matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+        && path.is_dir()
+}
+fn default_links() -> Vec<Value> {
+    [
+        ("YouTube", "youtube.com"),
+        ("Telegram", "web.telegram.org"),
+        ("GitHub", "github.com"),
+        ("ChatGPT", "chatgpt.com"),
+        ("Figma", "figma.com"),
+        ("Музыка", "music.yandex.ru"),
+        ("Почта", "mail.google.com"),
+    ]
+    .into_iter()
+    .map(|(name, host)| json!({"title":name,"url":format!("https://{host}/")}))
+    .collect()
+}
+
 pub(super) struct Profile {
+    links: Vec<Value>,
+    recent: Vec<Value>,
     pub settings: Settings,
-    root: PathBuf,
+    pub root: PathBuf,
     items: Vec<Value>,
     message: (Panel, String),
     updater: Option<std::process::Child>,
@@ -124,6 +180,17 @@ impl Profile {
             }
         }
         Ok(Self {
+            links: read(&root.join("favorites.json"))
+                .as_array()
+                .cloned()
+                .unwrap_or_else(default_links)
+                .into_iter()
+                .filter(|v| {
+                    v["title"].is_string() && v["url"].as_str().and_then(cirrio::web).is_some()
+                })
+                .take(400)
+                .collect(),
+            recent: Vec::new(),
             settings: Settings::from(&read(&root.join("settings.json"))),
             root: root.to_owned(),
             items,
@@ -133,7 +200,56 @@ impl Profile {
         })
     }
     pub fn directory(&self) -> PathBuf {
-        self.root.join("Downloads")
+        self.settings
+            .directory
+            .clone()
+            .unwrap_or_else(|| self.root.join("Downloads"))
+    }
+    pub fn record(&mut self, url: &str, title: &str) {
+        let Some(url) = cirrio::web(url) else { return };
+        self.recent.retain(|v| v["url"] != url.as_str());
+        self.recent.insert(0,json!({"url":url.as_str(),"title":title,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()}));
+        self.recent.truncate(200);
+        self.revision += 1;
+    }
+    pub fn marked(&self, url: &Url) -> bool {
+        self.links.iter().any(|v| v["url"] == url.as_str())
+    }
+    pub fn bookmark(&mut self, url: &Url, title: &str) -> Result<(), &'static str> {
+        let url = cirrio::web(url.as_str()).ok_or("Нужен адрес сайта")?;
+        let mut next = self.links.clone();
+        if self.marked(&url) {
+            next.retain(|v| v["url"] != url.as_str())
+        } else {
+            if next.len() >= 400 {
+                return Err("В закладках уже 400 страниц");
+            }
+            let title = title.trim().chars().take(80).collect::<String>();
+            next.insert(0,json!({"url":url.as_str(),"title": if title.is_empty(){url.host_str().unwrap_or_default()}else{&title}}))
+        }
+        self.save_links(next)
+    }
+    fn save_links(&mut self, next: Vec<Value>) -> Result<(), &'static str> {
+        save(&self.root.join("favorites.json"), &json!(next))
+            .map_err(|_| "Не удалось сохранить закладки")?;
+        self.links = next;
+        self.revision += 1;
+        Ok(())
+    }
+    pub fn choose_folder(&mut self, engine: &mut ChromiumEngine, folder: PathBuf) {
+        if !local_directory(&folder) {
+            self.message = (Panel::Settings, "Выбери папку на локальном диске".into())
+        } else {
+            let mut next = self.settings.clone();
+            next.directory = Some(folder);
+            self.message = (
+                Panel::Settings,
+                match self.commit(engine, next) {
+                    Ok(s) | Err(s) => s.to_string(),
+                },
+            );
+        }
+        self.revision += 1;
     }
     fn active(&self, guid: &str) -> bool {
         self.items
@@ -207,6 +323,9 @@ impl Profile {
         self.revision += 1;
     }
     pub fn view(&self, panel: Panel) -> Value {
+        if matches!(panel, Panel::Home | Panel::Bookmarks | Panel::History) {
+            return json!({"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
+        }
         let mut data = json!({"settings":self.settings.value(),"message":if panel==self.message.0{&self.message.1}else{""},
           "path":self.directory().display().to_string()});
         if panel == Panel::Downloads {
@@ -219,13 +338,23 @@ impl Profile {
             if let Some(values) = permissions.as_object() {
                 let mut keys = values.keys().cloned().collect::<Vec<_>>();
                 keys.sort();
-                for (index, key) in keys.into_iter().enumerate() {
+                for key in keys {
                     let mut parts = key.split('|');
+                    let origin = parts.next().unwrap_or("unknown");
+                    let kind = parts.next().unwrap_or("site");
+                    let bits = parts
+                        .next()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or_default();
+                    let allowed = values[&key].as_bool().unwrap_or(false);
+                    if allowed && !kind.starts_with("v2-") {
+                        continue;
+                    }
                     rows.push(json!({
-                        "index": index,
-                        "origin": parts.next().unwrap_or("unknown"),
-                        "kind": parts.next().unwrap_or("site"),
-                        "allowed": values[&key].as_bool().unwrap_or(false),
+                        "key":key,
+                        "origin":origin,
+                        "kind":super::chromium::permission_label(bits,kind.trim_start_matches("v2-")).unwrap_or("доступ к сайту"),
+                        "allowed":allowed,
                     }));
                 }
             }
@@ -250,12 +379,64 @@ impl Profile {
         );
         self.revision += 1;
     }
+    fn commit(
+        &mut self,
+        engine: &mut ChromiumEngine,
+        next: Settings,
+    ) -> Result<&'static str, &'static str> {
+        engine
+            .configure(&next)
+            .map_err(|_| "Не удалось применить настройки")?;
+        if save(&self.root.join("settings.json"), &next.value()).is_err() {
+            let _ = engine.configure(&self.settings);
+            return Err("Не удалось сохранить настройки");
+        }
+        self.settings = next;
+        if !self.settings.restore {
+            save(&self.root.join("tabs.json"), &json!({"active":0,"tabs":[]}))
+                .map_err(|_| "Не удалось очистить сессию")?;
+        }
+        Ok("Настройки сохранены")
+    }
     fn apply(
         &mut self,
         engine: &mut ChromiumEngine,
         panel: Panel,
         action: &str,
     ) -> Result<&'static str, &'static str> {
+        if panel == Panel::History {
+            if action == "clear-history" {
+                self.recent.clear();
+                return Ok("История очищена");
+            }
+            if let Some(url) = action.strip_prefix("remove-history:") {
+                self.recent.retain(|v| v["url"] != url);
+                return Ok("");
+            }
+            return Err("Неизвестная команда");
+        }
+        if matches!(panel, Panel::Home | Panel::Bookmarks) {
+            if let Some(data) = action.strip_prefix("links:") {
+                let next =
+                    serde_json::from_str::<Vec<Value>>(data).map_err(|_| "Неверные данные")?;
+                if next.len() > 400
+                    || !next.iter().all(|v| {
+                        v["url"].as_str().and_then(cirrio::web).is_some()
+                            && v["title"]
+                                .as_str()
+                                .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 80)
+                            && v.as_object().is_some_and(|o| o.len() == 2)
+                    })
+                {
+                    return Err("Проверь название и адрес сайта");
+                }
+                self.save_links(next)?;
+                return Ok("");
+            }
+            if action != "theme" {
+                return Err("Неизвестная команда");
+            }
+        }
         if action == "folder" {
             let explorer = PathBuf::from(env::var_os("WINDIR").ok_or("Проводник недоступен")?)
                 .join("explorer.exe");
@@ -284,34 +465,19 @@ impl Profile {
             return Ok("Решения разрешений очищены");
         }
         if panel == Panel::Settings {
-            if let Some(index) = action.strip_prefix("permissions-remove:") {
-                let index = index
-                    .parse::<usize>()
-                    .map_err(|_| "Некорректный индекс решения")?;
+            if let Some(key) = action.strip_prefix("permissions-remove:") {
                 engine
-                    .clear_permission(index)
+                    .clear_permission(key)
                     .map_err(|_| "Не удалось удалить решение разрешения")?;
                 return Ok("Решение разрешения удалено");
             }
         }
-        if panel == Panel::Settings {
+        if matches!(panel, Panel::Settings | Panel::Home | Panel::Bookmarks) {
             let next = self
                 .settings
                 .changed(action)
                 .ok_or("Неизвестная настройка")?;
-            engine
-                .configure(&next)
-                .map_err(|_| "Не удалось применить параметры движка")?;
-            if save(&self.root.join("settings.json"), &next.value()).is_err() {
-                let _ = engine.configure(&self.settings);
-                return Err("Не удалось сохранить настройки");
-            }
-            self.settings = next;
-            if !self.settings.restore {
-                save(&self.root.join("tabs.json"), &json!({"active":0,"tabs":[]}))
-                    .map_err(|_| "Не удалось очистить сохранённую сессию")?;
-            }
-            return Ok("Настройки сохранены");
+            return self.commit(engine, next);
         }
         if let Some(id) = action.strip_prefix("cancel:").filter(|id| self.active(id)) {
             engine
@@ -336,7 +502,13 @@ mod tests {
     use super::*;
     #[test]
     fn only_exact_builtin_documents_are_panels() {
-        for panel in [Panel::Settings, Panel::Downloads] {
+        for panel in [
+            Panel::Home,
+            Panel::Bookmarks,
+            Panel::History,
+            Panel::Settings,
+            Panel::Downloads,
+        ] {
             assert_eq!(Panel::identify(panel.url()), Some(panel));
             let mut altered = panel.url().clone();
             altered.set_fragment(Some("cirrio-action=theme-dark"));

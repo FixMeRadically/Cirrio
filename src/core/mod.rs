@@ -205,6 +205,9 @@ impl<E: EngineHost> BrowserController<E> {
         self.tabs.get(&self.active)
     }
 
+    pub fn engine_ref(&self) -> &E {
+        &self.engine
+    }
     pub fn engine_mut(&mut self) -> &mut E {
         &mut self.engine
     }

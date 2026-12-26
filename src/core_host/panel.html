@@ -30,6 +30,10 @@ button[role=switch]{background:#7d8a9e;padding:3px;width:46px;height:26px;border
 button[role=switch]::after{content:"";display:block;width:20px;height:20px;border-radius:100%;background:white}
 button[aria-checked=true],.primary{background:var(--on);color:var(--active);border-color:transparent}
 button[aria-checked=true]::after{transform:translateX(20px);background:var(--active)}
+@media(prefers-reduced-motion:no-preference){
+ button,select{transition:background-color .18s,color .18s,box-shadow .18s}
+ button[role=switch]::after{transition:transform .2s cubic-bezier(.2,.8,.3,1)}
+}
 progress{width:100%;height:8px;accent-color:var(--on)}
 output{display:block;text-align:center;min-height:23px}
 #empty{text-align:center;padding:56px 10px}
@@ -46,20 +50,23 @@ input{flex:1;min-width:160px}
 <div class="row"><div><b id="search">Поисковая система</b><p>Для запросов в адресной строке</p></div>
 <select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
 <div class="row"><div><b>Восстанавливать вкладки</b><p>Если отключить, при запуске откроется новая вкладка.</p></div><button role="switch" aria-label="Восстанавливать вкладки" data-action="restore"></button></div>
-<div class="row"><div><b>Тёмная тема</b><p>Для внутренних страниц Cirrio</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
+<div class="row"><div><b>Тёмная тема</b><p>Для окна, вкладок и внутренних страниц</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
 </section>
 <section>
 <div class="row"><div><b>Разрешения сайтов</b><p>Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям. Решение сохраняется отдельно для источника и типа доступа.</p></div><button data-action="permissions-reset">Сбросить решения</button></div>
 <div id="permissions-list"></div>
+<div class="row"><div><b>Только HTTPS</b><p>Блокировать переходы на страницы без шифрования. Локальные сайты на этом компьютере доступны по HTTP.</p></div><button role="switch" aria-label="Только HTTPS" data-action="https"></button></div>
 <div class="row"><div><b>Ограничить сторонние cookie</b><p>Обнови открытые сайты после изменения. Некоторые формы входа могут перестать работать.</p></div><button role="switch" aria-label="Ограничить сторонние cookie" data-action="cookies"></button></div>
-<div class="row"><div><b>Разрешить скачивание файлов</b><p id="path"></p></div><button role="switch" aria-label="Разрешить скачивание файлов" data-action="allow"></button></div>
+<div class="row"><div><b>Разрешить скачивание файлов</b><p>Для программ и архивов появится дополнительный запрос.</p></div><button role="switch" aria-label="Разрешить скачивание файлов" data-action="allow"></button></div>
+<div class="row"><div><b>Папка загрузок</b><p id="path"></p><button data-action="default-folder">По умолчанию</button></div><button data-action="pick-folder">Выбрать папку</button></div>
+<div class="row"><div><b>Спрашивать, куда сохранять</b><p>Выбирать имя и расположение перед каждой загрузкой</p></div><button role="switch" aria-label="Спрашивать, куда сохранять" data-action="ask"></button></div>
 </section>
 <button data-action="folder">Открыть папку загрузок</button>
 <button data-action="reset">Вернуть стандартные настройки</button>
 </div>
 <div id="downloads">
 <div class="actions"><input id="filter" type="search" placeholder="Поиск по имени или сайту" aria-label="Поиск по загрузкам"><button data-action="clear">Очистить историю</button></div>
-<p id="info"></p>
+<div class="row"><p id="info"></p><button data-action="pick-folder">Выбрать папку</button></div>
 <section id="list"></section>
 </div>
 <output role="status"></output>
@@ -118,8 +125,8 @@ function renderPermissions(values){
     list.replaceChildren(...values.map(p=>{
         const row=node('div',''), detail=node('div',''), button=node('button','Удалить')
         row.className='row'
-        detail.append(node('b',p.origin),node('p',(p.kind==='media'?'Камера или микрофон':'Разрешение сайта')+' · '+(p.allowed?'Разрешено':'Запрещено')))
-        button.dataset.action='permissions-remove:'+p.index
+        detail.append(node('b',p.origin),node('p',p.kind+' · '+(p.allowed?'Разрешено':'Запрещено')))
+        button.dataset.action='permissions-remove:'+p.key
         row.append(detail,button)
         return row
     }))
@@ -131,13 +138,13 @@ window.syncCirrio=data=>{
         document.documentElement.classList.toggle('dark',s.dark_mode)
         $('output').textContent=data.message
         if(data.items){
-            $('#info').textContent=s.allow_downloads?'Очистка истории не удаляет файлы.':'Новые загрузки запрещены в настройках.'
+            $('#info').textContent=s.allow_downloads?data.path:'Новые загрузки запрещены в настройках.'
             items=data.items
             render()
         }else{
             $('select').value={DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
             $('#path').textContent=s.allow_downloads?'Сохранять в '+data.path:'Новые загрузки заблокированы'
-            for(const [key,value] of Object.entries({theme:s.dark_mode,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads}))
+            for(const [key,value] of Object.entries({theme:s.dark_mode,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
             renderPermissions(data.permissions||[])
             $('#version').textContent='Cirrio '+data.version

@@ -8,6 +8,19 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
   if (url.pathname === '/broken') return req.socket.destroy()
+  if (url.pathname === '/clip') {
+    res.setHeader('Content-Type','video/webm')
+    return res.end(fs.readFileSync(path.join(root,'clip.webm')))
+  }
+  if (url.pathname === '/video') {
+    res.setHeader('Content-Type','text/html')
+    return res.end('<title>Player</title><video src="/clip" muted autoplay ontimeupdate="if(this.currentTime>0.35)document.title=\'Decoded\'"></video>')
+  }
+  if (url.pathname === '/archive') {
+    res.setHeader('Content-Disposition', 'attachment; filename="test.zip"')
+    res.setHeader('Content-Type', 'application/zip')
+    return res.end('Cirrio test, no executable content')
+  }
   if (url.pathname === '/file') {
     res.setHeader('Content-Disposition', 'attachment; filename="cirrio.txt"')
     res.setHeader('Content-Type', 'text/plain')
@@ -33,6 +46,7 @@ const server = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
   res.end(`<!doctype html><title>${title}</title><h1>${title}</h1>
     <a href="/redirect" style="position:fixed;left:0;top:0;width:120px;height:60px;">Next</a> <input aria-label="Draft">
+    <a href="/archive" download style="position:fixed;left:0;top:80px;width:120px;height:60px;">Archive</a>
     <script>
       const field = document.querySelector('input'), id = ${++number}
       function report() {

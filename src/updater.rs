@@ -83,7 +83,13 @@ fn fetch(url: &str, seconds: u64) -> Result<impl Read> {
         .user_agent(concat!("CirrioUpdate/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let response = agent.get(url).call()?;
+    let response = match agent.get(url).call() {
+        Err(ureq::Error::Io(_)) => {
+            std::thread::sleep(Duration::from_millis(800));
+            agent.get(url).call()?
+        }
+        other => other?,
+    };
     if response.status() != 200 {
         return Err("Сервер не вернул файл целиком".into());
     }

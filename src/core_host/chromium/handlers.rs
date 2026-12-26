@@ -5,39 +5,66 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
 
-fn permission_label(bits: u32) -> &'static str {
+pub(crate) fn permission_label(bits: u32, kind: &str) -> Option<&'static str> {
     let bits = bits as i32;
-    if bits & PermissionRequestTypes::CAMERA_STREAM.get_raw() != 0 {
-        "камеру"
-    } else if bits & PermissionRequestTypes::MIC_STREAM.get_raw() != 0 {
-        "микрофон"
-    } else if bits & PermissionRequestTypes::GEOLOCATION.get_raw() != 0 {
-        "геолокацию"
-    } else if bits & PermissionRequestTypes::NOTIFICATIONS.get_raw() != 0 {
-        "уведомления"
-    } else {
-        "доступ к устройству или данным"
+    if kind == "media" {
+        let mic = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw();
+        let cam = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw();
+        return match bits {
+            b if b == mic => Some("микрофон"),
+            b if b == cam => Some("камеру"),
+            b if b == mic | cam => Some("камеру и микрофон"),
+            _ => None,
+        };
+    }
+    match bits {
+        b if b == PermissionRequestTypes::GEOLOCATION.get_raw() => Some("геолокацию"),
+        b if b == PermissionRequestTypes::NOTIFICATIONS.get_raw() => Some("уведомления"),
+        b if b == PermissionRequestTypes::CAMERA_STREAM.get_raw() => Some("камеру"),
+        b if b == PermissionRequestTypes::MIC_STREAM.get_raw() => Some("микрофон"),
+        _ => None,
     }
 }
-
-fn ask_permission(ctx: &Context, origin: Option<&CefString>, bits: u32, kind: &str) -> bool {
+fn ask_permission(
+    ctx: &Context,
+    browser: Option<&Browser>,
+    origin: Option<&CefString>,
+    bits: u32,
+    kind: &str,
+) -> bool {
+    let Some(label) = permission_label(bits, kind) else {
+        return false;
+    };
+    if ctx.queue.current.get() != Some(ctx.id) {
+        return false;
+    }
+    let Some(top) = browser
+        .and_then(|b| b.main_frame())
+        .and_then(|f| cirrio::web(&string(f.url())))
+    else {
+        return false;
+    };
     let Some(origin) = origin.map(ToString::to_string) else {
         return false;
     };
     let Ok(url) = Url::parse(&origin) else {
         return false;
     };
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+    if url.scheme() != "https" || url.origin() != top.origin() {
         return false;
     }
     let origin = url.origin().ascii_serialization();
-    let key = format!("{origin}|{kind}|{bits}");
+    let key = format!("{origin}|v2-{kind}|{bits}");
+    let legacy = format!("{origin}|{kind}|{bits}");
+    if ctx.queue.permissions.borrow().get(&legacy) == Some(&false) {
+        return false;
+    }
     if let Some(value) = ctx.queue.permissions.borrow().get(&key).copied() {
         return value;
     }
     let question = format!(
-        "Сайт {origin} запрашивает доступ к {}.\n\nРазрешить для этого источника? Решение сохраняется в профиле Cirrio.",
-        permission_label(bits)
+        "Сайт {origin} запрашивает разрешение на {}.\n\nРазрешить для этого источника? Решение сохраняется в профиле Cirrio.",
+        label
     );
     let answer = unsafe {
         MessageBoxW(
@@ -48,7 +75,8 @@ fn ask_permission(ctx: &Context, origin: Option<&CefString>, bits: u32, kind: &s
         ) == IDYES
     };
     ctx.queue.permissions.borrow_mut().insert(key, answer);
-    if let Some(root) = ctx.queue.dir.parent() {
+    {
+        let root = &ctx.queue.root;
         let path = root.join("permissions.json");
         if let Ok(data) = serde_json::to_vec_pretty(&*ctx.queue.permissions.borrow()) {
             let _ = std::fs::write(path, data);
@@ -96,7 +124,7 @@ wrap_client! {
             }
             if let Some(args) = msg.argument_list() {
                 let action = string(args.string(0));
-                if action.len() <= 96 {
+                if action.len() <= 131072 && (action.len()<=512 || matches!(panel,Panel::Home|Panel::History)) {
                     self.ctx
                         .queue
                         .actions
@@ -203,7 +231,7 @@ wrap_permission_handler! {
             callback: Option<&mut MediaAccessCallback>,
         ) -> i32 {
             if let Some(callback) = callback {
-                if ask_permission(&self.ctx, origin, requested, "media") {
+                if _frame.is_some_and(|f|f.is_main()!=0) && ask_permission(&self.ctx,_browser.as_deref(),origin,requested,"media") {
                     callback.cont(requested);
                 } else {
                     callback.cancel();
@@ -220,7 +248,7 @@ wrap_permission_handler! {
             callback: Option<&mut PermissionPromptCallback>,
         ) -> i32 {
             if let Some(callback) = callback {
-                let result = if ask_permission(&self.ctx, origin, requested, "site") {
+                let result = if ask_permission(&self.ctx,_browser.as_deref(),origin,requested,"site") {
                     PermissionRequestResult::ACCEPT
                 } else {
                     PermissionRequestResult::DENY
@@ -234,6 +262,14 @@ wrap_permission_handler! {
 wrap_request_handler! {
     struct Navigation { ctx: Context, }
     impl RequestHandler {
+        fn on_open_urlfrom_tab(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,url:Option<&CefString>,_disposition:WindowOpenDisposition,gesture:i32)->i32{
+            if gesture!=0 {
+                if let Some(target)=url.and_then(|s|cirrio::web(&s.to_string())){
+                    self.ctx.queue.views.borrow_mut().push(EngineEvent::Opened(target));
+                }
+            }
+            1
+        }
         fn on_before_browse(
             &self,
             _b: Option<&mut Browser>,
@@ -247,6 +283,10 @@ wrap_request_handler! {
             }
             let Some(request) = request else { return 1 };
             let url = string(request.url());
+            if self.ctx.queue.https_only.get() && cirrio::web(&url).is_some_and(|url| !trusted_transport(&url)){
+                self.ctx.queue.blocked.borrow_mut().push((self.ctx.id,url));
+                return 1
+            }
             i32::from(!self.ctx.internal.accepts(&url))
         }
         fn on_render_process_terminated(
@@ -298,6 +338,9 @@ wrap_load_handler! {
             if let (Some(b), Some(f)) = (browser, frame) {
                 if f.is_main() != 0 {
                     self.ctx.refresh.set(true);
+                    if (200..400).contains(&_status) && self.ctx.queue.current.get()==Some(self.ctx.id){
+                        self.ctx.queue.recent.borrow_mut().push((string(f.url()),self.ctx.title.borrow().clone()));
+                    }
                     self.ctx.update(b)
                 }
             }
@@ -361,7 +404,7 @@ fn destination(queue: &Queue, name: &str) -> Option<PathBuf> {
     if name.is_empty()
         || name.contains(['/', '\\', ':'])
         || name.ends_with(['.', ' '])
-        || name.chars().any(char::is_control)
+        || name.chars().any(|c|c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'<'|'>'|'"'|'|'|'?'|'*'))
     {
         return None;
     }
@@ -386,7 +429,7 @@ fn destination(queue: &Queue, name: &str) -> Option<PathBuf> {
         .map(|s| format!(".{s}"))
         .unwrap_or_default();
     for index in 0..10000 {
-        let path = queue.dir.join(if index == 0 {
+        let path = queue.dir.borrow().join(if index == 0 {
             name.to_owned()
         } else {
             format!("{stem} ({index}){ext}")
@@ -396,6 +439,55 @@ fn destination(queue: &Queue, name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+fn trusted_transport(url: &Url) -> bool {
+    url.scheme() == "https"
+        || (url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+}
+fn risky(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "exe"
+            | "msi"
+            | "msix"
+            | "com"
+            | "scr"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "hta"
+            | "lnk"
+            | "url"
+            | "reg"
+            | "dll"
+            | "cpl"
+            | "chm"
+            | "iso"
+            | "img"
+            | "jar"
+            | "wsf"
+            | "appx"
+            | "pif"
+            | "scf"
+            | "svg"
+            | "htm"
+            | "html"
+            | "docm"
+            | "xlsm"
+            | "zip"
+            | "7z"
+            | "rar"
+    )
 }
 fn guid(id: u32) -> String {
     static SESSION: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
@@ -435,9 +527,16 @@ wrap_download_handler! {
             let Some(path) = destination(q, &name.to_string()) else {
                 return 0;
             };
+            let raw=string(item.url());
+            let Some(url)=cirrio::web(&raw).or_else(||raw.strip_prefix("blob:").and_then(cirrio::web)) else{return 0};
+            if !trusted_transport(&url) {return 0}
+            if risky(&path) {
+                let question=format!("Источник  {}\nФайл  {}\n\nФайл может содержать код. Скачивай его только из проверенного источника. Продолжить?",url.origin().ascii_serialization(),name);
+                if unsafe{ MessageBoxW(self.ctx.window,wide(&question).as_ptr(),wide("Подтверди загрузку").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING) }!=IDYES{return 0}
+            }
             q.names.borrow_mut().insert(item.id(), path.clone());
             q.files.borrow_mut().push((true,json!({"guid":guid(item.id()),"suggestedFilename":path.file_name().unwrap().to_string_lossy(),"url":string(item.url())})));
-            cb.cont(Some(&path.to_string_lossy().as_ref().into()), 0);
+            cb.cont(Some(&path.to_string_lossy().as_ref().into()), i32::from(q.ask.get()));
             1
         }
         fn on_download_updated(
@@ -478,6 +577,32 @@ wrap_download_handler! {
 mod tests {
     use super::*;
 
+    #[test]
+    fn permissions_and_risky_downloads() {
+        let mic = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw() as u32;
+        let cam = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw() as u32;
+        assert_eq!(
+            permission_label(mic | cam, "media"),
+            Some("камеру и микрофон")
+        );
+        assert!(permission_label(
+            MediaAccessPermissionTypes::DESKTOP_VIDEO_CAPTURE.get_raw() as u32,
+            "media"
+        )
+        .is_none());
+        assert!(permission_label(u32::MAX, "site").is_none());
+        assert!(trusted_transport(
+            &Url::parse("https://example.com").unwrap()
+        ));
+        assert!(!trusted_transport(
+            &Url::parse("http://localhost.example.com").unwrap()
+        ));
+        assert!(trusted_transport(
+            &Url::parse("http://127.0.0.1:8000").unwrap()
+        ));
+        assert!(risky(Path::new("article.pdf.EXE")));
+        assert!(!risky(Path::new("readme.txt")));
+    }
     #[test]
     fn rejects_invalid_and_reserved_names() {
         let queue = Queue::default();

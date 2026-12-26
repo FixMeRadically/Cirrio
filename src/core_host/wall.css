@@ -1,0 +1,77 @@
+.wall,
+.wall div {
+  position: absolute;
+  pointer-events: none;
+}
+.wall {
+  inset: 0;
+  overflow: hidden;
+  z-index: 0;
+  background: linear-gradient(
+    131deg,
+    #efeff0 8%,
+    #dee3ea 26%,
+    #bec6d1 62%,
+    #d1d2d6 83%,
+    #b4bac2
+  );
+  filter: var(--hue, none);
+}
+.fold {
+  inset: 0;
+  background: linear-gradient(
+    137deg,
+    #fff1 23%,
+    #ffffff87 23.1%,
+    #f2f5fc70 23.22%,
+    #c2c9d366 42%,
+    #9ca2ae 80%,
+    #fbfdff44
+  );
+}
+.pearl {
+  width: 88vw;
+  height: 83vw;
+  min-height: 101vh;
+  left: 8vw;
+  bottom: 2vh;
+  transform: rotate(-18deg);
+  border-radius: 49% 53% 48% 52%;
+  background: radial-gradient(
+    ellipse at 30% 42%,
+    #fafcff 1%,
+    #eef6ff 20%,
+    #e0e5ec 38%,
+    #cdd2db 56%,
+    #b4bcc9 72%,
+    #9099a8 83%,
+    #f6f7fa 86%
+  );
+  box-shadow:
+    inset 4px 2px 8px #fff,
+    inset -4px -6px 7px #fbfdff,
+    inset -19px -27px 42px #f7f6fca6,
+    inset -44px -33px 75px #6b758765,
+    4px 22px 40px #33374426,
+    10px 48px 98px #53596928;
+}
+.ribbon {
+  inset: -10%;
+  background: linear-gradient(
+    52deg,
+    #f9faff10 29%,
+    #ffffff7a 37%,
+    #ffffffce 37.09%,
+    #aeb6c025 37.2%,
+    #fff5 39%,
+    #fff1 51%,
+    #e1e2e365 66%,
+    #c5c6cb66 76%,
+    #747b8730 76.4%,
+    #fff0 77%
+  );
+  border-radius: 12%;
+}
+.dark .wall {
+  filter: var(--hue, opacity(1)) brightness(0.34) contrast(1.25) saturate(1.5);
+}

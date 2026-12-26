@@ -116,7 +116,7 @@ wrap_v8_handler! {
                 return 0;
             };
             let action = string(arg.string_value());
-            if action.len() > 96 {
+            if action.len() > 131072 {
                 return 0;
             }
             if let Some(mut msg) = process_message_create(Some(&"Cirrio.Action".into())) {

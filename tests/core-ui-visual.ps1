@@ -2,7 +2,8 @@ param(
     [string]$Executable = "$PSScriptRoot\..\dist\Core\Cirrio.exe",
     [string]$Baseline = "$PSScriptRoot\baselines\core-toolbar.png",
     [switch]$UpdateBaseline,
-    [switch]$Https
+    [switch]$Https,
+    [switch]$Sites
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -11,6 +12,19 @@ using System;
 using System.Runtime.InteropServices;
 public static class CirrioVisualNative {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls,string title);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent,IntPtr after,string cls,string title);
+    public static IntPtr Dialog(uint process) {
+        IntPtr h = IntPtr.Zero;
+        uint id;
+        while((h=FindWindowExW(IntPtr.Zero,h,"#32770",null))!=IntPtr.Zero){
+            GetWindowThreadProcessId(h,out id);
+            if(id==process && IsWindowVisible(h)) return h;
+        }
+        return IntPtr.Zero;
+    }
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] static extern IntPtr Read(IntPtr h, uint msg, IntPtr w, System.Text.StringBuilder text);
     [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] public static extern IntPtr Write(IntPtr h, uint msg, IntPtr w, string text);
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
@@ -207,6 +221,8 @@ try {
     $base = 'http://127.0.0.1:' + (Get-Content "$profile/port" -Raw)
     Start-Core "$base/one"
     Wait-Page one First
+    Invoke-Click 126
+    Wait-Until { (Test-Path "$profile/Cirrio/CoreProfile/favorites.json") -and (Get-Content "$profile/Cirrio/CoreProfile/favorites.json" -Raw | ConvertFrom-Json)[0].url -eq "$base/one" } 'Bookmark missing'
     Invoke-Page rename
     Wait-Page one Updated
     Invoke-Page download
@@ -239,6 +255,25 @@ try {
     $edited = Get-Document
     Invoke-Click 104
     Wait-Until { (Read-Control 110) -eq '' -and (Read-Control 201) -ne '' } 'New tab failed'
+    Wait-Internal new
+    Start-Sleep -Milliseconds 650
+    Save-Panel home
+    $cwHome = [CirrioVisualNative+RECT]::new()
+    [void][CirrioVisualNative]::GetClientRect($window,[ref]$cwHome)
+    $dpiHome=[CirrioVisualNative]::GetDpiForWindow($window) / 96.0
+    [CirrioVisualNative]::ClickContent($window,[int]($cwHome.Right/2 - 335*$dpiHome),[int](($cwHome.Bottom-106)/2+95*$dpiHome))
+    Wait-Page one First 201
+    Invoke-Click 125
+    Wait-Internal new
+    Invoke-Click 127
+    Wait-Until { (Read-Control 201) -eq (-join (0x418,0x441,0x442,0x43e,0x440,0x438,0x44f | ForEach-Object {[char]$_})) } 'History page missing'
+    Start-Sleep -Milliseconds 500
+    Save-Panel history
+    Invoke-Click 126
+    Wait-Until { (Read-Control 201) -eq (-join (0x417,0x430,0x43a,0x43b,0x430,0x434,0x43a,0x438 | ForEach-Object {[char]$_})) } 'Bookmark collection missing'
+    Start-Sleep -Milliseconds 500
+    Save-Panel bookmarks
+    Invoke-Click 125
     Wait-Internal new
     Invoke-Click 113
     Wait-Internal settings
@@ -274,6 +309,17 @@ try {
     Wait-Internal downloads
     Start-Sleep -Milliseconds 450
     Save-Panel downloads
+    [CirrioVisualNative]::ClickContent($window,[int]($cw.Right/2 + 344*$scale),[int](($cw.Bottom-106)*0.07 + 168*$scale))
+    Wait-Until {
+        $caption = -join (0x41f,0x430,0x43f,0x43a,0x430,0x20,0x437,0x430,0x433,0x440,0x443,0x437,0x43e,0x43a,0x20,0x43,0x69,0x72,0x72,0x69,0x6f | ForEach-Object {[char]$_})
+        $script:picker = [CirrioVisualNative]::FindWindowW('#32770',$caption)
+        [uint32]$owner = 0
+        [void][CirrioVisualNative]::GetWindowThreadProcessId($script:picker,[ref]$owner)
+        $owner -eq $process.Id
+    } 'Native download folder picker did not open'
+    [void][CirrioVisualNative]::PostMessageW($picker,16,[IntPtr]::Zero,[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    Write-Output 'Native download folder picker opened and dismissed'
     [CirrioVisualNative]::ClickContent($window,[int]($cw.Right/2 + 330*$scale),[int](($cw.Bottom-106)*0.07 + 106*$scale))
     Wait-Until { (Get-Content "$coreRoot/downloads.json" -Raw).Trim() -eq '[]' } 'Clear history failed'
     if (!(Test-Path "$coreRoot/Downloads/cirrio.txt")) {throw 'Clearing history removed the file'}
@@ -309,7 +355,7 @@ try {
     Close-Core
     Start-Core ''
     Wait-Page four Fourth 201
-    Invoke-Click 106
+    Close-TabByMouse 201
     [CirrioVisualNative]::ClickContent($window,240,150)
     Wait-Page two Second
     Invoke-Click 104
@@ -356,7 +402,7 @@ try {
     $secondary = [Diagnostics.Process]::Start($again)
     if (!$secondary.WaitForExit(7000)) { $secondary.Kill(); throw 'Duplicate browser instance' }
     Wait-Page one First 202
-    Invoke-Click 106
+    Close-TabByMouse 202
     Invoke-Click 200
     Wait-Page four Fourth
     Write-Output 'External link routed to running Cirrio'
@@ -368,7 +414,7 @@ try {
             (Read-Control 202) -eq 'Example Domain' -and (Read-Control 200) -eq 'Fourth'
         } 'External HTTPS URL failed to open alongside restored tabs'
         Write-Output 'HTTPS Example Domain loaded alongside restored tabs'
-        Invoke-Click 106
+        Close-TabByMouse 202
         Close-Core
     }
     Start-Core "$base/one"
@@ -381,14 +427,83 @@ try {
     Wait-Page four Fourth 201
     Close-TabByMouse 201
     Wait-Page one First
-    Invoke-Click 106
+    Close-TabByMouse 200
     if (!$process.WaitForExit(9000) -or $process.ExitCode -ne 0) {throw 'Closing final tab failed'}
     if ((Get-Content "$coreRoot/tabs.json" -Raw | ConvertFrom-Json).tabs.Count -ne 0) {throw 'Stale session after final close'}
     Start-Core ''
     Wait-Internal new 200
+    Start-Sleep -Milliseconds 750
+    Save-Panel restored
+    $edit = [CirrioVisualNative]::GetDlgItem($window,110)
+    [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,'http://example.org/insecure')
+    Invoke-Click 105
+    Wait-Internal error 200
     Close-TabByMouse 200
     if (!$process.WaitForExit(9000) -or $process.ExitCode -ne 0) {throw 'Final mouse close failed'}
     Write-Output 'Background close, middle click, reopen, last-tab shutdown and empty session verified'
+    $custom = Join-Path $profile 'Selected Downloads'
+    New-Item -ItemType Directory $custom | Out-Null
+    [IO.File]::WriteAllText("$coreRoot/settings.json",(@{directory=$custom;dark_mode=$true;restore=$false} | ConvertTo-Json))
+    Start-Core "$base/one"
+    Wait-Page one First
+    Invoke-Page download
+    Wait-Until {Test-Path "$custom/cirrio.txt"} 'Custom download directory ignored'
+    if ((Get-Content "$custom/cirrio.txt" -Raw) -ne 'Cirrio download check') {throw 'Wrong custom download'}
+    [CirrioVisualNative]::ClickContent($window,36,135)
+    Wait-Until {
+        $caption = -join (0x41f,0x43e,0x434,0x442,0x432,0x435,0x440,0x434,0x438,0x20,0x437,0x430,0x433,0x440,0x443,0x437,0x43a,0x443 | ForEach-Object {[char]$_})
+        $script:confirm = [CirrioVisualNative]::FindWindowW('#32770',$caption)
+        [uint32]$owner = 0
+        [void][CirrioVisualNative]::GetWindowThreadProcessId($script:confirm,[ref]$owner)
+        $owner -eq $process.Id
+    } 'Archive did not request confirmation'
+    [void][CirrioVisualNative]::PostMessageW($confirm,0x111,[IntPtr]7,[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    if (Test-Path "$custom/test.zip") {throw 'Archive saved after rejection'}
+    Write-Output 'Risky download rejected'
+    [void][CirrioVisualNative]::SendMessageW($window,0x111,[IntPtr]130,[IntPtr]::Zero)
+    [void][CirrioVisualNative]::Write([CirrioVisualNative]::GetDlgItem($window,131),12,[IntPtr]::Zero,'Next')
+    Invoke-Click 132
+    Invoke-Click 134
+    Invoke-Click 125
+    Wait-Internal new 200
+    Start-Sleep -Milliseconds 950
+    Save-Panel dark
+    Write-Output 'Custom folder, find controls and dark home verified'
+    if ($Sites) {
+        $edit = [CirrioVisualNative]::GetDlgItem($window,110)
+        & ffmpeg.exe -loglevel error -f lavfi -i 'testsrc2=size=160x90:rate=12' -t 2 -an -c:v libvpx-vp9 "$profile/clip.webm"
+        if ($LASTEXITCODE) {throw 'Video fixture failed'}
+        [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,"$base/video")
+        Invoke-Click 105
+        Wait-Until {(Read-Control 200) -eq 'Decoded'} 'No VP9 playback'
+        Write-Output 'Chromium decoded local VP9 video'
+        foreach ($site in @('https://github.com/FixMeRadically/Cirrio','https://en.wikipedia.org/wiki/Web_browser','https://www.youtube.com/')) {
+            [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,$site)
+            Invoke-Click 105
+            Wait-Until {
+                (Read-Control 110) -like "$site*" -and (Read-Control 200) -match 'GitHub|Wikipedia|YouTube'
+            } "Site did not load $site"
+            Start-Sleep -Milliseconds 5000
+            Write-Output "Site $site title $(Read-Control 200)"
+            Save-Panel ([uri]$site).Host
+        }
+    }
+    Close-Core
+    [IO.File]::WriteAllText("$coreRoot/settings.json",(@{directory=$custom;ask=$true;restore=$false} | ConvertTo-Json))
+    Start-Core "$base/one"
+    Wait-Page one First
+    Invoke-Page download
+    Wait-Until {
+        $script:dialog = [CirrioVisualNative]::Dialog($process.Id)
+        $dialog -ne [IntPtr]::Zero
+    } 'Save As did not open'
+    Write-Output "Save dialog $([CirrioVisualNative]::Text($dialog))"
+    [void][CirrioVisualNative]::PostMessageW($dialog,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-Until { [CirrioVisualNative]::Dialog($process.Id) -eq [IntPtr]::Zero } 'Save As did not dismiss'
+    Start-Sleep -Milliseconds 500
+    if (@(Get-ChildItem $custom -File).Count -ne 1) {throw 'Cancelled save created a file'}
+    Close-Core
     Write-Output 'History, redirect, reload, SPA, independent tabs, address entry, restart and engine crash recovery passed'
 } catch {
     Write-Output $_.Exception.Message

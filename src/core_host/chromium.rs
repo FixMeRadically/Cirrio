@@ -14,6 +14,7 @@ use std::{
 use url::Url;
 use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 mod handlers;
+pub(super) use handlers::permission_label;
 mod runtime;
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -36,7 +37,13 @@ struct Queue {
     actions: RefCell<Vec<(TabId, Panel, String)>>,
     callbacks: RefCell<BTreeMap<String, DownloadItemCallback>>,
     allow: Cell<bool>,
-    dir: PathBuf,
+    root: PathBuf,
+    dir: RefCell<PathBuf>,
+    ask: Cell<bool>,
+    https_only: Cell<bool>,
+    blocked: RefCell<Vec<(TabId, String)>>,
+    current: Cell<Option<TabId>>,
+    recent: RefCell<Vec<(String, String)>>,
     open: Cell<usize>,
     closing: RefCell<Vec<HWND>>,
     dark: Cell<bool>,
@@ -137,6 +144,37 @@ pub(super) struct ChromiumEngine {
     cookies: Option<bool>,
 }
 impl ChromiumEngine {
+    fn host(&self, id: TabId) -> Result<BrowserHost> {
+        self.browser(id)?.host().ok_or(EngineError::Unavailable)
+    }
+    pub fn tools(&self, id: TabId, command: usize) -> Result<()> {
+        use super::{ID_MUTE, ID_PRINT, ID_STOP, ID_ZOOM_IN, ID_ZOOM_OUT};
+        let h = self.host(id)?;
+        match command {
+            ID_PRINT => h.print(),
+            ID_STOP => self.browser(id)?.stop_load(),
+            ID_MUTE => h.set_audio_muted(i32::from(h.is_audio_muted() == 0)),
+            ID_ZOOM_IN => h.set_zoom_level((h.zoom_level() + 0.5).min(6.0)),
+            ID_ZOOM_OUT => h.set_zoom_level((h.zoom_level() - 0.5).max(-5.0)),
+            _ => h.set_zoom_level(0.0),
+        }
+        Ok(())
+    }
+    pub fn find(&self, id: TabId, query: &str, next: bool, backwards: bool) {
+        if let Ok(h) = self.host(id) {
+            if query.is_empty() {
+                h.stop_finding(1)
+            } else {
+                h.find(
+                    Some(&query.into()),
+                    i32::from(!backwards),
+                    0,
+                    i32::from(next),
+                )
+            }
+        }
+    }
+
     #[expect(
         clippy::arc_with_non_send_sync,
         reason = "CEF retains handler references across threads, queue access stays on UI"
@@ -154,19 +192,15 @@ impl ChromiumEngine {
             },
             cookies: None,
             queue: Shared::new(Queue {
-                dir: prefs.directory(),
+                root: prefs.root.clone(),
+                dir: RefCell::new(prefs.directory()),
                 ..Default::default()
             }),
         };
-        let permission_file = prefs
-            .directory()
-            .parent()
-            .map(|root| root.join("permissions.json"));
-        if let Some(path) = permission_file {
-            if let Ok(data) = std::fs::read(path) {
-                if let Ok(values) = serde_json::from_slice::<BTreeMap<String, bool>>(&data) {
-                    engine.queue.permissions.replace(values);
-                }
+        if let Ok(data) = std::fs::read(prefs.root.join("permissions.json")) {
+            if let Ok(mut values) = serde_json::from_slice::<BTreeMap<String, bool>>(&data) {
+                values.retain(|key, allow| !*allow || key.contains("|v2-"));
+                engine.queue.permissions.replace(values);
             }
         }
         engine
@@ -191,32 +225,26 @@ impl ChromiumEngine {
             }
             self.cookies = Some(settings.block_third_party);
         }
+        self.queue.ask.set(settings.ask);
+        self.queue.https_only.set(settings.https_only);
+        self.queue.dir.replace(
+            settings
+                .directory
+                .clone()
+                .unwrap_or_else(|| self.queue.root.join("Downloads")),
+        );
         self.queue.allow.set(settings.allow_downloads);
         self.queue.dark.set(settings.dark_mode);
         Ok(())
     }
     pub(super) fn clear_permissions(&mut self) -> Result<()> {
         self.queue.permissions.borrow_mut().clear();
-        let Some(root) = self.queue.dir.parent() else {
-            return Err(EngineError::Unavailable);
-        };
+        let root = &self.queue.root;
         std::fs::write(root.join("permissions.json"), b"{}\n").map_err(|_| EngineError::Unavailable)
     }
-    pub(super) fn clear_permission(&mut self, index: usize) -> Result<()> {
-        let mut keys = self
-            .queue
-            .permissions
-            .borrow()
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        keys.sort();
-        if let Some(key) = keys.get(index) {
-            self.queue.permissions.borrow_mut().remove(key);
-        }
-        let Some(root) = self.queue.dir.parent() else {
-            return Err(EngineError::Unavailable);
-        };
+    pub(super) fn clear_permission(&mut self, key: &str) -> Result<()> {
+        self.queue.permissions.borrow_mut().remove(key);
+        let root = &self.queue.root;
         let data = serde_json::to_vec_pretty(&*self.queue.permissions.borrow())
             .map_err(|_| EngineError::Unavailable)?;
         std::fs::write(root.join("permissions.json"), data).map_err(|_| EngineError::Unavailable)
@@ -273,11 +301,23 @@ impl ChromiumEngine {
     }
     pub(super) fn sync_profile(&mut self, id: TabId, panel: Option<Panel>, profile: &mut Profile) {
         profile.poll_update();
+        for (tab, url) in self.queue.blocked.take() {
+            let page = super::error_page(
+                &url,
+                "Сайт запрашивает HTTP без шифрования. Попробуй адрес с https://.",
+                &profile.settings,
+            );
+            let _ = self.navigate(tab, &page);
+        }
+
+        for (url, title) in self.queue.recent.take() {
+            profile.record(&url, &title)
+        }
         for (start, event) in self.queue.files.take() {
             profile.download(start, &event)
         }
         for (tab, kind, action) in self.queue.actions.take() {
-            if action == "update" && tab != id {
+            if tab != id || panel != Some(kind) {
                 continue;
             }
             if self
@@ -288,7 +328,30 @@ impl ChromiumEngine {
                 .and_then(document)
                 == Some(kind)
             {
-                profile.action(self, kind, &action)
+                if matches!(kind, Panel::Settings | Panel::Downloads) && action == "pick-folder" {
+                    unsafe {
+                        PostMessageW(self.parent, super::PICK_FOLDER, 0, 0);
+                    }
+                } else if matches!(kind, Panel::Home | Panel::Bookmarks | Panel::History)
+                    && (matches!(
+                        action.as_str(),
+                        "history" | "bookmarks" | "home" | "settings"
+                    ) || action.starts_with("visit:"))
+                {
+                    let url = match action.as_str() {
+                        "history" => Some(Panel::History.url().clone()),
+                        "bookmarks" => Some(Panel::Bookmarks.url().clone()),
+                        "home" => Some(Panel::Home.url().clone()),
+                        "settings" => Some(Panel::Settings.url().clone()),
+                        _ => cirrio::address(&action[6..], profile.settings.search_engine)
+                            .and_then(|u| cirrio::web(&u)),
+                    };
+                    if let Some(url) = url {
+                        let _ = self.navigate(id, &url);
+                    }
+                } else {
+                    profile.action(self, kind, &action)
+                }
             }
         }
         let Some(kind) = panel else { return };
@@ -363,6 +426,7 @@ impl EngineHost for ChromiumEngine {
             .get(&id)
             .and_then(Tab::hwnd)
             .ok_or(EngineError::Unavailable)?;
+        self.queue.current.set(Some(id));
         let old = self.active.replace(id);
         self.resize(self.bounds.width, self.bounds.height);
         unsafe {

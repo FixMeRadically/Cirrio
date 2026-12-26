@@ -23,6 +23,8 @@ The offline installer test runs the visual suite in a temporary profile after ch
 
 Решения по разрешениям хранятся по источнику и типу доступа. В настройках можно удалить отдельное решение или сбросить все. Там же запускается ручная проверка обновлений. Начиная с 0.3.6 в установщик входит CirrioUpdate.exe с проверкой подписи Ed25519 и SHA-256.
 
+В 0.3.7 появились закладки и быстрые ссылки, история за сеанс, поиск по странице, масштаб, печать, управление звуком вкладки, выбор папки и запрос места сохранения. По умолчанию включено ограничение переходов на HTTP. Для проверки внешних сайтов и декодирования локального VP9 запусти `npm run visual -- -Https -Sites` с установленным ffmpeg. Проверка главной страницы YouTube не подтверждает воспроизведение конкретного ролика.
+
 Переход на Chromium 159 или новее блокируется отсутствием стабильного Windows x64 CEF с таким Chromium. CEF 160 Beta запускается изолированно, но не используется в установщике до появления стабильного CEF и обновления bindings.
 
 Remaining work includes a clean Windows VM, expanded DPI and resize coverage, independent permissions and sandbox review, download cancellation tests and a supported Chromium update path. The signed updater now verifies releases, but its automatic bootstrap hook is still pending. A restart reloads URLs. The session file does not preserve form values or

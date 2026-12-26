@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ru" data-page="@kind">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@title</title>
+<style>
+@wall
+:root{--ink:#1d2330;--soft:#59616e;--glass:#ffffff75;--edge:#ffffffd9;--sheet:#f0f3f8;--button:#ffffff96;--inverted:#fff;color-scheme:light}
+.dark{color-scheme:dark;--ink:#f3f6fe;--soft:#c7ced9;--glass:#21293678;--edge:#ffffff36;--button:#242c3bb5;--sheet:#242c37;--inverted:#171c28}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:15px "Segoe UI",sans-serif;background:var(--sheet)}
+.wall{position:fixed;inset:0;pointer-events:none}
+.dark .wall{filter:brightness(.34) contrast(1.42) saturate(1.65)}
+.wall .pearl{bottom:-2vh;animation:float 20s infinite alternate ease-in-out}
+@keyframes float{to{transform:translate(1.1vw,-1.7vh) rotate(-16deg)}}
+@keyframes enter{from{opacity:.92;transform:translateY(10px)}}
+main{position:relative;display:flex;flex-direction:column;justify-content:center;min-height:99vh;width:min(760px,92vw);margin:auto;padding:50px 0 90px;text-align:center;animation:enter .42s both}
+button,input{color:inherit;font:inherit;border:0;background:none;min-width:0}
+input{outline:none}input::placeholder{color:var(--soft)}
+button{cursor:pointer;transition:background .18s,transform .2s,box-shadow .2s}
+button:hover{background:var(--button);transform:translateY(-2px)}
+button:active{transform:scale(.96)}
+:focus-visible{outline:2px solid #5997ef;outline-offset:3px}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.glass,.tile i{border:1px solid var(--edge);background:var(--glass);backdrop-filter:blur(24px) saturate(115%);box-shadow:inset 0 1px 5px #fff3,0 12px 30px #21355012,0 2px 6px #21355008}
+time{font:clamp(74px,10vw,118px)/1.07 "Segoe UI Light","Segoe UI",sans-serif;font-weight:200;letter-spacing:-.07em;font-variant-numeric:tabular-nums;padding-right:.07em}
+#date{margin:12px 0 33px;font-size:17px;color:var(--soft);letter-spacing:.02em}
+#search{display:flex;align-items:center;text-align:left;gap:14px;padding:8px 9px 8px 21px;border-radius:44px;transition:box-shadow .25s,transform .25s}
+#search:focus-within{box-shadow:0 12px 38px #21355022,0 0 0 3px var(--edge);transform:translateY(-2px)}
+#search input{flex:1;font-size:16px;outline:none}
+#provider{font-size:12px;color:var(--soft)}
+button{border-radius:28px;display:inline-flex;gap:9px;justify-content:center;align-items:center;padding:11px 16px}
+.primary,.primary:hover{color:var(--inverted);background:var(--ink)}
+#go{width:44px;height:44px;padding:0}
+#tiles{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:18px 5px;margin:29px -5px 0}
+.tile{display:grid;justify-items:center;gap:10px;padding:2px 0;font-size:13px;width:100%;animation:enter .36s backwards}
+.tile:hover{background:none;transform:translateY(-4px)}
+.tile i{display:grid;place-items:center;width:clamp(49px,6.4vw,68px);aspect-ratio:1;border-radius:28%;background:var(--button);font-size:24px;font-weight:600;font-style:normal;transition:.24s}
+.tile:hover i{box-shadow:0 13px 22px #19263426,inset 0 1px 8px #fff4}
+.tile svg{width:31px;height:31px}
+.tile span{max-width:90px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+nav{position:fixed;left:2vw;right:2vw;bottom:18px;display:flex;justify-content:space-between;pointer-events:none}
+nav>div{pointer-events:all;border-radius:32px;display:flex;padding:4px;font-size:13px}
+nav button{padding:10px 13px}
+dialog{background:var(--sheet);color:var(--ink);border:1px solid var(--edge);border-radius:26px;box-shadow:0 20px 70px #17243933;padding:25px;width:min(430px,93vw)}
+dialog[open]{animation:enter .24s both}
+dialog::backdrop{background:#1b263b32;backdrop-filter:blur(8px)}
+h2{font-weight:550;margin:0 0 18px}
+dialog input,#filter{width:100%;border-radius:14px;padding:13px;background:var(--button);margin:7px 0 14px}
+label{color:var(--soft);font-size:13px}
+footer{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+#collection{margin-top:24px;text-align:left;padding:22px;border-radius:26px}
+#collection header{display:flex;align-items:center;justify-content:space-between}
+#collection h2{margin:0}
+.item{display:flex;align-items:center;gap:5px;border-top:1px solid var(--edge);padding:5px 0}
+.item button:first-child{flex:1;display:grid;gap:4px;justify-content:stretch;text-align:left;border-radius:14px}
+.item span,small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+small{color:var(--soft)}
+#message{font-size:14px;margin-top:12px}
+[hidden],:is([data-page=history],[data-page=bookmarks]) #landing,:is([data-page=history],[data-page=bookmarks]) #customize{display:none!important}
+:is([data-page=history],[data-page=bookmarks]) main{justify-content:start;min-height:0;height:calc(100dvh - 78px);padding:0 0 6px}
+:is([data-page=history],[data-page=bookmarks]) #collection{min-height:0;display:flex;flex-direction:column}
+#rows{min-height:0;overflow-y:auto;scrollbar-width:thin}
+#filter{flex:none}
+@media(max-height:430px){#collection{margin-top:5px;padding:8px}#collection header{flex:none}#collection h2{font-size:16px}#manage{padding:4px 8px}#filter{margin:0 0 6px;padding:7px}}
+@media(max-width:720px){#tiles{grid-template-columns:repeat(4,1fr)}nav span,#provider{display:none}.tile span{max-width:72px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<body>
+<div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div>
+<main>
+<div id="landing">
+<time></time><div id="date"></div>
+<form id="search" class="glass">
+<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+<input aria-label="Поиск или адрес сайта" placeholder="Поиск или адрес сайта" autocomplete="off" spellcheck="false" maxlength="4096" required>
+<span id="provider"></span><button class="primary" id="go" aria-label="Перейти"><svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+</form>
+<div id="tiles"></div>
+</div>
+<section id="collection" class="glass" hidden>
+<header><h2 id="heading">Закладки</h2><button id="manage">Добавить</button></header>
+<input type="search" id="filter" placeholder="Поиск по названию или адресу" aria-label="Поиск по списку">
+<div id="rows"></div>
+</section>
+<div id="message" role="status"></div>
+</main>
+<nav>
+<div class="glass">
+<button id="book" title="Закладки"><svg viewBox="0 0 24 24"><path d="M6 4Q6 3 8 3H16Q18 3 18 5V21L12 17L6 21Z"/></svg><span>Закладки</span></button>
+<button data-action="history" title="История сеанса"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg><span>История</span></button>
+</div>
+<div class="glass">
+<button data-action="theme" title="Сменить тему" id="customize"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg></button>
+<button data-action="settings" title="Настройки"><svg viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg><span>Настройки</span></button>
+</div>
+</nav>
+<dialog><form id="edit"><h2>Закладка</h2>
+<label>Название<input id="name" required maxlength="80"></label>
+<label>Адрес сайта<input id="url" required maxlength="4096" placeholder="https://"></label>
+<footer><button id="pin" type="button">В начало</button><button id="remove" type="button">Удалить</button><button type="button" id="cancel">Отмена</button><button class="primary">Сохранить</button></footer>
+</form></dialog>
+<script>
+'use strict'
+@brands
+const $=s=>document.querySelector(s),send=s=>window.cirrioAction(s)
+const historyMode=document.documentElement.dataset.page==='history'
+const collectionMode=historyMode||document.documentElement.dataset.page==='bookmarks'
+let links=[],recent=[],index=-1
+let tick
+function clock(){
+ clearTimeout(tick)
+ const now=new Date()
+ $('time').textContent=now.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})
+ const d=now.toLocaleDateString('ru',{weekday:'long',day:'numeric',month:'long'})
+ $('#date').textContent=d[0].toUpperCase()+d.slice(1)
+ if(!document.hidden)tick=setTimeout(clock,60050-now.getSeconds()*1000-now.getMilliseconds())
+}
+if(!collectionMode){clock();document.onvisibilitychange=()=>{if(!document.hidden)clock()}}
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function edit(i=-1){
+ index=i
+ $('#name').value=links[i]?.title||''
+ $('#url').value=links[i]?.url||''
+ $('#pin').hidden=i<=0
+ $('#remove').hidden=i<0
+ $('dialog').showModal()
+}
+function submit(next){send('links:'+JSON.stringify(next));$('dialog').close()}
+$('#cancel').onclick=()=>$('dialog').close()
+$('#pin').onclick=()=>submit([links[index],...links.filter((_,i)=>i!==index)])
+$('#remove').onclick=()=>submit(links.filter((_,i)=>i!==index))
+$('#url').oninput=e=>e.target.setCustomValidity('')
+$('#edit').onsubmit=e=>{
+ e.preventDefault()
+ let raw=$('#url').value.trim()
+ try{
+  const url=new URL(raw.includes('://')?raw:'https://'+raw)
+  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!$('#name').value.trim())throw Error()
+  const next=links.slice()
+  next[index<0?links.length:index]={title:$('#name').value.trim(),url:url.href}
+  submit(next)
+ }catch{$('#url').setCustomValidity('Укажи название и адрес HTTP или HTTPS');$('#url').reportValidity()}
+}
+$('#search').onsubmit=e=>{e.preventDefault();send('visit:'+$('#search input').value)}
+document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>send(b.dataset.action))
+function tile(link,i){
+ const b=node('button',''),icon=node('i','')
+ b.className='tile';b.style.animationDelay=(i*25)+'ms'
+ if(link){
+  const host=new URL(link.url).hostname.replace(/^www\./,'')
+  if(Object.hasOwn(brands,host))icon.innerHTML='<svg style="stroke:none" viewBox="0 0 24 24">'+brands[host]+'</svg>'
+  else if(host==='chatgpt.com')icon.innerHTML='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4 6 8 16m-9-5 10-15m-4 6h12M12 2l9 15M11 22l9-16M3 16h13"/></svg>'
+  else icon.textContent=link.title[0].toUpperCase()
+  b.title=link.url+' · Правая кнопка для изменения'
+  b.onclick=()=>send('visit:'+link.url)
+  b.oncontextmenu=e=>{e.preventDefault();edit(i)}
+ }else{icon.textContent='+';b.onclick=()=>edit()}
+ b.append(icon,node('span',link?.title||'Добавить'))
+ return b
+}
+function list(){
+ const q=$('#filter').value.toLowerCase(),all=historyMode?recent:links
+ $('#rows').replaceChildren()
+ all.forEach((v,i)=>{
+  if(!(v.title+' '+v.url).toLowerCase().includes(q))return
+  const row=node('div',''),b=node('button',''),more=node('button',historyMode?'Удалить':'Изменить')
+  row.className='item'
+  b.append(node('span',v.title||v.url),node('small',(v.time?new Date(v.time*1000).toLocaleTimeString('ru')+'  ·  ':'')+v.url))
+  b.title=v.url;b.onclick=()=>send('visit:'+v.url)
+  more.onclick=()=>historyMode?send('remove-history:'+v.url):edit(i)
+  row.append(b,more);$('#rows').append(row)
+ })
+ if(!$('#rows').children.length)$('#rows').append(node('p',q?'Совпадений нет':'Здесь пока пусто'))
+}
+$('#filter').oninput=list
+$('#manage').onclick=()=>historyMode?send('clear-history'):edit()
+$('#book').onclick=()=>send(collectionMode?'home':'bookmarks')
+if(collectionMode){$('#collection').hidden=false;$('#book span').textContent='Главная';$('#book').title='Главная'}
+if(historyMode){$('#heading').textContent='История сеанса';$('#manage').textContent='Очистить'}
+window.syncCirrio=data=>{
+ document.documentElement.classList.toggle('dark',data.dark)
+ $('#provider').textContent=data.engine
+ $('#message').textContent=data.message
+ recent=data.history||[]
+ links=data.links
+ if(!collectionMode){
+  const tiles=links.slice(0,8).map(tile)
+  if(tiles.length<8)tiles.push(tile(null,tiles.length))
+  $('#tiles').replaceChildren(...tiles)
+ }
+ if(!$('#collection').hidden)list()
+}
+</script>
+</body></html>
