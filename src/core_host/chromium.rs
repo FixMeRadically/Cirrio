@@ -202,6 +202,25 @@ impl ChromiumEngine {
         };
         std::fs::write(root.join("permissions.json"), b"{}\n").map_err(|_| EngineError::Unavailable)
     }
+    pub(super) fn clear_permission(&mut self, index: usize) -> Result<()> {
+        let mut keys = self
+            .queue
+            .permissions
+            .borrow()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.sort();
+        if let Some(key) = keys.get(index) {
+            self.queue.permissions.borrow_mut().remove(key);
+        }
+        let Some(root) = self.queue.dir.parent() else {
+            return Err(EngineError::Unavailable);
+        };
+        let data = serde_json::to_vec_pretty(&*self.queue.permissions.borrow())
+            .map_err(|_| EngineError::Unavailable)?;
+        std::fs::write(root.join("permissions.json"), data).map_err(|_| EngineError::Unavailable)
+    }
     pub(super) fn cancel(&mut self, id: &str) -> Result<()> {
         let cb = self
             .queue

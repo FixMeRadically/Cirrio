@@ -50,6 +50,7 @@ input{flex:1;min-width:160px}
 </section>
 <section>
 <div class="row"><div><b>Разрешения сайтов</b><p>Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям. Решение сохраняется отдельно для источника и типа доступа.</p></div><button data-action="permissions-reset">Сбросить решения</button></div>
+<div id="permissions-list"></div>
 <div class="row"><div><b>Ограничить сторонние cookie</b><p>Обнови открытые сайты после изменения. Некоторые формы входа могут перестать работать.</p></div><button role="switch" aria-label="Ограничить сторонние cookie" data-action="cookies"></button></div>
 <div class="row"><div><b>Разрешить скачивание файлов</b><p id="path"></p></div><button role="switch" aria-label="Разрешить скачивание файлов" data-action="allow"></button></div>
 </section>
@@ -110,6 +111,18 @@ function render(){
     list.replaceChildren(...rows)
     if(focus) Array.from(list.querySelectorAll('button')).find(b=>b.dataset.action===focus)?.focus({preventScroll:true})
 }
+function renderPermissions(values){
+    const list=$('#permissions-list')
+    if(!values.length){list.replaceChildren(node('p','Сохранённых решений пока нет.'));return}
+    list.replaceChildren(...values.map(p=>{
+        const row=node('div',''), detail=node('div',''), button=node('button','Удалить')
+        row.className='row'
+        detail.append(node('b',p.origin),node('p',(p.kind==='media'?'Камера или микрофон':'Разрешение сайта')+' · '+(p.allowed?'Разрешено':'Запрещено')))
+        button.dataset.action='permissions-remove:'+p.index
+        row.append(detail,button)
+        return row
+    }))
+}
 $('#filter').oninput=render
 window.syncCirrio=data=>{
     if(data){
@@ -125,6 +138,7 @@ window.syncCirrio=data=>{
             $('#path').textContent=s.allow_downloads?'Сохранять в '+data.path:'Новые загрузки заблокированы'
             for(const [key,value] of Object.entries({theme:s.dark_mode,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads}))
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
+            renderPermissions(data.permissions||[])
         }
     }
 }

@@ -209,6 +209,23 @@ impl Profile {
           "path":self.directory().display().to_string()});
         if panel == Panel::Downloads {
             data["items"] = json!(self.items);
+        } else {
+            let permissions = read(&self.root.join("permissions.json"));
+            let mut rows = Vec::new();
+            if let Some(values) = permissions.as_object() {
+                let mut keys = values.keys().cloned().collect::<Vec<_>>();
+                keys.sort();
+                for (index, key) in keys.into_iter().enumerate() {
+                    let mut parts = key.split('|');
+                    rows.push(json!({
+                        "index": index,
+                        "origin": parts.next().unwrap_or("unknown"),
+                        "kind": parts.next().unwrap_or("site"),
+                        "allowed": values[&key].as_bool().unwrap_or(false),
+                    }));
+                }
+            }
+            data["permissions"] = json!(rows);
         }
         data
     }
@@ -242,6 +259,17 @@ impl Profile {
                 .clear_permissions()
                 .map_err(|_| "Не удалось очистить решения разрешений")?;
             return Ok("Решения разрешений очищены");
+        }
+        if panel == Panel::Settings {
+            if let Some(index) = action.strip_prefix("permissions-remove:") {
+                let index = index
+                    .parse::<usize>()
+                    .map_err(|_| "Некорректный индекс решения")?;
+                engine
+                    .clear_permission(index)
+                    .map_err(|_| "Не удалось удалить решение разрешения")?;
+                return Ok("Решение разрешения удалено");
+            }
         }
         if panel == Panel::Settings {
             let next = self
