@@ -106,6 +106,7 @@ pub(super) struct Profile {
     root: PathBuf,
     items: Vec<Value>,
     message: (Panel, String),
+    updater: Option<std::process::Child>,
     pub revision: u64,
 }
 
@@ -127,6 +128,7 @@ impl Profile {
             root: root.to_owned(),
             items,
             message: (Panel::Settings, String::new()),
+            updater: None,
             revision: 1,
         })
     }
@@ -210,6 +212,8 @@ impl Profile {
         if panel == Panel::Downloads {
             data["items"] = json!(self.items);
         } else {
+            data["version"] = json!(env!("CARGO_PKG_VERSION"));
+            data["checking"] = json!(self.updater.is_some());
             let permissions = read(&self.root.join("permissions.json"));
             let mut rows = Vec::new();
             if let Some(values) = permissions.as_object() {
@@ -228,6 +232,14 @@ impl Profile {
             data["permissions"] = json!(rows);
         }
         data
+    }
+    pub fn poll_update(&mut self) {
+        if let Some(child) = &mut self.updater {
+            if !matches!(child.try_wait(), Ok(None)) {
+                self.updater = None;
+                self.revision += 1;
+            }
+        }
     }
     pub fn action(&mut self, engine: &mut ChromiumEngine, panel: Panel, action: &str) {
         self.message = (
@@ -252,6 +264,17 @@ impl Profile {
                 .arg(self.directory())
                 .spawn()
                 .map_err(|_| "Не удалось открыть папку")?;
+            return Ok("");
+        }
+        if panel == Panel::Settings && action == "update" {
+            if self.updater.is_none() {
+                let path = env::current_exe()
+                    .map_err(|_| "Папка Cirrio недоступна")?
+                    .with_file_name("CirrioUpdate.exe");
+                self.updater = Some(Command::new(path).spawn().map_err(|_| {
+                    "Не удалось запустить проверку обновлений. Переустанови Cirrio."
+                })?);
+            }
             return Ok("");
         }
         if panel == Panel::Settings && action == "permissions-reset" {

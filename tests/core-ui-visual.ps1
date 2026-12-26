@@ -74,6 +74,16 @@ function Invoke-Click([int]$Id) {
     if (!$button.ToInt64() -or ![CirrioVisualNative]::IsWindowEnabled($button)) { throw "Unavailable control $Id at $(Read-Control 110)" }
     [void][CirrioVisualNative]::SendMessageW($button,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
 }
+function Close-TabByMouse([int]$Id,[switch]$Middle) {
+    $button = [CirrioVisualNative]::GetDlgItem($window,$Id)
+    $rect = [CirrioVisualNative+RECT]::new()
+    if (![CirrioVisualNative]::GetClientRect($button,[ref]$rect)) {throw "Missing tab $Id"}
+    $x = if ($Middle) {20} else {$rect.Right-16}
+    $point = [IntPtr]((16 -shl 16) -bor $x)
+    $down = if ($Middle) {0x207} else {0x201}
+    [void][CirrioVisualNative]::SendMessageW($button,$down,[IntPtr]::Zero,$point)
+    [void][CirrioVisualNative]::SendMessageW($button,($down+1),[IntPtr]::Zero,$point)
+}
 function Invoke-Page([string]$Action) {
     [IO.File]::WriteAllText("$profile/next",$Action)
     [IO.File]::Move("$profile/next","$profile/action")
@@ -239,6 +249,21 @@ try {
     [void][CirrioVisualNative]::GetClientRect($window,[ref]$cw)
     $switchX = [int]($cw.Right/2 + 355*$scale)
     $themeY = [int](($cw.Bottom-106)*0.07 + 305*$scale)
+    if ($Https) {
+        [CirrioVisualNative]::ClickContent($window,[int]($cw.Right/2 + 298*$scale),[int](($cw.Bottom-106)*0.07 + 30*$scale))
+        Wait-Until {
+            $script:updateWindow = Get-Process -Name CirrioUpdate -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq (Join-Path (Split-Path (Resolve-Path $Executable).Path) 'CirrioUpdate.exe') -and $_.MainWindowHandle -ne 0 } |
+                Select-Object -First 1
+            $null -ne $script:updateWindow
+        } 'Updater window missing'
+        $dialog = $updateWindow.MainWindowHandle
+        $message = [CirrioVisualNative]::Text([CirrioVisualNative]::GetDlgItem($dialog,65535))
+        [void][CirrioVisualNative]::PostMessageW($dialog,16,[IntPtr]::Zero,[IntPtr]::Zero)
+        $buildVersion = (Get-Content "$PSScriptRoot/../package.json" -Raw | ConvertFrom-Json).version
+        if (!$updateWindow.WaitForExit(5000) -or !$message.StartsWith("Cirrio $buildVersion")) {throw "Manual update check failed: $message"}
+        Write-Output 'Settings launched the packaged updater and checked GitHub'
+    }
     foreach ($value in @($true,$false)) {
         [CirrioVisualNative]::ClickContent($window,$switchX,$themeY)
         Wait-Until {
@@ -343,8 +368,27 @@ try {
             (Read-Control 202) -eq 'Example Domain' -and (Read-Control 200) -eq 'Fourth'
         } 'External HTTPS URL failed to open alongside restored tabs'
         Write-Output 'HTTPS Example Domain loaded alongside restored tabs'
+        Invoke-Click 106
         Close-Core
     }
+    Start-Core "$base/one"
+    Wait-Page one First 202
+    Close-TabByMouse 200
+    Wait-Page one First 201
+    Close-TabByMouse 200 -Middle
+    Wait-Page one First 200
+    [void][CirrioVisualNative]::SendMessageW($window,0x111,[IntPtr]118,[IntPtr]::Zero)
+    Wait-Page four Fourth 201
+    Close-TabByMouse 201
+    Wait-Page one First
+    Invoke-Click 106
+    if (!$process.WaitForExit(9000) -or $process.ExitCode -ne 0) {throw 'Closing final tab failed'}
+    if ((Get-Content "$coreRoot/tabs.json" -Raw | ConvertFrom-Json).tabs.Count -ne 0) {throw 'Stale session after final close'}
+    Start-Core ''
+    Wait-Internal new 200
+    Close-TabByMouse 200
+    if (!$process.WaitForExit(9000) -or $process.ExitCode -ne 0) {throw 'Final mouse close failed'}
+    Write-Output 'Background close, middle click, reopen, last-tab shutdown and empty session verified'
     Write-Output 'History, redirect, reload, SPA, independent tabs, address entry, restart and engine crash recovery passed'
 } catch {
     Write-Output $_.Exception.Message

@@ -6,7 +6,7 @@ if ((Get-Content Cargo.toml -Raw) -notmatch ('(?m)^version = "'+[regex]::Escape(
 $tools="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake"
 if (Test-Path "$tools\CMake\bin\cmake.exe") { $env:PATH="$tools\CMake\bin;$tools\Ninja;$env:PATH" }
 $env:CMAKE_BUILD_PARALLEL_LEVEL="8"
-$artifacts = cargo build --locked --release --lib --message-format=json-render-diagnostics | ForEach-Object { $_ | ConvertFrom-Json }
+$artifacts = cargo build --locked --release --lib --bin CirrioUpdate --message-format=json-render-diagnostics | ForEach-Object { $_ | ConvertFrom-Json }
 if ($LASTEXITCODE) {throw 'Native build failed'}
 $out = ($artifacts | Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -match '#cef-dll-sys@' }).out_dir
 if (!$out) {throw 'Missing CEF build output'}
@@ -20,6 +20,7 @@ foreach ($name in $runtime) {Copy-Item "$dir\$name" $stage -Force}
 Copy-Item "$dir\locales" $stage -Recurse -Force
 Copy-Item "$dir\bootstrap.exe" "$stage\Cirrio.exe" -Force
 Copy-Item target/release/cirrio.dll "$stage\Cirrio.dll" -Force
+Copy-Item target/release/CirrioUpdate.exe "$stage\CirrioUpdate.exe" -Force
 Copy-Item scripts/LICENSE.cef.txt $stage -Force
 Copy-Item ui/icon.ico $stage -Force
 if (!$Installer) {return}

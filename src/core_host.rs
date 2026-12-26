@@ -42,6 +42,15 @@ const ID_TAB_BASE: usize = 200;
 const ID_BRAND: usize = 112;
 const ID_SETTINGS: usize = 113;
 const ID_DOWNLOADS: usize = 114;
+const ID_CLOSE_AT: usize = 117;
+const ID_REOPEN: usize = 118;
+const ID_NEXT: usize = 119;
+const ID_PREVIOUS: usize = 120;
+const ID_LAST: usize = 121;
+const ID_DUPLICATE: usize = 122;
+const ID_LIST: usize = 123;
+const ID_DUPLICATE_AT: usize = 124;
+const CLOSE_WIDTH: i32 = 30;
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
@@ -58,6 +67,7 @@ struct CoreState {
     closing: bool,
     address: HWND,
     tab_buttons: Vec<HWND>,
+    tab_count: usize,
     tabs_path: PathBuf,
     profile: Profile,
     font: *mut std::ffi::c_void,
@@ -156,9 +166,6 @@ fn write_saved_tabs(state: &CoreState) {
         return;
     }
     let snapshot = state.controller.snapshot();
-    if snapshot.tabs.is_empty() {
-        return;
-    }
     let value = json!({
         "active": snapshot.tabs.iter().position(|tab| tab.id == snapshot.active).unwrap_or(0),
         "tabs": snapshot.tabs.iter().map(|tab| json!({
@@ -209,7 +216,7 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
             | ID_FORWARD
             | ID_RELOAD
             | ID_GO
-            | ID_NEW_TAB
+            | ID_LIST
             | ID_CLOSE_TAB
             | ID_SETTINGS
             | ID_DOWNLOADS
@@ -260,12 +267,22 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
         },
     );
     let caption = wide(&text(item.hwndItem));
-    if id >= ID_TAB_BASE {
-        rect.left += 10;
-        rect.right -= 10;
-    }
     let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0);
     let old = SelectObject(dc, font as _);
+    if id >= ID_TAB_BASE {
+        let mut close = rect;
+        close.left = (rect.right - CLOSE_WIDTH).max(0);
+        close.right -= 4;
+        DrawTextW(
+            dc,
+            wide("×").as_ptr(),
+            -1,
+            &mut close,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        rect.left += 10;
+        rect.right -= CLOSE_WIDTH;
+    }
     DrawTextW(
         dc,
         caption.as_ptr(),
@@ -308,8 +325,16 @@ unsafe fn layout(hwnd: HWND, state: &mut CoreState) {
     let mut rect = RECT::default();
     GetClientRect(hwnd, &mut rect);
     let w = rect.right;
-    let count = state.controller.snapshot().tabs.len().max(1) as i32;
-    let width = ((w - 365) / count).clamp(1, 212);
+    let snapshot = state.controller.snapshot();
+    let active = snapshot
+        .tabs
+        .iter()
+        .position(|tab| tab.id == snapshot.active)
+        .unwrap_or(0);
+    let space = (w - 312).max(80);
+    let count = snapshot.tabs.len().max(1).min((space / 80) as usize);
+    let start = (active + 1).saturating_sub(count);
+    let width = (space / count as i32).min(212);
     for (id, x, y, size) in [
         (ID_BRAND, 10, 9, 92),
         (ID_MINIMIZE, w - 128, 9, 34),
@@ -318,7 +343,8 @@ unsafe fn layout(hwnd: HWND, state: &mut CoreState) {
         (ID_BACK, 10, 62, 34),
         (ID_FORWARD, 52, 62, 34),
         (ID_RELOAD, 94, 62, 34),
-        (ID_NEW_TAB, 126, 62, 30),
+        (ID_NEW_TAB, 112 + width * count as i32, 9, 34),
+        (ID_LIST, 126, 62, 30),
         (ID_CLOSE_TAB, 160, 62, 30),
         (ID_SETTINGS, 194, 62, 30),
         (ID_DOWNLOADS, 228, 62, 30),
@@ -327,8 +353,20 @@ unsafe fn layout(hwnd: HWND, state: &mut CoreState) {
         MoveWindow(GetDlgItem(hwnd, id as i32), x, y, size, 34, 1);
     }
     MoveWindow(state.address, 273, 68, (w - 331).max(1), 23, 1);
-    for (i, &button) in state.tab_buttons.iter().take(count as usize).enumerate() {
-        MoveWindow(button, 112 + i as i32 * width, 9, (width - 6).max(1), 34, 1);
+    for (i, &button) in state.tab_buttons.iter().enumerate() {
+        if (start..start + count).contains(&i) && i < snapshot.tabs.len() {
+            MoveWindow(
+                button,
+                112 + (i - start) as i32 * width,
+                9,
+                width - 6,
+                34,
+                1,
+            );
+            ShowWindow(button, SW_SHOWNA);
+        } else {
+            ShowWindow(button, SW_HIDE);
+        }
     }
     state
         .controller
@@ -348,7 +386,7 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
     for (id, enabled) in [
         (ID_BACK, active.can_back),
         (ID_FORWARD, active.can_forward),
-        (ID_CLOSE_TAB, snapshot.tabs.len() > 1),
+        (ID_CLOSE_TAB, !snapshot.tabs.is_empty()),
     ] {
         EnableWindow(GetDlgItem(hwnd, id as i32), enabled as i32);
     }
@@ -358,6 +396,7 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
             ID_FORWARD,
             ID_RELOAD,
             ID_NEW_TAB,
+            ID_LIST,
             ID_GO,
             ID_CLOSE_TAB,
             ID_MINIMIZE,
@@ -390,6 +429,7 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
             GetModuleHandleW(std::ptr::null()),
         );
         SendMessageW(button, WM_SETFONT, state.font as usize, 0);
+        SetWindowSubclass(button, Some(button_proc), 1, 1);
         state.tab_buttons.push(button);
     }
     for (index, &button) in state.tab_buttons.iter().enumerate() {
@@ -400,14 +440,12 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
                 set_text(button, &tab.title);
                 InvalidateRect(button, std::ptr::null(), 0);
             }
-            if IsWindowVisible(button) == 0 {
-                ShowWindow(button, SW_SHOWNA);
-            }
         } else {
             ShowWindow(button, SW_HIDE);
         }
     }
-    if force {
+    if force || state.tab_count != snapshot.tabs.len() {
+        state.tab_count = snapshot.tabs.len();
         layout(hwnd, state);
     }
 }
@@ -446,6 +484,13 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_ERASEBKGND => return 1,
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if let Some(id) = native_shortcut(wparam) {
+                PostMessageW(hwnd, WM_COMMAND, id, 0);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, message, wparam, lparam);
+        }
         WM_GETMINMAXINFO => {
             let m = &mut *(lparam as *mut MINMAXINFO);
             m.ptMinTrackSize.x = 570;
@@ -472,6 +517,10 @@ unsafe extern "system" fn window_proc(
             {
                 layout(hwnd, state);
             }
+        }
+        WM_COMMAND if wparam == ID_LIST => {
+            tab_menu(GetDlgItem(hwnd, ID_LIST as i32), -1);
+            return 0;
         }
         WM_COMMAND => {
             let id = wparam & 0xffff;
@@ -545,6 +594,41 @@ unsafe extern "system" fn window_proc(
                         .new_tab(new_tab_page(&state.profile.settings))
                         .map(|_| ()),
                     ID_CLOSE_TAB => state.controller.close_tab(active).map(|_| ()),
+                    ID_CLOSE_AT => state
+                        .controller
+                        .snapshot()
+                        .tabs
+                        .get(lparam as usize)
+                        .ok_or(EngineError::Unavailable)
+                        .and_then(|tab| state.controller.close_tab(tab.id))
+                        .map(|_| ()),
+                    ID_REOPEN => state.controller.reopen(),
+                    ID_NEXT | ID_PREVIOUS => state.controller.cycle(id == ID_PREVIOUS),
+                    ID_LAST => state
+                        .controller
+                        .snapshot()
+                        .tabs
+                        .last()
+                        .ok_or(EngineError::Unavailable)
+                        .and_then(|tab| state.controller.select_tab(tab.id)),
+                    ID_DUPLICATE_AT => state
+                        .controller
+                        .snapshot()
+                        .tabs
+                        .get(lparam as usize)
+                        .ok_or(EngineError::Unavailable)
+                        .and_then(|tab| state.controller.new_tab(tab.url.clone()))
+                        .map(|_| ()),
+                    ID_DUPLICATE => state
+                        .controller
+                        .active_view()
+                        .map(|tab| tab.url.clone())
+                        .ok_or(EngineError::Unavailable)
+                        .and_then(|url| state.controller.new_tab(url))
+                        .map(|_| ()),
+                    ID_BRAND => state
+                        .controller
+                        .navigate(active, new_tab_page(&state.profile.settings)),
                     ID_SETTINGS => state
                         .controller
                         .navigate(active, Panel::Settings.url().clone()),
@@ -567,7 +651,8 @@ unsafe extern "system" fn window_proc(
                     state.checkpoint.get_or_insert_with(Instant::now);
                 }
                 if id != ID_GO || result.is_err() {
-                    sync_tabs(hwnd, state, true);
+                    let background = id == ID_CLOSE_AT && active == state.controller.active();
+                    sync_tabs(hwnd, state, !background);
                 }
                 if id == ID_NEW_TAB {
                     select_address(state.address);
@@ -643,11 +728,29 @@ unsafe extern "system" fn window_proc(
     0
 }
 
-pub(super) fn shortcut(key: usize, ctrl: bool) -> Option<usize> {
+pub(super) fn shortcut(key: usize, ctrl: bool, shift: bool, alt: bool) -> Option<usize> {
+    if alt {
+        return match (ctrl, key) {
+            (false, 0x25) => Some(ID_BACK),
+            (false, 0x27) => Some(ID_FORWARD),
+            (false, 0x44) => Some(ID_FOCUS),
+            (false, 0x24) => Some(ID_BRAND),
+            _ => None,
+        };
+    }
     Some(match (ctrl, key) {
+        (true, 0x54) if shift => ID_REOPEN,
+        (true, 0x09) if shift => ID_PREVIOUS,
+        (true, 0x09 | 0x22) => ID_NEXT,
+        (true, 0x21) => ID_PREVIOUS,
+        (true, 0x31..=0x38) if !shift => ID_TAB_BASE + key - 0x31,
+        (true, 0x39) if !shift => ID_LAST,
+        (true, 0x4b) if shift => ID_DUPLICATE,
+        (false, 0x75) => ID_FOCUS,
         (true, 0x4c) => ID_FOCUS,
         (true, 0x54) => ID_NEW_TAB,
-        (true, 0x57) => ID_CLOSE_TAB,
+        (true, 0x57) if shift => ID_CLOSE_WINDOW,
+        (true, 0x57 | 0x73) => ID_CLOSE_TAB,
         (true, 0x52) | (false, 0x74) => ID_RELOAD,
         (true, 0x4a) => ID_DOWNLOADS,
         (true, 0xbc) => ID_SETTINGS,
@@ -655,6 +758,141 @@ pub(super) fn shortcut(key: usize, ctrl: bool) -> Option<usize> {
     })
 }
 const ID_FOCUS: usize = 115;
+unsafe fn native_shortcut(w: WPARAM) -> Option<usize> {
+    shortcut(
+        w,
+        GetKeyState(0x11) < 0,
+        GetKeyState(0x10) < 0,
+        GetKeyState(0x12) < 0,
+    )
+}
+
+unsafe fn tab_menu(button: HWND, point: LPARAM) {
+    let parent = GetParent(button);
+    let target = (GetDlgCtrlID(button) as usize).checked_sub(ID_TAB_BASE);
+    let snapshot = || {
+        (GetWindowLongPtrW(parent, GWLP_USERDATA) as *const CoreState)
+            .as_ref()
+            .filter(|s| !s.closing)
+            .map(|s| s.controller.snapshot())
+    };
+    let Some(before) = snapshot() else { return };
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    if target.is_some() {
+        for (id, label) in [
+            (ID_NEW_TAB, "Новая вкладка\tCtrl+T"),
+            (ID_DUPLICATE_AT, "Дублировать вкладку"),
+            (ID_REOPEN, "Вернуть закрытую страницу\tCtrl+Shift+T"),
+            (ID_CLOSE_AT, "Закрыть вкладку"),
+        ] {
+            AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
+        }
+    } else {
+        for (i, tab) in before.tabs.iter().enumerate() {
+            let flags = if tab.id == before.active {
+                MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            let title = tab.title.replace('&', "&&");
+            AppendMenuW(menu, flags, ID_TAB_BASE + i, wide(&title).as_ptr());
+        }
+    }
+    let mut r = RECT::default();
+    GetWindowRect(button, &mut r);
+    let (x, y) = if point == -1 {
+        (r.left, r.bottom)
+    } else {
+        (point as i16 as i32, (point >> 16) as i16 as i32)
+    };
+    let choice = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        x,
+        y,
+        0,
+        parent,
+        std::ptr::null(),
+    ) as usize;
+    DestroyMenu(menu);
+    if choice == 0 {
+        return;
+    }
+    // The menu pumps messages. Resolve the original tab again after it closes.
+    let Some(index) = target.or_else(|| choice.checked_sub(ID_TAB_BASE)) else {
+        return;
+    };
+    let Some(tab) = before.tabs.get(index) else {
+        return;
+    };
+    if let Some(i) = snapshot().and_then(|s| s.tabs.iter().position(|t| t.id == tab.id)) {
+        let command = if target.is_some() {
+            choice
+        } else {
+            ID_TAB_BASE + i
+        };
+        SendMessageW(parent, WM_COMMAND, command, i as isize);
+    }
+}
+
+unsafe extern "system" fn button_proc(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _id: usize,
+    tab: usize,
+) -> LRESULT {
+    if tab != 0 && msg == WM_CONTEXTMENU {
+        tab_menu(h, l);
+        return 0;
+    }
+    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        if let Some(id) = native_shortcut(w) {
+            PostMessageW(GetParent(h), WM_COMMAND, id, 0);
+            return 0;
+        }
+    }
+    if tab != 0
+        && matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP
+        )
+    {
+        let x = l as i16 as i32;
+        let y = (l >> 16) as i16 as i32;
+        let mut rect = RECT::default();
+        GetClientRect(h, &mut rect);
+        let close = x >= rect.right - CLOSE_WIDTH;
+        let middle = matches!(msg, WM_MBUTTONDOWN | WM_MBUTTONUP);
+        if matches!(msg, WM_LBUTTONUP | WM_MBUTTONUP) {
+            let pressed = RemovePropW(h, wide("CirrioClose").as_ptr()) as usize;
+            if pressed != 0 {
+                ReleaseCapture();
+                if pressed == 1 + middle as usize
+                    && (middle || close)
+                    && (0..rect.right).contains(&x)
+                    && (0..rect.bottom).contains(&y)
+                {
+                    let index = GetDlgCtrlID(h) as usize - ID_TAB_BASE;
+                    SendMessageW(GetParent(h), WM_COMMAND, ID_CLOSE_AT, index as isize);
+                }
+                return 0;
+            }
+        } else if middle || close {
+            SetPropW(h, wide("CirrioClose").as_ptr(), (1 + middle as usize) as _);
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(h);
+            return 0;
+        }
+    }
+    if msg == WM_CAPTURECHANGED {
+        RemovePropW(h, wide("CirrioClose").as_ptr());
+    }
+    DefSubclassProc(h, msg, w, l)
+}
 unsafe extern "system" fn edit_proc(
     h: HWND,
     msg: u32,
@@ -663,12 +901,12 @@ unsafe extern "system" fn edit_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    if msg == WM_KEYDOWN {
+    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
         let parent = GetParent(h);
         let id = match w {
             13 => Some(ID_GO),
             27 => Some(116),
-            _ => shortcut(w, GetKeyState(0x11) < 0),
+            _ => native_shortcut(w),
         };
         if let Some(id) = id {
             PostMessageW(parent, WM_COMMAND, id, 0);
@@ -772,6 +1010,7 @@ fn start(initial: Option<&str>) -> Result<(), String> {
             ("→", ID_FORWARD),
             ("↻", ID_RELOAD),
             ("+", ID_NEW_TAB),
+            ("⌄", ID_LIST),
             ("×", ID_CLOSE_TAB),
             ("⚙", ID_SETTINGS),
             ("↓", ID_DOWNLOADS),
@@ -781,7 +1020,7 @@ fn start(initial: Option<&str>) -> Result<(), String> {
             ("□", ID_MAXIMIZE),
             ("×", ID_CLOSE_WINDOW),
         ] {
-            add_control(
+            let control = add_control(
                 hwnd,
                 "BUTTON",
                 caption,
@@ -789,6 +1028,7 @@ fn start(initial: Option<&str>) -> Result<(), String> {
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 instance,
             );
+            SetWindowSubclass(control, Some(button_proc), 1, 0);
         }
         let font = |name: &str, height, weight| {
             CreateFontW(
@@ -817,6 +1057,7 @@ fn start(initial: Option<&str>) -> Result<(), String> {
             closing: false,
             address,
             tab_buttons: Vec::new(),
+            tab_count: 0,
             tabs_path,
             profile: prefs,
         });

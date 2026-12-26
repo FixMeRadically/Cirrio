@@ -21,7 +21,7 @@ changes. Review the PNG before committing it.
 
 The offline installer test runs the visual suite in a temporary profile after checking the installed libraries. Settings and downloads are embedded documents. Renderer messages are accepted only from the matching main frame. Tests cover theme toggling, download history removal without file deletion and a dropped HTTP connection.
 
-Разрешения сайтов теперь спрашиваются нативным окном Cirrio перед первым доступом. Решение сохраняется по origin и типу доступа. Отдельная страница просмотра и удаления решений остаётся задачей этапа 1.
+Решения по разрешениям хранятся по источнику и типу доступа. В настройках можно удалить отдельное решение или сбросить все. Там же запускается ручная проверка обновлений. Начиная с 0.3.6 в установщик входит CirrioUpdate.exe с проверкой подписи Ed25519 и SHA-256.
 
 Переход на Chromium 159 или новее блокируется отсутствием стабильного Windows x64 CEF с таким Chromium. CEF 160 Beta запускается изолированно, но не используется в установщике до появления стабильного CEF и обновления bindings.
 

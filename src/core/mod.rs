@@ -48,6 +48,7 @@ pub struct BrowserController<E> {
     next_id: u64,
     active: TabId,
     tabs: BTreeMap<TabId, TabView>,
+    recently_closed: Vec<Url>,
 }
 
 impl<E: EngineHost> BrowserController<E> {
@@ -57,6 +58,7 @@ impl<E: EngineHost> BrowserController<E> {
             next_id: 1,
             active: TabId(0),
             tabs: BTreeMap::new(),
+            recently_closed: Vec::new(),
         };
         controller.new_tab(home)?;
         Ok(controller)
@@ -102,7 +104,14 @@ impl<E: EngineHost> BrowserController<E> {
     }
 
     fn remove(&mut self, id: TabId) {
-        self.tabs.remove(&id);
+        if let Some(tab) = self.tabs.remove(&id) {
+            if let Some(url) = crate::web(tab.url.as_str()) {
+                if self.recently_closed.len() == 25 {
+                    self.recently_closed.remove(0);
+                }
+                self.recently_closed.push(url);
+            }
+        }
         if self.active == id {
             if let Some(&next) = self
                 .tabs
@@ -118,12 +127,36 @@ impl<E: EngineHost> BrowserController<E> {
     }
 
     pub fn close_tab(&mut self, id: TabId) -> Result<bool, EngineError> {
-        if self.tabs.len() <= 1 || !self.tabs.contains_key(&id) {
+        if !self.tabs.contains_key(&id) {
             return Ok(false);
         }
         self.engine.close(id)?;
         self.remove(id);
         Ok(true)
+    }
+
+    pub fn reopen(&mut self) -> Result<(), EngineError> {
+        if let Some(url) = self.recently_closed.last().cloned() {
+            self.new_tab(url)?;
+            self.recently_closed.pop();
+        }
+        Ok(())
+    }
+
+    pub fn cycle(&mut self, backwards: bool) -> Result<(), EngineError> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let next = if backwards {
+            self.tabs
+                .range(..self.active)
+                .next_back()
+                .or_else(|| self.tabs.last_key_value())
+        } else {
+            self.tabs
+                .range((Excluded(self.active), Unbounded))
+                .next()
+                .or_else(|| self.tabs.first_key_value())
+        };
+        self.select_tab(next.ok_or(EngineError::Unavailable)?.1.id)
     }
 
     pub fn navigate(&mut self, id: TabId, url: Url) -> Result<(), EngineError> {
@@ -237,7 +270,31 @@ mod tests {
         assert_eq!(b.active(), other);
         assert_eq!(b.engine.navigated, vec![url("a"), url("b")]);
         assert_eq!(b.engine.activated, vec![a, other]);
+        assert!(b.close_tab(other).unwrap());
+        assert!(b.snapshot().tabs.is_empty());
+        assert!(b.active_view().is_none());
         assert!(!b.close_tab(other).unwrap());
+    }
+    #[test]
+    fn background_close_and_reopen_preserve_active_and_order() {
+        let mut b = BrowserController::new(Fake::default(), url("a")).unwrap();
+        let a = b.active();
+        let second = b.new_tab(url("b")).unwrap();
+        let third = b.new_tab(url("c")).unwrap();
+        b.cycle(false).unwrap();
+        assert_eq!(b.active(), a);
+        b.cycle(true).unwrap();
+        assert_eq!(b.active(), third);
+        b.close_tab(a).unwrap();
+        assert_eq!(b.active(), third);
+        b.close_tab(third).unwrap();
+        assert_eq!(b.active(), second);
+        b.reopen().unwrap();
+        assert_eq!(b.active_view().unwrap().url, url("c"));
+        b.reopen().unwrap();
+        assert_eq!(b.active_view().unwrap().url, url("a"));
+        b.reopen().unwrap();
+        assert_eq!(b.snapshot().tabs.len(), 3);
     }
     #[test]
     fn commitments_override_requested_urls_and_closed_tabs_ignore_events() {

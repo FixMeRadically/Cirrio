@@ -45,6 +45,7 @@ Section
  SetOutPath "${ROOT}"
  File "..\dist\Core\Cirrio.exe"
  File "..\dist\Core\Cirrio.dll"
+ File "..\dist\Core\CirrioUpdate.exe"
  File "..\dist\Core\icon.ico"
  File "..\dist\Core\LICENSE.cef.txt"
  File "..\dist\Core\CREDITS.html"

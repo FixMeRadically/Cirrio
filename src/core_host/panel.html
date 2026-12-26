@@ -36,11 +36,11 @@ output{display:block;text-align:center;min-height:23px}
 #empty b{font-size:21px}
 input::placeholder{color:var(--sub)}
 input{flex:1;min-width:160px}
-[hidden],[data-page=settings] #downloads,[data-page=downloads] #settings{display:none}
+[hidden],[data-page=settings] #downloads,[data-page=downloads] #settings,[data-page=downloads] [data-action=update],[data-page=settings] header [data-action=folder]{display:none}
 @media(max-width:600px){section{padding:4px 14px}.row{flex-wrap:wrap}select{font-size:14px}}
 </style>
 <main>
-<header><div><small>Cirrio</small><h1>@title</h1></div><button data-action="folder" class="primary">Открыть папку загрузок</button></header>
+<header><div><small id="version">Cirrio</small><h1>@title</h1></div><button data-action="folder" class="primary">Открыть папку загрузок</button><button class="primary" data-action="update">Проверить обновления</button></header>
 <div id="settings">
 <section>
 <div class="row"><div><b id="search">Поисковая система</b><p>Для запросов в адресной строке</p></div>
@@ -54,6 +54,7 @@ input{flex:1;min-width:160px}
 <div class="row"><div><b>Ограничить сторонние cookie</b><p>Обнови открытые сайты после изменения. Некоторые формы входа могут перестать работать.</p></div><button role="switch" aria-label="Ограничить сторонние cookie" data-action="cookies"></button></div>
 <div class="row"><div><b>Разрешить скачивание файлов</b><p id="path"></p></div><button role="switch" aria-label="Разрешить скачивание файлов" data-action="allow"></button></div>
 </section>
+<button data-action="folder">Открыть папку загрузок</button>
 <button data-action="reset">Вернуть стандартные настройки</button>
 </div>
 <div id="downloads">
@@ -139,6 +140,10 @@ window.syncCirrio=data=>{
             for(const [key,value] of Object.entries({theme:s.dark_mode,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads}))
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
             renderPermissions(data.permissions||[])
+            $('#version').textContent='Cirrio '+data.version
+            const check=$('[data-action="update"]')
+            check.disabled=data.checking
+            check.textContent=data.checking?'Идёт проверка…':'Проверить обновления'
         }
     }
 }

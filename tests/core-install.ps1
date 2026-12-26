@@ -12,7 +12,7 @@ try {
     $proc = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -Wait -ArgumentList @('/S','/IsolatedTest',('/D='+$testDir))
     if ($proc.ExitCode -ne 0) {throw "Setup failed with code $($proc.ExitCode)"}
     if ($before -ne (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion) {throw 'Main installation changed'}
-    foreach ($name in 'Cirrio.exe','Cirrio.dll','libcef.dll','LICENSE.cef.txt','CREDITS.html','locales\ru.pak') {
+    foreach ($name in 'Cirrio.exe','Cirrio.dll','CirrioUpdate.exe','libcef.dll','LICENSE.cef.txt','CREDITS.html','locales\ru.pak') {
         if ((Get-FileHash "$target\$name").Hash -ne (Get-FileHash "$root\dist\Core\$name").Hash) {throw "Installed file mismatch: $name"}
     }
     if (Get-ChildItem -LiteralPath $target -Filter chrome.exe -Recurse) {throw 'Unexpected external browser'}

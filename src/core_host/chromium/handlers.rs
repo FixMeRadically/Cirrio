@@ -346,7 +346,7 @@ wrap_keyboard_handler! {
             if key.type_ != KeyEventType::RAWKEYDOWN {
                 return 0;
             }
-            if let Some(id) = shortcut(key.windows_key_code as usize, key.modifiers & 4 != 0) {
+            if let Some(id) = shortcut(key.windows_key_code as usize, key.modifiers & 4 != 0, key.modifiers & 2 != 0, key.modifiers & 8 != 0) {
                 unsafe {
                     PostMessageW(self.ctx.window, WM_COMMAND, id, 0);
                 }

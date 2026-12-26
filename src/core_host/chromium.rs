@@ -272,10 +272,14 @@ impl ChromiumEngine {
             .ok_or(EngineError::Unavailable)
     }
     pub(super) fn sync_profile(&mut self, id: TabId, panel: Option<Panel>, profile: &mut Profile) {
+        profile.poll_update();
         for (start, event) in self.queue.files.take() {
             profile.download(start, &event)
         }
         for (tab, kind, action) in self.queue.actions.take() {
+            if action == "update" && tab != id {
+                continue;
+            }
             if self
                 .browser(tab)
                 .ok()
