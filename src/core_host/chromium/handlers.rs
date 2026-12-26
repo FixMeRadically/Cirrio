@@ -19,6 +19,9 @@ wrap_client! {
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(Keys::new(self.ctx.clone()))
         }
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(Permissions::new(self.ctx.clone()))
+        }
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(Navigation::new(self.ctx.clone()))
         }
@@ -127,6 +130,37 @@ wrap_life_span_handler! {
                         .borrow_mut()
                         .push(EngineEvent::Opened(url))
                 }
+            }
+            1
+        }
+    }
+}
+wrap_permission_handler! {
+    struct Permissions { ctx: Context, }
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _origin: Option<&CefString>,
+            _requested: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> i32 {
+            if let Some(callback) = callback {
+                callback.cancel();
+            }
+            1
+        }
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            _origin: Option<&CefString>,
+            _requested: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> i32 {
+            if let Some(callback) = callback {
+                callback.cont(PermissionRequestResult::DENY);
             }
             1
         }

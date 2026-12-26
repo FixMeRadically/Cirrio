@@ -8,6 +8,10 @@ Use the CEF Alloy runtime, a native child browser per tab and the CEF Windows sa
 
 WebView2 would reduce package size but require the Edge runtime. Maintaining a Chromium fork would require a separate build, patching and distribution pipeline. CEF adds a large runtime and can lag Chromium security releases. The pinned preview uses Chromium 158, one major version behind Cirrio 0.2.12. Reassess the pin before stable distribution.
 
+## Security baseline
+
+The Alloy client explicitly cancels media requests and denies permission prompts. Hidden tabs call CEF's WasHidden callback so Chromium can stop painting them. The sandbox smoke test checks that renderer children use the Cirrio executable, carry no no-sandbox or single-process switch, and run at Untrusted or Low integrity. This is a runtime smoke test, not a formal sandbox audit.
+
 ## Contracts
 
 - The engine adapter receives committed URL, title and history updates through CEF callbacks. The Win32 UI drains events on its own thread. The close callback schedules destruction of the tab child only. Exit waits for all OnBeforeClose callbacks.

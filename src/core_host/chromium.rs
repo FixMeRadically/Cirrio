@@ -324,13 +324,22 @@ impl EngineHost for ChromiumEngine {
         let old = self.active.replace(id);
         self.resize(self.bounds.width, self.bounds.height);
         unsafe {
+            if let Some(host) = self.tabs.get(&id).and_then(|tab| tab.browser.host()) {
+                host.was_hidden(0);
+                host.set_focus(1);
+            }
             ShowWindow(hwnd, SW_SHOWNA);
-            if let Some(prev) = old
-                .filter(|p| *p != id)
-                .and_then(|p| self.tabs.get(&p))
-                .and_then(Tab::hwnd)
-            {
-                ShowWindow(prev, SW_HIDE);
+            if let Some(previous_id) = old.filter(|p| *p != id) {
+                if let Some(prev) = self.tabs.get(&previous_id).and_then(Tab::hwnd) {
+                    if let Some(host) = self
+                        .tabs
+                        .get(&previous_id)
+                        .and_then(|tab| tab.browser.host())
+                    {
+                        host.was_hidden(1);
+                    }
+                    ShowWindow(prev, SW_HIDE);
+                }
             }
         }
         Ok(())
