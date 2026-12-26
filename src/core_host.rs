@@ -730,6 +730,25 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
         home,
     )
     .map_err(|e| format!("Core engine: {e:?}"))?;
+    if let Some(history) = env::var_os("CIRRIO_TEST_HISTORY") {
+        for value in history.to_string_lossy().split('|') {
+            if let Ok(url) = url::Url::parse(value) {
+                let active = controller.active();
+                if controller
+                    .snapshot()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == active)
+                    .map(|tab| tab.url.as_str() != url.as_str())
+                    .unwrap_or(false)
+                {
+                    controller
+                        .navigate(active, url)
+                        .map_err(|e| format!("Core history seed: {e:?}"))?;
+                }
+            }
+        }
+    }
     if initial.is_none() {
         for tab in saved_tabs.iter().skip(1) {
             let _ = controller.new_tab(tab.clone());

@@ -12,19 +12,22 @@ using System;
 using System.Runtime.InteropServices;
 public static class CirrioVisualNative {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder text, int length);
+    [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageText(IntPtr h, uint msg, IntPtr w, System.Text.StringBuilder text);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT rect);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    public static string ReadControlText(IntPtr h) {
+        var text = new System.Text.StringBuilder(4096);
+        SendMessageText(h, 0x000D, (IntPtr)text.Capacity, text);
+        return text.ToString();
+    }
 }
 '@
 
 function Get-ControlText([IntPtr]$Handle) {
-    $buffer = [Text.StringBuilder]::new(4096)
-    [void][CirrioVisualNative]::GetWindowText($Handle, $buffer, $buffer.Capacity)
-    return $buffer.ToString()
+    return [CirrioVisualNative]::ReadControlText($Handle)
 }
 
 function Get-AddressText([IntPtr]$Window) {
@@ -47,6 +50,7 @@ $psi.FileName = (Resolve-Path $Executable).Path
 $psi.WorkingDirectory = Split-Path $psi.FileName
 $psi.UseShellExecute = $false
 $psi.Environment['LOCALAPPDATA'] = $profile
+$psi.Environment['CIRRIO_TEST_HISTORY'] = 'https://example.com/two'
 $psi.Arguments = 'https://example.com/one'
 $process = [Diagnostics.Process]::Start($psi)
 try {
@@ -67,14 +71,14 @@ try {
         $reload = [CirrioVisualNative]::GetDlgItem($window, 103)
         $address -ne [IntPtr]::Zero -and $go -ne [IntPtr]::Zero -and $back -ne [IntPtr]::Zero
     } ("Cirrio native controls were not created for window " + $window)
-    [CirrioVisualNative]::SendMessage($go, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    Wait-Until { (Get-AddressText $window) -eq 'https://example.com/one' } ("Go navigation failed: " + (Get-AddressText $window))
     [CirrioVisualNative]::SendMessage($back, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     Wait-Until { (Get-AddressText $window) -eq 'https://example.com/one' } ("Back navigation failed: " + (Get-AddressText $window))
     [CirrioVisualNative]::SendMessage($forward, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    Wait-Until { (Get-AddressText $window) -eq 'https://example.com/one' } ("Forward navigation failed: " + (Get-AddressText $window))
+    Wait-Until { (Get-AddressText $window) -eq 'https://example.com/two' } ("Forward navigation failed: " + (Get-AddressText $window))
     [CirrioVisualNative]::SendMessage($reload, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    Wait-Until { (Get-AddressText $window) -eq 'https://example.com/one' } 'Reload navigation failed'
+    Wait-Until { (Get-AddressText $window) -eq 'https://example.com/two' } 'Reload navigation failed'
+    [CirrioVisualNative]::SendMessage($go, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Wait-Until { (Get-AddressText $window) -eq 'https://example.com/two' } ("Go navigation failed: " + (Get-AddressText $window))
 
     $rect = [CirrioVisualNative+RECT]::new()
     [CirrioVisualNative]::GetWindowRect($window, [ref]$rect) | Out-Null
