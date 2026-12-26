@@ -237,6 +237,12 @@ impl Profile {
                 .map_err(|_| "Не удалось открыть папку")?;
             return Ok("");
         }
+        if panel == Panel::Settings && action == "permissions-reset" {
+            engine
+                .clear_permissions()
+                .map_err(|_| "Не удалось очистить решения разрешений")?;
+            return Ok("Решения разрешений очищены");
+        }
         if panel == Panel::Settings {
             let next = self
                 .settings

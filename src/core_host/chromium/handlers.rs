@@ -1,6 +1,62 @@
 use super::super::{error_page, shortcut};
 use super::*;
 
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
+}
+
+fn permission_label(bits: u32) -> &'static str {
+    let bits = bits as i32;
+    if bits & PermissionRequestTypes::CAMERA_STREAM.get_raw() != 0 {
+        "камеру"
+    } else if bits & PermissionRequestTypes::MIC_STREAM.get_raw() != 0 {
+        "микрофон"
+    } else if bits & PermissionRequestTypes::GEOLOCATION.get_raw() != 0 {
+        "геолокацию"
+    } else if bits & PermissionRequestTypes::NOTIFICATIONS.get_raw() != 0 {
+        "уведомления"
+    } else {
+        "доступ к устройству или данным"
+    }
+}
+
+fn ask_permission(ctx: &Context, origin: Option<&CefString>, bits: u32, kind: &str) -> bool {
+    let Some(origin) = origin.map(ToString::to_string) else {
+        return false;
+    };
+    let Ok(url) = Url::parse(&origin) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return false;
+    }
+    let origin = url.origin().ascii_serialization();
+    let key = format!("{origin}|{kind}|{bits}");
+    if let Some(value) = ctx.queue.permissions.borrow().get(&key).copied() {
+        return value;
+    }
+    let question = format!(
+        "Сайт {origin} запрашивает доступ к {}.\n\nРазрешить для этого источника? Решение сохраняется в профиле Cirrio.",
+        permission_label(bits)
+    );
+    let answer = unsafe {
+        MessageBoxW(
+            ctx.window,
+            wide(&question).as_ptr(),
+            wide("Разрешение Cirrio").as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        ) == IDYES
+    };
+    ctx.queue.permissions.borrow_mut().insert(key, answer);
+    if let Some(root) = ctx.queue.dir.parent() {
+        let path = root.join("permissions.json");
+        if let Ok(data) = serde_json::to_vec_pretty(&*ctx.queue.permissions.borrow()) {
+            let _ = std::fs::write(path, data);
+        }
+    }
+    answer
+}
+
 wrap_client! {
     pub struct TabClient { ctx: Context, }
     impl Client {
@@ -142,12 +198,16 @@ wrap_permission_handler! {
             &self,
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _origin: Option<&CefString>,
-            _requested: u32,
+            origin: Option<&CefString>,
+            requested: u32,
             callback: Option<&mut MediaAccessCallback>,
         ) -> i32 {
             if let Some(callback) = callback {
-                callback.cancel();
+                if ask_permission(&self.ctx, origin, requested, "media") {
+                    callback.cont(requested);
+                } else {
+                    callback.cancel();
+                }
             }
             1
         }
@@ -155,12 +215,17 @@ wrap_permission_handler! {
             &self,
             _browser: Option<&mut Browser>,
             _prompt_id: u64,
-            _origin: Option<&CefString>,
-            _requested: u32,
+            origin: Option<&CefString>,
+            requested: u32,
             callback: Option<&mut PermissionPromptCallback>,
         ) -> i32 {
             if let Some(callback) = callback {
-                callback.cont(PermissionRequestResult::DENY);
+                let result = if ask_permission(&self.ctx, origin, requested, "site") {
+                    PermissionRequestResult::ACCEPT
+                } else {
+                    PermissionRequestResult::DENY
+                };
+                callback.cont(result);
             }
             1
         }

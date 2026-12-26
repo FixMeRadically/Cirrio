@@ -41,6 +41,7 @@ struct Queue {
     closing: RefCell<Vec<HWND>>,
     dark: Cell<bool>,
     names: RefCell<BTreeMap<u32, PathBuf>>,
+    permissions: RefCell<BTreeMap<String, bool>>,
 }
 // Only host-created internal documents can occupy a tab with a blank address.
 // Keep a bounded history for native Back / Forward.
@@ -157,6 +158,17 @@ impl ChromiumEngine {
                 ..Default::default()
             }),
         };
+        let permission_file = prefs
+            .directory()
+            .parent()
+            .map(|root| root.join("permissions.json"));
+        if let Some(path) = permission_file {
+            if let Ok(data) = std::fs::read(path) {
+                if let Ok(values) = serde_json::from_slice::<BTreeMap<String, bool>>(&data) {
+                    engine.queue.permissions.replace(values);
+                }
+            }
+        }
         engine
             .configure(&prefs.settings)
             .map_err(|e| format!("Настройки Chromium: {e:?}"))?;
@@ -182,6 +194,13 @@ impl ChromiumEngine {
         self.queue.allow.set(settings.allow_downloads);
         self.queue.dark.set(settings.dark_mode);
         Ok(())
+    }
+    pub(super) fn clear_permissions(&mut self) -> Result<()> {
+        self.queue.permissions.borrow_mut().clear();
+        let Some(root) = self.queue.dir.parent() else {
+            return Err(EngineError::Unavailable);
+        };
+        std::fs::write(root.join("permissions.json"), b"{}\n").map_err(|_| EngineError::Unavailable)
     }
     pub(super) fn cancel(&mut self, id: &str) -> Result<()> {
         let cb = self

@@ -10,7 +10,7 @@ WebView2 would reduce package size but require the Edge runtime. Maintaining a C
 
 ## Security baseline
 
-The Alloy client explicitly cancels media requests and denies permission prompts. Hidden tabs call CEF's WasHidden callback so Chromium can stop painting them. The sandbox smoke test checks that renderer children use the Cirrio executable, carry no no-sandbox or single-process switch, and run at Untrusted or Low integrity. This is a runtime smoke test, not a formal sandbox audit.
+The Alloy client routes media and permission requests through a native Cirrio prompt. A missing or invalid origin, and a negative answer, are denied. Decisions are stored by origin and permission type. Hidden tabs call CEF's WasHidden callback so Chromium can stop painting them. The sandbox smoke test checks that renderer children use the Cirrio executable, carry no no-sandbox or single-process switch, and run at Untrusted or Low integrity. This is a runtime smoke test, not a formal sandbox audit.
 
 ## Contracts
 
