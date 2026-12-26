@@ -1,4 +1,4 @@
-# Cirrio Core 0.2.10
+# Cirrio Core 0.2.11
 
 Предварительная сборка этапа 1 для Windows x64. Ветка `core` содержит нативное окно Cirrio на Rust. Chromium работает отдельным процессом. Для каждой вкладки Core открывает отдельную страницу. При переключении вкладок сохраняются история и введённый текст. После перезапуска заново загружаются адреса и восстанавливается активная вкладка.
 
@@ -10,7 +10,7 @@
 
 ```powershell
 npm test
-npm run visual -- -Executable "$env:LOCALAPPDATA\Programs\CirrioDesktop\app-0.2.10\Cirrio.exe"
+npm run visual -- -Executable "$env:LOCALAPPDATA\Programs\CirrioDesktop\app-0.2.11\Cirrio.exe"
 ```
 
 Тест открывает локальный сайт, проверяет переходы, завершает тестовый процесс движка для проверки восстановления и закрывает окно. Ключ `-Https` добавляет проверку загрузки example.com.

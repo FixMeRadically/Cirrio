@@ -190,20 +190,58 @@ impl ChromiumEngine {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 let targets = pipe.call(None, "Target.getTargets", json!({}))?;
-                if let Some(first) = targets["targetInfos"]
+                let pages = targets["targetInfos"]
                     .as_array()
-                    .and_then(|list| {
-                        list.iter()
-                            .find(|t| t["type"] == "page" && t["url"] == "about:blank")
-                    })
-                    .and_then(|t| t["targetId"].as_str())
-                {
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| t["type"] == "page")
+                    .collect::<Vec<_>>();
+                if let Some(blank) = pages.iter().find(|t| t["url"] == "about:blank") {
+                    let Some(first) = blank["targetId"].as_str() else {
+                        continue;
+                    };
+                    let first = first.to_owned();
+                    for target in pages {
+                        if target["targetId"].as_str() != Some(first.as_str()) {
+                            if let Some(target_id) = target["targetId"].as_str() {
+                                let _ = pipe.call(
+                                    None,
+                                    "Target.closeTarget",
+                                    json!({"targetId": target_id}),
+                                );
+                            }
+                        }
+                    }
                     pipe.call(
                         None,
                         "Target.setDiscoverTargets",
                         json!({"discover":true,"filter":[{"type":"page"}]}),
                     )?;
-                    return Ok(first.to_owned());
+                    return Ok(first);
+                }
+                if !pages.is_empty() {
+                    let created = pipe.call(
+                        None,
+                        "Target.createTarget",
+                        json!({"url":"about:blank","newWindow":false,"background":true}),
+                    )?;
+                    for target in pages {
+                        if let Some(target_id) = target["targetId"].as_str() {
+                            let _ = pipe.call(
+                                None,
+                                "Target.closeTarget",
+                                json!({"targetId": target_id}),
+                            );
+                        }
+                    }
+                    if let Some(first) = created["targetId"].as_str() {
+                        pipe.call(
+                            None,
+                            "Target.setDiscoverTargets",
+                            json!({"discover":true,"filter":[{"type":"page"}]}),
+                        )?;
+                        return Ok(first.to_owned());
+                    }
                 }
                 if Instant::now() > deadline {
                     return Err(EngineError::Unavailable);

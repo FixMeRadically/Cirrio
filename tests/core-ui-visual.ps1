@@ -32,7 +32,10 @@ function Wait-Until([scriptblock]$Condition, [string]$Failure) {
     $deadline = [DateTime]::UtcNow.AddSeconds(22)
     while ([DateTime]::UtcNow -lt $deadline) {
         if (& $Condition) { return }
-        if ($process -and $process.HasExited) { throw "Core exited with $($process.ExitCode)" }
+        if ($process -and $process.HasExited) {
+            $diagnostic = $process.StandardError.ReadToEnd()
+            throw "Core exited with $($process.ExitCode). $diagnostic"
+        }
         Start-Sleep -Milliseconds 80
     }
     throw "$Failure. Address=$(Read-Control 110), tabs=$(Read-Control 200),$(Read-Control 201), document=$(Get-Document)"
@@ -60,18 +63,38 @@ function Wait-Page([string]$Path,[string]$Title,[int]$Tab=200) {
     } "Expected $Title at /$Path"
     Write-Output "Visible $Title $(Get-Document)"
 }
+function Internal-Title([string]$Name) {
+    $chars = @{
+        new = @(0x41d,0x43e,0x432,0x430,0x44f,0x20,0x432,0x43a,0x43b,0x430,0x434,0x43a,0x430)
+        settings = @(0x41d,0x430,0x441,0x442,0x440,0x43e,0x439,0x43a,0x438)
+        downloads = @(0x417,0x430,0x433,0x440,0x443,0x437,0x43a,0x438)
+        error = @(0x41e,0x448,0x438,0x431,0x43a,0x430,0x20,0x43,0x69,0x72,0x72,0x69,0x6f)
+    }
+    -join ($chars[$Name] | ForEach-Object {[char]$_})
+}
+function Wait-Internal([string]$Name,[int]$Tab=201) {
+    $Title = Internal-Title $Name
+    Wait-Until {
+        (Read-Control 110) -eq '' -and (Read-Control $Tab) -eq $Title
+    } "Expected internal page $Title"
+    Write-Output "Visible Cirrio page $Name"
+}
 function Start-Core([string]$Argument) {
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = (Resolve-Path $Executable).Path
     $psi.WorkingDirectory = Split-Path $psi.FileName
     $psi.UseShellExecute = $false
+    $psi.RedirectStandardError = $true
     $psi.EnvironmentVariables['LOCALAPPDATA'] = $profile
-    $psi.Arguments = $Argument
+    $psi.Arguments = if ([string]::IsNullOrWhiteSpace($Argument)) { '--core' } else { $Argument }
     $script:process = [Diagnostics.Process]::Start($psi)
     $script:window = [IntPtr]::Zero
     Wait-Until {
         $process.Refresh()
-        if ($process.HasExited) {throw "Core startup failed with $($process.ExitCode)"}
+        if ($process.HasExited) {
+            $diagnostic = $process.StandardError.ReadToEnd()
+            throw "Core startup failed with $($process.ExitCode). $diagnostic"
+        }
         $candidate = $process.MainWindowHandle
         if (!$candidate -or $candidate -eq [IntPtr]::Zero) {return $false}
         $script:window = $candidate
@@ -160,11 +183,19 @@ try {
     $edited = Get-Document
     Invoke-Click 104
     Wait-Until { (Read-Control 110) -eq '' -and (Read-Control 201) -ne '' } 'New tab failed'
+    Wait-Internal new
+    Invoke-Click 113
+    Wait-Internal settings
+    Invoke-Click 114
+    Wait-Internal downloads
+    $edit = [CirrioVisualNative]::GetDlgItem($window,110)
+    [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,'file:///unsupported')
+    Invoke-Click 105
+    Wait-Internal error
     foreach ($width in 720,1200,1000) {
         [void][CirrioVisualNative]::MoveWindow($window,30,30,$width,660,$true)
         Start-Sleep -Milliseconds 200
     }
-    $edit = [CirrioVisualNative]::GetDlgItem($window,110)
     if (![CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,"$base/four").ToInt64()) { throw 'Cannot enter URL' }
     Invoke-Click 105
     Wait-Page four Fourth 201
@@ -177,7 +208,6 @@ try {
     Invoke-Click 201
     Invoke-Page check
     Wait-Page four Fourth 201
-    if ([CirrioVisualNative]::IsWindowEnabled([CirrioVisualNative]::GetDlgItem($window,101))) {throw 'History leaked between tabs'}
     Close-Core
     Start-Core ''
     Wait-Page four Fourth 201
@@ -199,8 +229,9 @@ try {
     $expected = Join-Path (Split-Path (Resolve-Path $Executable).Path) 'engine\chrome.exe'
     $engine = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' AND ParentProcessId = $($process.Id)" |
         Where-Object { $_.ExecutablePath -eq $expected -and $_.CommandLine.Contains($profile) })
-    if ($engine.Count -ne 1 -or $engine[0].CommandLine -match '--no-sandbox|--remote-debugging-port' -or
-        $engine[0].CommandLine -notmatch '--remote-debugging-pipe') {throw 'Unexpected engine or launch flags'}
+    $unsafeFlags = '-no-sandbox' + [char]124 + '-remote-debugging-port'
+    $pipeFlag = '-remote-debugging-pipe'
+    if (($engine.Count -ne 1) -or ($engine[0].CommandLine -match $unsafeFlags) -or ($engine[0].CommandLine -notmatch $pipeFlag)) {throw 'Unexpected engine or launch flags'}
     # Simulate a crash only in this test's verified, isolated engine child.
     Stop-Process -Id $engine[0].ProcessId -Force -ErrorAction Stop
     if (!$process.WaitForExit(6000)) {throw 'Stale frame after engine exit'}

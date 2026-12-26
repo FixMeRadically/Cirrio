@@ -9,22 +9,23 @@
 
 ## Stage 1 acceptance
 
-Core 0.2.10 uses a Rust window and a separate Chromium process. Each tab
+Core 0.2.11 uses a Rust window and a separate Chromium process. Each tab
 owns a page target and a session. The adapter issues history commands using
 committed entry IDs, reads the current URL on navigation events and refreshes
 titles once per second. It communicates over inherited pipes.
 
 The Windows test in `tests/core-ui-visual.ps1` uses a local fixture, real native
 button messages and reports from the visible document. It checks redirects,
-same-document history, reload, tab state, session restore and engine failure.
+same-document history, reload, tab state, session restore, Cirrio's new-tab,
+settings, downloads and error pages, plus engine failure.
 It resizes the window and compares a 960 × 106 capture of the native toolbar
 with a checked-in reference. Use `-UpdateBaseline` only for intentional visual
 changes. Review the PNG before committing it.
 
 Remaining gaps include the transition from a reparented kiosk window to an
-embeddable engine, Cirrio-owned navigation error pages and coverage of the
-rendered content during resizing. A restart reloads URLs. The session file
-does not preserve form values or previous navigation entries.
+embeddable engine and coverage of the rendered content during resizing. A
+restart reloads URLs. The session file does not preserve form values or
+previous navigation entries.
 
 The first Core build is complete when a clean profile can do all of the
 following from one Cirrio window.

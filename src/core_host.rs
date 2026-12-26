@@ -40,6 +40,8 @@ const ID_CLOSE_WINDOW: usize = 109;
 const ID_ADDRESS: usize = 110;
 const ID_TAB_BASE: usize = 200;
 const ID_BRAND: usize = 112;
+const ID_SETTINGS: usize = 113;
+const ID_DOWNLOADS: usize = 114;
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
@@ -67,9 +69,70 @@ struct CoreState {
 fn blank() -> url::Url {
     url::Url::parse("about:blank").unwrap()
 }
+
+fn html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn cirrio_page(title: &str, body: &str) -> url::Url {
+    let html = format!(
+        r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><style>
+        :root{{color-scheme:light;--ink:#202b3b;--muted:#6d7888;--panel:rgba(255,255,255,.82);--line:#d8dfe8;--accent:#202b3b}}
+        *{{box-sizing:border-box}} body{{margin:0;min-height:100vh;font:16px "Segoe UI",system-ui,sans-serif;color:var(--ink);background:radial-gradient(circle at 75% 18%,#fff 0,#eef2f7 42%,#e0e5ec 100%);display:flex;align-items:center;justify-content:center;padding:32px}}
+        main{{width:min(920px,100%);background:var(--panel);border:1px solid rgba(255,255,255,.9);border-radius:28px;padding:42px;box-shadow:0 24px 70px rgba(32,43,59,.16);backdrop-filter:blur(18px)}}
+        .brand{{display:flex;align-items:center;gap:14px;color:var(--ink);font-size:28px;font-weight:700;letter-spacing:-.03em}} .mark{{width:48px;height:48px;border-radius:16px;background:#202b3b;color:white;display:grid;place-items:center;font-size:30px;font-weight:700}}
+        h1{{font-size:34px;margin:28px 0 10px;letter-spacing:-.04em}} p{{color:var(--muted);line-height:1.55;margin:8px 0}} .hint{{margin-top:22px;padding:18px 20px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.66)}}
+        .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-top:26px}} .card{{padding:20px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.68)}} .card b{{display:block;margin-bottom:7px}} .pill{{display:inline-block;margin-top:20px;padding:12px 17px;border-radius:14px;background:var(--accent);color:white;text-decoration:none}}
+        code{{font-family:ui-monospace,Consolas,monospace;background:#edf1f5;border-radius:8px;padding:3px 6px;word-break:break-word}}
+        </style></head><body><main><div class="brand"><div class="mark">C</div><span>Cirrio</span></div>{}</main></body></html>"#,
+        title, body
+    );
+    let encoded = url::form_urlencoded::byte_serialize(html.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    url::Url::parse(&format!("data:text/html;charset=utf-8,{encoded}")).unwrap()
+}
+
+fn new_tab_page() -> url::Url {
+    cirrio_page(
+        "Новая вкладка",
+        "<h1>Добро пожаловать в Cirrio</h1><p>Быстрый доступ к поиску и инструментам браузера.</p><div class=hint>Введи адрес или запрос в адресной строке сверху</div><div class=grid><div class=card><b>Приватность</b><p>Разрешения и защита профиля управляются из настроек Cirrio.</p></div><div class=card><b>Загрузки</b><p>Здесь появится список файлов, загруженных из этой вкладки.</p></div><div class=card><b>Гибкая рабочая область</b><p>В следующих версиях здесь появятся модули и виджеты.</p></div></div>",
+    )
+}
+
+fn settings_page() -> url::Url {
+    cirrio_page(
+        "Настройки",
+        "<h1>Настройки Cirrio</h1><p>Все параметры браузера собраны в одном интерфейсе Cirrio.</p><div class=grid><div class=card><b>Профиль</b><p>Сессия, запуск и перенос данных из других браузеров.</p></div><div class=card><b>Приватность и безопасность</b><p>Защита от трекеров, разрешения сайтов и сетевой режим.</p></div><div class=card><b>Внешний вид</b><p>Тема, плотность интерфейса и будущая сетка модулей.</p></div></div><div class=hint>Расширенные параметры появятся здесь по мере готовности Core.</div>",
+    )
+}
+
+fn downloads_page() -> url::Url {
+    cirrio_page(
+        "Загрузки",
+        "<h1>Загрузки</h1><p>История файлов этого профиля пока пуста.</p><div class=hint>Когда загрузка начнётся, Cirrio покажет файл, источник, размер и состояние здесь.</div>",
+    )
+}
+
+fn error_page(input: &str, reason: &str) -> url::Url {
+    cirrio_page(
+        "Ошибка Cirrio",
+        &format!(
+            "<h1>Не удалось открыть страницу</h1><p>{}</p><div class=hint>Запрос <code>{}</code></div><p>Проверь адрес или введи поисковый запрос.</p>",
+            html_escape(reason),
+            html_escape(input)
+        ),
+    )
+}
+
 fn restore_url(value: &str) -> Option<url::Url> {
     if value == "about:blank" {
-        Some(blank())
+        Some(new_tab_page())
     } else {
         cirrio::web(value)
     }
@@ -239,22 +302,23 @@ unsafe fn layout(hwnd: HWND, state: &CoreState) {
     let w = rect.right;
     let count = state.controller.snapshot().tabs.len().max(1) as i32;
     let width = ((w - 365) / count).clamp(1, 212);
-    let end = 112 + width * count;
     for (id, x, y, size) in [
         (ID_BRAND, 10, 9, 92),
         (ID_MINIMIZE, w - 128, 9, 34),
         (ID_MAXIMIZE, w - 86, 9, 34),
         (ID_CLOSE_WINDOW, w - 44, 9, 34),
-        (ID_NEW_TAB, end, 9, 34),
-        (ID_CLOSE_TAB, end + 40, 9, 34),
         (ID_BACK, 10, 62, 34),
         (ID_FORWARD, 52, 62, 34),
         (ID_RELOAD, 94, 62, 34),
+        (ID_NEW_TAB, 126, 62, 30),
+        (ID_CLOSE_TAB, 160, 62, 30),
+        (ID_SETTINGS, 194, 62, 30),
+        (ID_DOWNLOADS, 228, 62, 30),
         (ID_GO, w - 47, 62, 34),
     ] {
         MoveWindow(GetDlgItem(hwnd, id as i32), x, y, size, 34, 1);
     }
-    MoveWindow(state.address, 160, 68, (w - 218).max(1), 23, 1);
+    MoveWindow(state.address, 264, 68, (w - 322).max(1), 23, 1);
     for (i, &button) in state.tab_buttons.iter().take(count as usize).enumerate() {
         MoveWindow(button, 112 + i as i32 * width, 9, (width - 6).max(1), 34, 1);
     }
@@ -286,7 +350,21 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
         EnableWindow(GetDlgItem(hwnd, id as i32), enabled as i32);
     }
     if state.tab_buttons.is_empty() {
-        for id in ID_BACK..=ID_BRAND {
+        for id in [
+            ID_BACK,
+            ID_FORWARD,
+            ID_RELOAD,
+            ID_NEW_TAB,
+            ID_GO,
+            ID_CLOSE_TAB,
+            ID_MINIMIZE,
+            ID_MAXIMIZE,
+            ID_CLOSE_WINDOW,
+            ID_ADDRESS,
+            ID_BRAND,
+            ID_SETTINGS,
+            ID_DOWNLOADS,
+        ] {
             let button = GetDlgItem(hwnd, id as i32);
             if !button.is_null() {
                 let font = match id {
@@ -425,20 +503,31 @@ unsafe extern "system" fn window_proc(
                 let result = match id {
                     ID_GO => {
                         let input = text(state.address);
-                        let Some(url) =
-                            cirrio::address(&input, "DuckDuckGo").and_then(|s| cirrio::web(&s))
-                        else {
-                            select_address(state.address);
-                            return 0;
-                        };
-                        SetFocus(hwnd);
-                        state.controller.navigate(active, url)
+                        match cirrio::address(&input, "DuckDuckGo").and_then(|s| cirrio::web(&s)) {
+                            Some(url) => {
+                                SetFocus(hwnd);
+                                state.controller.navigate(active, url)
+                            }
+                            None => state.controller.navigate(
+                                active,
+                                error_page(
+                                    &input,
+                                    if input.trim().is_empty() {
+                                        "Введи адрес или поисковый запрос"
+                                    } else {
+                                        "Адрес использует неподдерживаемую схему"
+                                    },
+                                ),
+                            ),
+                        }
                     }
                     ID_BACK => state.controller.back(active),
                     ID_FORWARD => state.controller.forward(active),
                     ID_RELOAD => state.controller.reload(active),
-                    ID_NEW_TAB => state.controller.new_tab(blank()).map(|_| ()),
+                    ID_NEW_TAB => state.controller.new_tab(new_tab_page()).map(|_| ()),
                     ID_CLOSE_TAB => state.controller.close_tab(active).map(|_| ()),
+                    ID_SETTINGS => state.controller.navigate(active, settings_page()),
+                    ID_DOWNLOADS => state.controller.navigate(active, downloads_page()),
                     id if id >= ID_TAB_BASE => state
                         .controller
                         .snapshot()
@@ -575,7 +664,7 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
         .first()
         .cloned()
         .or_else(|| external.clone())
-        .unwrap_or_else(blank);
+        .unwrap_or_else(new_tab_page);
     let mut controller = match BrowserController::new(adapter, home) {
         Ok(c) => c,
         Err(e) => {
@@ -638,8 +727,10 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             ("→", ID_FORWARD),
             ("↻", ID_RELOAD),
             ("+", ID_NEW_TAB),
-            ("→", ID_GO),
             ("×", ID_CLOSE_TAB),
+            ("⚙", ID_SETTINGS),
+            ("↓", ID_DOWNLOADS),
+            ("→", ID_GO),
             ("Cirrio", ID_BRAND),
             ("−", ID_MINIMIZE),
             ("□", ID_MAXIMIZE),
@@ -767,7 +858,7 @@ fn state_address(controller: &BrowserController<ChromiumEngine>) -> String {
         .tabs
         .iter()
         .find(|tab| tab.id == controller.active())
-        .filter(|tab| tab.url.as_str() != "about:blank")
+        .filter(|tab| tab.url.scheme() != "about" && tab.url.scheme() != "data")
         .map(|tab| tab.url.to_string())
         .unwrap_or_default()
 }

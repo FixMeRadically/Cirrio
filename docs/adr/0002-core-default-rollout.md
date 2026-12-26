@@ -18,7 +18,7 @@ and waits for the child to exit before falling back to process termination.
 
 The parent window checks the Chromium child with a timer. If the engine exits,
 Core closes its own window instead of leaving a stale blank frame. From
-0.2.10 the launch path uses two inherited pipe handles. It does not expose
+0.2.11 the launch path uses two inherited pipe handles. It does not expose
 a remote debugging TCP port or accept a sandbox bypass environment variable.
 The Windows test checks the actual command line in its temporary profile.
 
