@@ -7,6 +7,7 @@
     "dist": "powershell.exe -NoProfile -File scripts/build.ps1 -Installer",
     "test": "cargo test --locked --release && node --test tests/*.test.cjs",
     "smoke": "node tests/browser.cjs",
+    "visual": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-ui-visual.ps1",
     "sign": "node scripts/key.cjs"
   },
   "devDependencies": {

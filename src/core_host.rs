@@ -23,6 +23,7 @@ use windows_sys::Win32::{
     UI::{
         Controls::{DRAWITEMSTRUCT, ODT_BUTTON},
         HiDpi::SetProcessDpiAwarenessContext,
+        Input::KeyboardAndMouse::ReleaseCapture,
         WindowsAndMessaging::*,
     },
 };
@@ -33,8 +34,12 @@ const ID_RELOAD: usize = 103;
 const ID_NEW_TAB: usize = 104;
 const ID_GO: usize = 105;
 const ID_CLOSE_TAB: usize = 106;
+const ID_MINIMIZE: usize = 107;
+const ID_MAXIMIZE: usize = 108;
+const ID_CLOSE_WINDOW: usize = 109;
 const ID_ADDRESS: usize = 110;
 const ID_TAB_BASE: usize = 200;
+const ID_BRAND: usize = 112;
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
@@ -371,6 +376,24 @@ unsafe fn paint_frame(hwnd: HWND) {
     let brush = CreateSolidBrush(color(244, 247, 252));
     FillRect(dc, &rect, brush);
     DeleteObject(brush as _);
+    let title = RECT {
+        left: 0,
+        top: 0,
+        right: rect.right,
+        bottom: 40,
+    };
+    let title_brush = CreateSolidBrush(color(232, 238, 247));
+    FillRect(dc, &title, title_brush);
+    DeleteObject(title_brush as _);
+    let divider = RECT {
+        left: 0,
+        top: 78,
+        right: rect.right,
+        bottom: 80,
+    };
+    let divider_brush = CreateSolidBrush(color(216, 224, 235));
+    FillRect(dc, &divider, divider_brush);
+    DeleteObject(divider_brush as _);
     EndPaint(hwnd, &paint);
 }
 
@@ -379,18 +402,31 @@ unsafe fn layout(hwnd: HWND, state: &CoreState) {
     GetClientRect(hwnd, &mut rect);
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let close_x = (width - 92).max(480);
+    let close_x = (width - 46).max(480);
+    let max_x = close_x - 38;
+    let min_x = max_x - 38;
     let go_x = (close_x - 98).max(390);
-    let _ = MoveWindow(state.address, 140, 48, (go_x - 154).max(180), 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_BACK as i32), 12, 48, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_FORWARD as i32), 50, 48, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_RELOAD as i32), 88, 48, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_NEW_TAB as i32), 126, 48, 34, 34, 1);
-    let _ = MoveWindow(GetDlgItem(hwnd, ID_GO as i32), go_x, 48, 88, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_BRAND as i32), 12, 5, 120, 30, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_MINIMIZE as i32), min_x, 5, 34, 30, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_MAXIMIZE as i32), max_x, 5, 34, 30, 1);
+    let _ = MoveWindow(
+        GetDlgItem(hwnd, ID_CLOSE_WINDOW as i32),
+        close_x,
+        5,
+        34,
+        30,
+        1,
+    );
+    let _ = MoveWindow(state.address, 140, 86, (go_x - 154).max(180), 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_BACK as i32), 12, 86, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_FORWARD as i32), 50, 86, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_RELOAD as i32), 88, 86, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_NEW_TAB as i32), 126, 86, 34, 34, 1);
+    let _ = MoveWindow(GetDlgItem(hwnd, ID_GO as i32), go_x, 86, 88, 34, 1);
     let _ = MoveWindow(
         GetDlgItem(hwnd, ID_CLOSE_TAB as i32),
-        close_x,
-        48,
+        close_x - 88,
+        86,
         80,
         34,
         1,
@@ -399,7 +435,7 @@ unsafe fn layout(hwnd: HWND, state: &CoreState) {
         state.content,
         std::ptr::null_mut(),
         0,
-        92,
+        130,
         width,
         (height - 84).max(1),
         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
@@ -409,7 +445,7 @@ unsafe fn layout(hwnd: HWND, state: &CoreState) {
         let _ = MoveWindow(
             *button,
             12 + index as i32 * tab_width,
-            8,
+            44,
             tab_width - 6,
             32,
             1,
@@ -473,6 +509,12 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_ERASEBKGND => return 1,
+        WM_LBUTTONDOWN => {
+            if ((lparam >> 16) & 0xffff) < 40 {
+                ReleaseCapture();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+            }
+        }
         WM_PAINT => {
             paint_frame(hwnd);
         }
@@ -491,6 +533,9 @@ unsafe extern "system" fn window_proc(
         }
         WM_COMMAND => {
             let id = (wparam & 0xffff) as usize;
+            if id == ID_ADDRESS {
+                return 0;
+            }
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
                 let active = state.controller.active();
@@ -503,7 +548,10 @@ unsafe extern "system" fn window_proc(
                             format!("https://{input}")
                         };
                         match url::Url::parse(&candidate) {
-                            Ok(url) => state.controller.navigate(active, url).map(|_| ()),
+                            Ok(url) => {
+                                let result = state.controller.navigate(active, url);
+                                result.map(|_| ())
+                            }
                             Err(error) => state
                                 .controller
                                 .navigate(
@@ -536,6 +584,25 @@ unsafe extern "system" fn window_proc(
                         }
                         Ok::<(), EngineError>(())
                     })(),
+                    ID_MINIMIZE => {
+                        ShowWindow(hwnd, SW_MINIMIZE);
+                        Ok(())
+                    }
+                    ID_MAXIMIZE => {
+                        ShowWindow(
+                            hwnd,
+                            if IsZoomed(hwnd) == 0 {
+                                SW_MAXIMIZE
+                            } else {
+                                SW_RESTORE
+                            },
+                        );
+                        Ok(())
+                    }
+                    ID_CLOSE_WINDOW => {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        Ok(())
+                    }
                     id if id >= ID_TAB_BASE => {
                         let index = id - ID_TAB_BASE;
                         let selected = state
@@ -690,7 +757,7 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
             WS_EX_APPWINDOW,
             class.as_ptr(),
             wide("Cirrio").as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1360,
@@ -734,6 +801,25 @@ pub fn start(root: &Path, initial: Option<&str>) -> Result<(), String> {
                 42,
                 if id == ID_GO { 90 } else { 28 },
                 34,
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
+                instance,
+            );
+        }
+        for (caption, id) in [
+            ("Cirrio", ID_BRAND),
+            ("−", ID_MINIMIZE),
+            ("□", ID_MAXIMIZE),
+            ("×", ID_CLOSE_WINDOW),
+        ] {
+            add_control(
+                hwnd,
+                "BUTTON",
+                caption,
+                id,
+                0,
+                0,
+                34,
+                30,
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 instance,
             );

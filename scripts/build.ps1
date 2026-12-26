@@ -18,7 +18,8 @@ if ((Get-FileHash .local/expert.tar.gz).Hash -ne 'a604c095282582fb7a466a47c94571
 New-Item -ItemType Directory -Force .local/bundle | Out-Null
 tar.exe -xf .local/expert.tar.gz -C .local/bundle
 if ($LASTEXITCODE) {throw 'Tor extraction failed'}
-$compiler=(Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+$compiler=(Get-ChildItem "$PSScriptRoot/../.local/nsis-3.11/nsis-3.11/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+if (!$compiler) { $compiler=(Get-Command makensis.exe -ErrorAction SilentlyContinue).Source }
 if (!$compiler) { $compiler=(Get-ChildItem "$env:USERPROFILE/AppData/Local/electron-builder/Cache/nsis-*/nsis-3.*/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
 if (!$compiler) {throw 'NSIS 3 is required'}
 if($Offline){& $compiler /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" /DOFFLINE /DSUFFIX=-offline scripts/setup.nsi}
