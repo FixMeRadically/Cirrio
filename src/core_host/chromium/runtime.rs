@@ -244,7 +244,7 @@ extern "C" fn RunWinMain(
         },
         locale: "ru".into(),
         command_line_args_disabled: 1,
-        log_file: root.join("cef.log").to_string_lossy().as_ref().into(),
+        log_severity: LogSeverity::DISABLE,
         ..Default::default()
     };
     if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) != 1 {

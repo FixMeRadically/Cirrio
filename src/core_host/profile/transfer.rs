@@ -22,7 +22,139 @@ fn load(dir: &Path, name: &str, limit: u64) -> Result<Value, &'static str> {
     }
     serde_json::from_slice(&read_limited(&path, limit).map_err(|_| INVALID)?).map_err(|_| INVALID)
 }
+const FILES: [&str; 4] = [
+    "favorites.json",
+    "history.json",
+    "downloads.json",
+    "settings.json",
+];
+const APPEARANCE: [&str; 11] = [
+    "dark_mode",
+    "board",
+    "motion",
+    "menu_accent",
+    "menu_shape",
+    "compact_menu",
+    "tile_size",
+    "tint",
+    "backdrop",
+    "tile_columns",
+    "corner_style",
+];
+
+fn portable(v: &Value) -> Option<Url> {
+    cirrio::web(v.as_str()?).filter(|u| {
+        u.query().is_none() && u.fragment().is_none() && super::super::protection::persistable(u)
+    })
+}
+
+const MARKER: &[u8] = b"Cirrio restore v1";
+fn owned(path: &Path) -> bool {
+    let file = path.join("journal");
+    regular(path) && regular(&file) && read_limited(&file, 64).is_ok_and(|v| v == MARKER)
+}
+fn discard(stage: &Path) -> io::Result<()> {
+    if !owned(stage) {
+        return fs::remove_dir(stage);
+    }
+    for entry in fs::read_dir(stage)? {
+        let entry = entry?;
+        if entry.file_name() != "journal" && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    fs::remove_file(stage.join("journal"))?;
+    fs::remove_dir(stage)
+}
+
+// Only a fully staged directory can become pending. Keep the originals
+// until the entire rollback succeeds, including across a second interruption.
+pub(super) fn recover(root: &Path) -> io::Result<()> {
+    let stage = root.join("restore.preparing");
+    let pending = root.join("restore.pending");
+    if stage.try_exists()? {
+        if !regular(&stage) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        discard(&stage)?;
+    }
+    if !pending.try_exists()? {
+        return Ok(());
+    }
+    if !owned(&pending) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    for file in FILES.into_iter().rev() {
+        // An unconsumed new file means the live file was never replaced.
+        if pending.join(file).try_exists()? {
+            continue;
+        }
+        let old = pending.join(format!("{file}.old"));
+        let absent = pending.join(format!("{file}.absent"));
+        let live = root.join(file);
+        if regular(&old) && old.is_file() && !absent.try_exists()? {
+            let tmp = pending.join(format!("{file}.rollback"));
+            if tmp.try_exists()? {
+                fs::remove_file(&tmp)?;
+            }
+            fs::copy(&old, &tmp)?;
+            fs::File::options().write(true).open(&tmp)?.sync_all()?;
+            fs::rename(tmp, live)?;
+        } else if regular(&absent) && absent.is_file() && !old.try_exists()? {
+            if live.try_exists()? {
+                fs::remove_file(live)?;
+            }
+        } else {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    fs::rename(pending, &stage)?;
+    discard(&stage)
+}
+
 impl Profile {
+    pub(super) fn export_records(&self) -> [(&'static str, Value); 4] {
+        let settings = self.settings.value();
+        let mut prefs = json!({});
+        for key in APPEARANCE {
+            prefs[key] = settings[key].clone();
+        }
+        if let Some(rows) = prefs["board"].as_array_mut() {
+            rows.retain(|row| {
+                row["kind"] != "note" && (row["kind"] != "link" || portable(&row["text"]).is_some())
+            });
+        }
+        let links: Vec<_> = self
+            .links
+            .iter()
+            .filter_map(|row| {
+                let url = portable(&row["url"])?;
+                Some(json!({"title":row["title"].as_str()?,"url":url.as_str()}))
+            })
+            .collect();
+        let history: Vec<_> = self
+            .recent
+            .iter()
+            .filter(|_| self.settings.remember)
+            .filter_map(|row| {
+                let url = portable(&row["url"])?;
+                Some(
+                    json!({"title":url.host_str()?,"url":url.as_str(),"time":row["time"].as_u64()}),
+                )
+            })
+            .collect();
+        let items:Vec<_>=self.items.iter().filter_map(|row|{
+            let source=row["source"].as_str().and_then(cirrio::web).map(|u|u.origin().ascii_serialization());
+            Some(json!({"guid":row["guid"].as_str()?,"name":row["name"].as_str()?,"source":source,
+                "time":row["time"].as_u64(),"received":row["received"].as_u64()}))
+        }).collect();
+        [
+            (FILES[0], json!(links)),
+            (FILES[1], json!(history)),
+            (FILES[2], json!(items)),
+            (FILES[3], prefs),
+        ]
+    }
     // Paths come directly from the native picker, never from renderer strings.
     pub(crate) fn selected_path(&mut self, engine: &mut ChromiumEngine, purpose: u32, path: &Path) {
         if crate::core_host::private_window() {
@@ -62,19 +194,7 @@ impl Profile {
         }
         // Copy only appearance keys. In particular do not probe any imported directory.
         let mut settings = self.settings.value();
-        for key in [
-            "dark_mode",
-            "board",
-            "motion",
-            "menu_accent",
-            "menu_shape",
-            "compact_menu",
-            "tile_size",
-            "tint",
-            "backdrop",
-            "tile_columns",
-            "corner_style",
-        ] {
+        for key in APPEARANCE {
             if let Some(v) = raw.get(key) {
                 settings[key] = v.clone();
             }
@@ -166,47 +286,46 @@ impl Profile {
             ("downloads.json", json!(next.items)),
             ("settings.json", next.settings.value()),
         ];
-        // Validate and stage all four writes before changing any live file.
-        let stage = self
-            .root
-            .join(format!("transfer-{}-{}", std::process::id(), self.revision));
-        fs::create_dir(&stage).map_err(|_| WRITE_ERROR)?;
-        let result = (|| {
-            for (file, value) in &records {
-                save(&stage.join(file), value).map_err(|_| WRITE_ERROR)?;
-                let live = self.root.join(file);
-                if live.try_exists().map_err(|_| WRITE_ERROR)? {
-                    if !regular(&live) || !live.is_file() {
-                        return Err(WRITE_ERROR);
-                    }
-                    fs::copy(&live, stage.join(format!("{file}.old"))).map_err(|_| WRITE_ERROR)?;
-                }
-            }
-            for (i, (file, _)) in records.iter().enumerate() {
-                if fs::rename(stage.join(file), self.root.join(file)).is_err() {
-                    for (prev, _) in records[..i].iter().rev() {
-                        let old = stage.join(format!("{prev}.old"));
-                        let current = self.root.join(prev);
-                        let restored = if old.exists() {
-                            fs::rename(old, current)
-                        } else {
-                            fs::remove_file(current)
-                        };
-                        if restored.is_err() {
-                            return Err(
-                                "Ошибка отката. Исходные файлы оставлены в папке transfer профиля.",
-                            );
-                        }
-                    }
-                    return Err(WRITE_ERROR);
-                }
-            }
-            Ok(())
-        })();
-        if result.is_ok() || result == Err(WRITE_ERROR) {
-            let _ = fs::remove_dir_all(stage);
+        let stage = self.root.join("restore.preparing");
+        let pending = self.root.join("restore.pending");
+        if pending.try_exists().map_err(|_| WRITE_ERROR)? {
+            return Err("Перезапусти Cirrio для восстановления профиля.");
         }
-        result?;
+        fs::create_dir(&stage).map_err(|_| WRITE_ERROR)?;
+        let result = (|| -> io::Result<()> {
+            use std::io::Write;
+            let mut marker = fs::File::create_new(stage.join("journal"))?;
+            marker.write_all(MARKER)?;
+            marker.sync_all()?;
+            drop(marker);
+            for (file, value) in &records {
+                save(&stage.join(file), value)?;
+                let live = self.root.join(file);
+                if live.try_exists()? {
+                    if !regular(&live) || !live.is_file() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    let old = stage.join(format!("{file}.old"));
+                    fs::copy(&live, &old)?;
+                    fs::File::options().write(true).open(old)?.sync_all()?;
+                } else {
+                    fs::File::create_new(stage.join(format!("{file}.absent")))?.sync_all()?;
+                }
+            }
+            fs::rename(&stage, &pending)?;
+            for file in FILES {
+                fs::rename(pending.join(file), self.root.join(file))?;
+            }
+            // Single directory rename is the commit point.
+            fs::rename(&pending, &stage)
+        })();
+        if result.is_err() {
+            recover(&self.root).map_err(|_| {
+                "Не удалось завершить откат. Закрой Cirrio и перезапусти его для восстановления."
+            })?;
+            return Err(WRITE_ERROR);
+        }
+        let _ = discard(&stage);
         let message = format!(
             "Профиль восстановлен. Добавлено закладок: {}, страниц: {}, записей загрузок: {}.",
             next.links.len() - self.links.len(),
@@ -223,6 +342,65 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_transfer_recovers_before_open() {
+        let root = env::temp_dir().join(format!(
+            "cirrio-journal-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for count in 0..=4 {
+            let dir = root.join(count.to_string());
+            let journal = dir.join("restore.pending");
+            fs::create_dir_all(&journal).unwrap();
+            fs::write(journal.join("journal"), MARKER).unwrap();
+            for (i, file) in FILES.iter().enumerate() {
+                if i % 2 == 0 {
+                    fs::write(journal.join(format!("{file}.old")), b"[]").unwrap();
+                    fs::write(dir.join(file), b"[]").unwrap();
+                } else {
+                    fs::write(journal.join(format!("{file}.absent")), b"").unwrap();
+                }
+                fs::write(journal.join(file), b"{}").unwrap();
+                if i < count {
+                    fs::rename(journal.join(file), dir.join(file)).unwrap();
+                }
+            }
+            Profile::open(&dir).unwrap();
+            assert!(!journal.exists());
+            for (i, file) in FILES.iter().enumerate() {
+                if i % 2 == 0 {
+                    assert_eq!(fs::read(dir.join(file)).unwrap(), b"[]");
+                } else {
+                    assert!(!dir.join(file).exists());
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn export_uses_only_portable_fields() {
+        let root = env::temp_dir().join(format!("cirrio-export-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut p = Profile::open(&root).unwrap();
+        p.links = vec![
+            json!({"url":"https://safe.test/","title":"OK","cookie":"PRIVATE"}),
+            json!({"url":"https://safe.test/?q=PRIVATE","title":"drop"}),
+        ];
+        p.settings.board = json!([{"kind":"note","text":"PRIVATE"}]);
+        p.items = vec![
+            json!({"name":"file","guid":"1","source":"https://safe.test/PRIVATE","token":"PRIVATE","path":"PRIVATE"}),
+        ];
+        p.record("https://safe.test/read", "PRIVATE");
+        let exported = json!(p.export_records()).to_string();
+        assert!(!exported.contains("PRIVATE"));
+        assert!(exported.contains("safe.test/read"));
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn backup_roundtrip_and_failed_restore() {
         let root = env::temp_dir().join(format!(

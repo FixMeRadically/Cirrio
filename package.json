@@ -1,6 +1,6 @@
 {
   "name": "cirrio",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "private": true,
   "scripts": {
     "build": "powershell.exe -NoProfile -File scripts/build.ps1",

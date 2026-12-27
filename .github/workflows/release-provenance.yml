@@ -1,0 +1,70 @@
+name: Windows package
+on:
+  pull_request:
+    branches: [core]
+  push:
+    branches: [core]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Windows clean install
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install build tools
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.11 --no-progress --yes
+          if ($LASTEXITCODE) {throw 'NSIS'}
+          npm.cmd ci --ignore-scripts
+      - name: Build and verify Windows installer
+        shell: pwsh
+        run: |
+          ./scripts/build.ps1 -Installer -Offline
+          cargo test --release --locked
+          if ($LASTEXITCODE) { throw 'Tests' }
+          cargo clippy --locked --release --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'Clippy' }
+          ./tests/core-install.ps1 -PackageOnly
+          node scripts/build-evidence.cjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Cirrio-${{ github.sha }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/Cirrio-*-offline.exe
+            dist/build-metadata.json
+            dist/cirrio-sbom.cdx.json
+  attest:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/core' && github.ref_protected
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Cirrio-${{ github.sha }}
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/Cirrio-*-offline.exe
+          sbom-path: dist/cirrio-sbom.cdx.json

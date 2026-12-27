@@ -1,0 +1,15 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const crypto=require('node:crypto')
+const verify=require('../scripts/verify-release.cjs')
+test('Публикация принимает только подписанную версию и установщик',()=>{
+  const keys=crypto.generateKeyPairSync('ed25519')
+  const bytes=Buffer.from('test-only')
+  const digest=crypto.createHash('sha256').update(bytes).digest('hex')
+  const signature=crypto.sign(null,Buffer.from('1.2.3:'+digest),keys.privateKey).toString('base64')
+  const m={version:'1.2.3',digest,signature}
+  assert.ok(verify(m,'1.2.3',bytes,keys.publicKey))
+  assert.ok(!verify(m,'1.2.4',bytes,keys.publicKey))
+  assert.ok(!verify(m,'1.2.3',Buffer.from('changed'),keys.publicKey))
+  assert.ok(!verify({...m,signature:''},'1.2.3',bytes,keys.publicKey))
+})
