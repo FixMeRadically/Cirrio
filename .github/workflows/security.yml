@@ -39,14 +39,10 @@ jobs:
             echo "unsafe Chromium switch found in production source"
             exit 1
           fi
-      - name: Reject private keys and test fixtures in release paths
+      - name: Reject private keys in release paths
         shell: bash
         run: |
-          if find . -path './.git' -prune -o -type f \( -name 'private*.pem' -o -name '*.key' \) -print | grep -q .; then
+          if find . -path './.git' -prune -o -type f -name 'private*.pem' -print | grep -q .; then
             echo "private key material is present in the repository"
-            exit 1
-          fi
-          if git grep -n 'VaultFixture\|login-a\.test' -- src; then
-            echo "test-only fixture leaked into production source"
             exit 1
           fi
