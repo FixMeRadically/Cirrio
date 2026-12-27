@@ -82,6 +82,8 @@ input{flex:1;min-width:160px}
 <section class="sheet">
 <div class="row"><div><b>Защита от опасных сайтов</b><p id="threats"></p><p>Cirrio проверяет адреса локально. Список HaGeZi TIF Medium загружается с GitHub при запуске, если прошло 8 часов. История не отправляется.</p></div><button data-action="update-threats">Обновить список</button></div>
 <div class="row"><div><b>Пароли</b><p id="vault">На сайте выбери в меню «Сохранить логин и пароль». Для заполнения используй Ctrl+Shift+L. Одна запись на HTTPS-источник, защита Windows DPAPI.</p></div></div>
+<div class="row"><div><b>Профиль</b><p>Импорт закладок принимает JSON Chromium и HTML Netscape. Резервная копия содержит настройки, историю, закладки и список загрузок. Пароли в неё не включаются.</p></div><div class="actions"><button data-action="import-bookmarks">Импортировать закладки</button><button data-action="backup-profile">Создать резервную копию</button></div></div>
+<div class="row"><div><b>Хранилище паролей</b><p>Все сохранённые записи можно удалить одним действием. Заполнение остаётся привязано к активному HTTPS-источнику.</p></div><button data-action="forget-all-logins">Удалить все записи</button></div>
 <div id="logins"></div></section>
 <section class="sheet">
 <div class="row"><div><b>Сохранять историю</b><p>Отключение остановит запись новых посещений. Открытые вкладки восстанавливаются отдельно.</p></div><button role="switch" aria-label="Сохранять историю" data-action="remember"></button></div>
@@ -107,8 +109,8 @@ function request(action){window.cirrioAction(action)}
 document.addEventListener('click',e=>{
     const action=e.target.closest('button')?.dataset.action
     if(!e.isTrusted||!action)return
-    if(action==='clear-cookies'||action.startsWith('forget-login:')||action==='reset'){
-        askCirrio(action==='reset'?'Сбросить настройки и макет главной страницы?':'Удалить эти данные без возможности отмены?',()=>request(action))
+    if(action==='clear-cookies'||action.startsWith('forget-login:')||action==='forget-all-logins'||action==='reset'){
+        askCirrio(action==='reset'?'Сбросить настройки и макет главной страницы?':action==='forget-all-logins'?'Удалить все сохранённые записи паролей без возможности отмены?':'Удалить эти данные без возможности отмены?',()=>request(action))
         return
     }
     request(action)
@@ -145,6 +147,8 @@ function render(){
             pause.dataset.action=(d.paused?'resume:':'pause:')+d.guid
             row.append(pause)
         }
+        if(!live&&d.path){const show=node('button','Показать в папке');show.dataset.action='show:'+d.guid;row.append(show)}
+        if(!live&&(d.state==='interrupted'||d.state==='canceled')&&d.url){const retry=node('button','Повторить');retry.dataset.action='retry:'+d.guid;row.append(retry)}
         row.append(button)
         rows.push(row)
     }

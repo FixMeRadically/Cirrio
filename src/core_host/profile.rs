@@ -446,6 +446,146 @@ impl Profile {
         self.revision += 1;
         Ok(())
     }
+
+    fn import_candidate(out: &mut Vec<Value>, title: &str, raw_url: &str) {
+        if out.len() >= 400 {
+            return;
+        }
+        let Some(url) = cirrio::web(raw_url).filter(super::protection::persistable) else {
+            return;
+        };
+        if url.as_str().len() > 4096 || out.iter().any(|v| v["url"] == url.as_str()) {
+            return;
+        }
+        let title = title.trim().chars().take(80).collect::<String>();
+        let title = if title.is_empty() {
+            url.host_str().unwrap_or("Страница").to_string()
+        } else {
+            title
+        };
+        out.push(json!({"title":title,"url":url.as_str()}));
+    }
+
+    fn collect_chromium_bookmarks(node: &Value, out: &mut Vec<Value>) {
+        if out.len() >= 400 {
+            return;
+        }
+        if node["type"] == "url" {
+            if let (Some(title), Some(url)) = (node["name"].as_str(), node["url"].as_str()) {
+                Self::import_candidate(out, title, url);
+            }
+        }
+        if let Some(children) = node["children"].as_array() {
+            for child in children {
+                Self::collect_chromium_bookmarks(child, out);
+            }
+        }
+        if let Some(roots) = node["roots"].as_object() {
+            for child in roots.values() {
+                Self::collect_chromium_bookmarks(child, out);
+            }
+        }
+    }
+
+    fn html_entity_decode(value: &str) -> String {
+        value
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+    }
+
+    fn collect_netscape_bookmarks(text: &str, out: &mut Vec<Value>) {
+        let upper = text.to_ascii_uppercase();
+        for (start, _) in upper.match_indices("HREF=") {
+            if out.len() >= 400 {
+                break;
+            }
+            let rest = &text[start + 5..];
+            let Some(quote) = rest.chars().next() else {
+                continue;
+            };
+            if quote != '"' && quote != '\'' {
+                continue;
+            }
+            let value = &rest[quote.len_utf8()..];
+            let Some(end) = value.find(quote) else {
+                continue;
+            };
+            let url = Self::html_entity_decode(&value[..end]);
+            let after = &value[end + quote.len_utf8()..];
+            let Some(gt) = after.find('>') else {
+                continue;
+            };
+            let after = &after[gt + 1..];
+            let Some(close) = after.to_ascii_uppercase().find("</A>") else {
+                continue;
+            };
+            let title = Self::html_entity_decode(after[..close].trim());
+            Self::import_candidate(out, &title, &url);
+        }
+    }
+
+    pub fn import_bookmarks(&mut self, path: &Path) -> Result<usize, &'static str> {
+        let bytes = fs::read(path).map_err(|_| "Не удалось прочитать файл закладок")?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("Файл закладок слишком большой");
+        }
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| "Файл закладок имеет неверную кодировку")?;
+        let mut imported = Vec::new();
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            Self::collect_chromium_bookmarks(&value, &mut imported);
+        } else {
+            Self::collect_netscape_bookmarks(text, &mut imported);
+        }
+        if imported.is_empty() {
+            return Err("В файле не найдено безопасных веб-закладок");
+        }
+        let before = self.links.len();
+        let mut next = self.links.clone();
+        for item in imported {
+            if next.len() >= 400 {
+                break;
+            }
+            if !next.iter().any(|v| v["url"] == item["url"]) {
+                next.push(item);
+            }
+        }
+        let count = next.len().saturating_sub(before);
+        if count == 0 {
+            return Err("Все закладки уже есть в Cirrio");
+        }
+        self.save_links(next)?;
+        Ok(count)
+    }
+
+    pub fn backup_to(&self, parent: &Path) -> Result<(), &'static str> {
+        if !local_directory(parent) {
+            return Err("Выбери существующую папку на локальном диске");
+        }
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let target = parent.join(format!("Cirrio-profile-backup-{stamp}"));
+        fs::create_dir(&target).map_err(|_| "Не удалось создать папку резервной копии")?;
+        for name in [
+            "settings.json",
+            "favorites.json",
+            "history.json",
+            "downloads.json",
+            "permissions.json",
+        ] {
+            let source = self.root.join(name);
+            if source.is_file() {
+                fs::copy(source, target.join(name))
+                    .map_err(|_| "Не удалось скопировать профиль")?;
+            }
+        }
+        Ok(())
+    }
     pub fn choose_folder(&mut self, engine: &mut ChromiumEngine, folder: PathBuf) {
         if !local_directory(&folder) {
             self.message = (Panel::Settings, "Выбери папку на локальном диске".into())
@@ -500,7 +640,12 @@ impl Profile {
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            self.items.insert(0,json!({"guid":guid,"name":name,"source":source,"time":time,"received":0,"total":0,"state":"inProgress"}));
+            let url = event["url"]
+                .as_str()
+                .and_then(cirrio::web)
+                .filter(super::protection::persistable)
+                .map(|u| u.to_string());
+            self.items.insert(0,json!({"guid":guid,"name":name,"source":source,"url":url,"time":time,"received":0,"total":0,"state":"inProgress"}));
             self.store();
         } else {
             let Some(item) = self
@@ -521,6 +666,9 @@ impl Profile {
             item["received"] = event["receivedBytes"].clone();
             item["total"] = event["totalBytes"].clone();
             item["state"] = json!(state);
+            if let Some(path) = event["filePath"].as_str().filter(|s| !s.is_empty()) {
+                item["path"] = json!(path);
+            }
             if state == "completed" {
                 if let Some(name) = event["filePath"]
                     .as_str()
@@ -678,9 +826,25 @@ impl Profile {
             return Ok("");
         }
         if panel == Panel::Settings {
+            if let Some(path) = action.strip_prefix("import-file:") {
+                let count = self.import_bookmarks(Path::new(path))?;
+                return Ok(if count > 0 {
+                    "Закладки импортированы"
+                } else {
+                    "Новые закладки не добавлены"
+                });
+            }
+            if let Some(path) = action.strip_prefix("backup-dir:") {
+                self.backup_to(Path::new(path))?;
+                return Ok("Резервная копия профиля создана");
+            }
             if let Some(origin) = action.strip_prefix("forget-login:") {
                 super::vault::forget(&self.root, origin)?;
                 return Ok("Запись удалена");
+            }
+            if action == "forget-all-logins" {
+                super::vault::forget_all(&self.root)?;
+                return Ok("Все записи паролей удалены");
             }
             if action == "update-threats" {
                 super::protection::refresh();
@@ -748,6 +912,38 @@ impl Profile {
             engine
                 .control_download(id, cmd)
                 .map_err(|_| "Загрузка уже недоступна")?;
+            return Ok("");
+        }
+        if let Some(id) = action.strip_prefix("retry:") {
+            let url = self
+                .items
+                .iter()
+                .find(|d| d["guid"] == id)
+                .and_then(|d| d["url"].as_str())
+                .ok_or("У этой загрузки нет безопасного адреса")?;
+            engine
+                .retry_download(url)
+                .map_err(|_| "Не удалось повторить загрузку")?;
+            return Ok("Загрузка запущена заново");
+        }
+        if let Some(id) = action.strip_prefix("show:") {
+            let path = self
+                .items
+                .iter()
+                .find(|d| d["guid"] == id)
+                .and_then(|d| d["path"].as_str())
+                .ok_or("Файл ещё не сохранён")?;
+            let path = PathBuf::from(path);
+            if !path.is_absolute() || !path.is_file() {
+                return Err("Файл больше не найден");
+            }
+            let explorer = PathBuf::from(env::var_os("WINDIR").ok_or("Проводник недоступен")?)
+                .join("explorer.exe");
+            Command::new(explorer)
+                .arg("/select,")
+                .arg(path)
+                .spawn()
+                .map_err(|_| "Не удалось открыть папку")?;
             return Ok("");
         }
         if action == "clear" || action.starts_with("forget:") {
@@ -836,6 +1032,30 @@ mod tests {
         assert_eq!(Settings::from(&changed.value()), changed);
         assert_eq!(changed.changed("reset"), Some(defaults));
         assert!(changed.changed("delete").is_none());
+    }
+
+    #[test]
+    fn bookmark_import_accepts_chromium_and_rejects_secrets() {
+        let value = json!({"roots":{"bookmark_bar":{"children":[
+            {"type":"url","name":"Safe","url":"https://example.org/article"},
+            {"type":"url","name":"Secret","url":"https://example.org/?token=hidden"},
+            {"type":"url","name":"Local","url":"file:///private.txt"}
+        ]}}});
+        let mut out = Vec::new();
+        Profile::collect_chromium_bookmarks(&value, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["url"], "https://example.org/article");
+    }
+
+    #[test]
+    fn bookmark_import_accepts_netscape_html_entities() {
+        let html = r#"<DT><A HREF="https://example.org/?a=1&amp;b=2">Example &amp; page</A>
+            <DT><A HREF="javascript:alert(1)">Unsafe</A>"#;
+        let mut out = Vec::new();
+        Profile::collect_netscape_bookmarks(html, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["title"], "Example & page");
+        assert_eq!(out[0]["url"], "https://example.org/?a=1&b=2");
     }
     #[test]
     fn bounded_board_and_preferences() {

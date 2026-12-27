@@ -286,6 +286,18 @@ impl ChromiumEngine {
         }
         Ok(())
     }
+    pub(super) fn retry_download(&self, raw_url: &str) -> Result<()> {
+        let url = cirrio::web(raw_url)
+            .filter(super::protection::persistable)
+            .ok_or(EngineError::NavigationFailed(
+                "Безопасный адрес недоступен".into(),
+            ))?;
+        let id = self.active.ok_or(EngineError::Unavailable)?;
+        let host = self.host(id)?;
+        let target = CefString::from(url.as_str());
+        host.start_download(Some(&target));
+        Ok(())
+    }
     pub fn begin_close(&self) {
         self.queue.current.set(None);
         self.queue.allow.set(false);
@@ -440,9 +452,19 @@ impl ChromiumEngine {
                 .and_then(document)
                 == Some(kind)
             {
-                if matches!(kind, Panel::Settings | Panel::Downloads) && action == "pick-folder" {
+                if matches!(kind, Panel::Settings | Panel::Downloads)
+                    && matches!(
+                        action.as_str(),
+                        "pick-folder" | "import-bookmarks" | "backup-profile"
+                    )
+                {
+                    let message = match action.as_str() {
+                        "import-bookmarks" => super::PICK_BOOKMARKS,
+                        "backup-profile" => super::PICK_BACKUP,
+                        _ => super::PICK_FOLDER,
+                    };
                     unsafe {
-                        PostMessageW(self.parent, super::PICK_FOLDER, 0, 0);
+                        PostMessageW(self.parent, message, 0, 0);
                     }
                 } else if matches!(kind, Panel::Home | Panel::Bookmarks | Panel::History)
                     && (matches!(

@@ -10,11 +10,11 @@ $before = (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion
 New-Item $testDir -ItemType Directory | Out-Null
 try {
     if ($Upgrade) {
-        $old = "$root\dist\Cirrio-0.3.11-offline.exe"
-        if ((Get-FileHash -LiteralPath $old).Hash -ne '3DD9768E7000FE1A86ED82C17A6237BEEB4FCC84411039BE53758D822FD450AE') {throw 'Previous installer digest mismatch'}
+        $old = "$root\dist\Cirrio-0.3.12-offline.exe"
+        if ((Get-FileHash -LiteralPath $old).Hash -ne '02EAA0031AB1570325B586B5C24F06DDDA4083961390C48279336DA2DE77C12F') {throw 'Previous installer digest mismatch'}
         $initial = Start-Process -FilePath $old -WindowStyle Hidden -PassThru -Wait -ArgumentList @('/S','/IsolatedTest',('/D='+$testDir))
-        if ($initial.ExitCode -ne 0 -or !(Test-Path "$testDir\app-0.3.11\Cirrio.exe")) {throw 'Failed to stage 0.3.11'}
-        Write-Output 'Staged 0.3.11 in the isolated install directory'
+        if ($initial.ExitCode -ne 0 -or !(Test-Path "$testDir\app-0.3.12\Cirrio.exe")) {throw 'Failed to stage 0.3.12'}
+        Write-Output 'Staged 0.3.12 in the isolated install directory'
     }
     $proc = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -Wait -ArgumentList @('/S','/IsolatedTest',('/D='+$testDir))
     if ($proc.ExitCode -ne 0) {throw "Setup failed with code $($proc.ExitCode)"}

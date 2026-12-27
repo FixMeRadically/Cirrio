@@ -100,6 +100,8 @@ const ID_CLOSE_OTHERS: usize = 150;
 const ID_HARD_RELOAD: usize = 148;
 const ID_CLEAR_SITE: usize = 147;
 const PICK_FOLDER: u32 = WM_APP + 10;
+const PICK_BOOKMARKS: u32 = WM_APP + 11;
+const PICK_BACKUP: u32 = WM_APP + 12;
 
 unsafe fn pick_directory(owner: HWND) -> windows::core::Result<PathBuf> {
     use windows::core::w;
@@ -116,6 +118,27 @@ unsafe fn pick_directory(owner: HWND) -> windows::core::Result<PathBuf> {
                 | FOS_PATHMUSTEXIST,
         )?;
         dialog.SetTitle(w!("Папка загрузок Cirrio"))?;
+        dialog.Show(Some(Window(owner)))?;
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(PathBuf::from(text?))
+    })();
+    CoUninitialize();
+    result
+}
+
+unsafe fn pick_file(owner: HWND) -> windows::core::Result<PathBuf> {
+    use windows::core::w;
+    use windows::Win32::{Foundation::HWND as Window, System::Com::*, UI::Shell::*};
+    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    let result = (|| {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(
+            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
+        )?;
+        dialog.SetTitle(w!("Файл закладок Cirrio"))?;
         dialog.Show(Some(Window(owner)))?;
         let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let text = path.to_string();
@@ -923,6 +946,52 @@ unsafe extern "system" fn window_proc(
                         MessageBoxW(
                             hwnd,
                             wide(&format!("Не удалось открыть выбор папки. {e}")).as_ptr(),
+                            wide("Cirrio").as_ptr(),
+                            MB_ICONERROR,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return 0;
+        }
+        PICK_BOOKMARKS => {
+            let result = pick_file(hwnd);
+            if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
+            {
+                match result {
+                    Ok(path) => state.profile.action(
+                        state.controller.engine_mut(),
+                        Panel::Settings,
+                        &format!("import-file:{}", path.display()),
+                    ),
+                    Err(e) if e.code().0 as u32 != 0x800704c7 => {
+                        MessageBoxW(
+                            hwnd,
+                            wide(&format!("Не удалось открыть файл закладок. {e}")).as_ptr(),
+                            wide("Cirrio").as_ptr(),
+                            MB_ICONERROR,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return 0;
+        }
+        PICK_BACKUP => {
+            let result = pick_directory(hwnd);
+            if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
+            {
+                match result {
+                    Ok(dir) => state.profile.action(
+                        state.controller.engine_mut(),
+                        Panel::Settings,
+                        &format!("backup-dir:{}", dir.display()),
+                    ),
+                    Err(e) if e.code().0 as u32 != 0x800704c7 => {
+                        MessageBoxW(
+                            hwnd,
+                            wide(&format!("Не удалось выбрать папку. {e}")).as_ptr(),
                             wide("Cirrio").as_ptr(),
                             MB_ICONERROR,
                         );

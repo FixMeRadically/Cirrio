@@ -70,6 +70,10 @@ fn entries(root: &Path) -> Result<BTreeMap<String, String>> {
 pub(super) fn origins(root: &Path) -> Vec<String> {
     entries(root).unwrap_or_default().into_keys().collect()
 }
+pub(super) fn forget_all(root: &Path) -> Result<()> {
+    profile::save(&root.join("vault.json"), &json!({})).map_err(|_| ERROR)
+}
+
 pub(super) fn forget(root: &Path, origin: &str) -> Result<()> {
     let mut all = entries(root)?;
     all.remove(origin);

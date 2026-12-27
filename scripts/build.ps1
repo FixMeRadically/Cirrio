@@ -46,7 +46,7 @@ Set-CirrioSignature "$stage\Cirrio.dll"
 Set-CirrioSignature "$stage\CirrioUpdate.exe"
 if (!$Installer) {return}
 $runtime | Where-Object { $_ -notin 'CREDITS.html','vk_swiftshader_icd.json' } | ForEach-Object { 'File "..\dist\Core\'+$_+'"' } | Set-Content dist/runtime.nsh -Encoding Ascii
-$compiler=(Get-ChildItem "$PSScriptRoot/../.local/nsis-3.11/nsis-3.11/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+$compiler=(Get-ChildItem "$PSScriptRoot/../.local/nsis-3.11/nsis-3.11/Bin/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
 if (!$compiler) { $compiler=(Get-Command makensis.exe -ErrorAction SilentlyContinue).Source }
 if (!$compiler) { $compiler=(Get-ChildItem "$env:USERPROFILE/AppData/Local/electron-builder/Cache/nsis-*/nsis-3.*/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
 if (!$compiler) {throw 'NSIS 3 is required'}
