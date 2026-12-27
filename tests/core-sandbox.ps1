@@ -64,7 +64,7 @@ try {
  }
  if(!$p.CloseMainWindow() -or !$p.WaitForExit(6000) -or $p.ExitCode -ne 0){throw 'Could not shut down normally'}
  $log=Join-Path $profile 'Cirrio/CoreProfile/CEF/cef.log'
- if((Test-Path $log) -and (Select-String -Path $log -Pattern 'GPU state invalid|SharedImageManager::ProduceSkia' -Quiet)){throw 'GPU shutdown regression'}
+ if(Test-Path $log){throw 'Unexpected persistent Chromium log in clean profile'}
  "GPU process and shutdown checks passed"
  "Chromium sandbox smoke passed for $($renderers.Count) renderer(s)"
 } finally {

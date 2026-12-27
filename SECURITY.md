@@ -1,25 +1,31 @@
-# Security policy
+# Безопасность Cirrio
 
-## Reporting a vulnerability
+[Сообщить об уязвимости приватно через GitHub](https://github.com/FixMeRadically/Cirrio/security/advisories/new)
 
-Do not publish an exploitable vulnerability in an issue or pull request. Use GitHub's private vulnerability reporting for this repository or contact the maintainer through the security contact listed on the repository profile. Include the affected release, operating system, reproduction steps, expected impact and a minimal proof of concept. Remove passwords, tokens and personal data from the report.
+В сообщении укажи версию Cirrio и Windows, ожидаемое и фактическое поведение, последствия и минимальные шаги на синтетических данных. Не публикуй детали в Issues и не прикладывай профиль, пароли, cookie, токены, дампы или закрытые ключи.
 
-Reports are triaged within 7 calendar days. A confirmed issue receives an owner, severity and mitigation plan. Fixes are released according to severity. Critical issues are addressed with an emergency release or an update block as soon as a safe mitigation is available.
+## Поддержка и сроки
 
-## Release response
+Рабочая ветка проекта — core. Старые 0.2.x сняты с поддержки. Сборки Core 0.3.x пока предварительные. Для важных учётных записей используй поддерживаемый стабильный браузер.
 
-If a signing key, update key or release artifact is compromised, Cirrio will:
+Целевые сроки с получения сообщения или публикации CVE, в календарных днях. Ответственный — сопровождающий репозитория. Для Chromium, CEF и библиотек проверяй затронутые версии и возможность применения к распространяемой сборке.
 
-1. stop publishing the affected release;
-2. revoke or rotate the affected certificate or key;
-3. publish the affected versions and hashes;
-4. block the compromised update in the updater;
-5. publish a signed fixed release and a user migration notice.
+| Риск | Первичная оценка | Исправление или временная мера |
+| --- | --- | --- |
+| Критический или активно используемый | 24 часа | 72 часа |
+| Высокий | 3 дня | 7 дней |
+| Средний | 7 дней | 30 дней |
+| Низкий | 7 дней | 90 дней |
 
-## Supported security baseline
+Если исправления ещё нет, укажи затронутые версии, временные меры и дату следующего сообщения. При существенном риске приостанови распространение и предупреди пользователей. Сроки служат ориентирами для личного проекта.
 
-A release is marked supported only when its Chromium/CEF pin is checked against the official stable channel, the RustSec and npm audits pass, the sandbox and updater tests pass, the installer hash and signature are recorded, and the release provenance is available. Security tests do not prove the absence of all vulnerabilities.
+## Если обновление опасно
 
-## User data
+1. Приостанови публикации. Зафиксируй тег, SHA коммита, SHA-256 файлов, идентификатор сборки и время. Сохрани журналы с ограниченным доступом.
+2. Убери опасный релиз из публичной выдачи. Если он изменяемый, переведи в черновик или сними с публикации. Проверь публичный список GitHub Releases и доступность файлов. Не возвращай старое содержимое под тем же тегом.
+3. Опубликуй GitHub Security Advisory с версиями, хешами и действиями для пользователей. Установленный браузер нельзя выключить удалённо. Снятие релиза не отзывает скачанные копии. При риске для сессий предупреди о необходимости завершить их с доверенного устройства.
+4. После проверки другим человеком выпусти исправление с большим номером версии. Проверь обновление с уязвимой версии на отдельном профиле и добавь запись в [журнал](docs/SECURITY-CHANGELOG.md).
 
-Cirrio must not put passwords, tokens or private keys in logs, telemetry, crash reports, backups or test fixtures. Test accounts and WebAuthn authenticators are synthetic and must never be shipped in production binaries.
+## Если скомпрометирован ключ
+
+Останови подпись. Отзови доступы к GitHub, CI и хранилищу, заверши подозрительные сессии, проверь изменения правил, тегов и релизов. Для сертификата подписи кода запроси отзыв у выдавшего его центра, сохрани номер обращения и проверь публикацию отзыва. Для Ed25519 создай новую пару в изолированной среде. Замени встроенный открытый ключ через проверенный PR. При компрометации старого ключа доставь новую доверенную сборку независимым каналом и опубликуй её хеш другим проверяемым способом. Подпись старым ключом не восстанавливает доверие.

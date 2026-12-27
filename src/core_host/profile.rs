@@ -288,10 +288,15 @@ pub(super) fn save(path: &Path, data: &Value) -> io::Result<()> {
     let mut file = fs::File::create_new(&tmp)?;
     let result = (|| {
         file.write_all(&bytes)?;
-        if matches!(
-            path.file_name().and_then(|n| n.to_str()),
-            Some("vault.json" | "permissions.json")
-        ) {
+        if path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|s| s == "restore.preparing")
+            || matches!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some("vault.json" | "permissions.json")
+            )
+        {
             file.sync_all()?;
         }
         drop(file);
@@ -342,6 +347,7 @@ pub(super) struct Profile {
 impl Profile {
     pub fn open(root: &Path) -> io::Result<Self> {
         fs::create_dir_all(root.join("Downloads"))?;
+        transfer::recover(root)?;
         let mut items: Vec<Value> = read(&root.join("downloads.json"))
             .as_array()
             .cloned()
@@ -627,22 +633,7 @@ impl Profile {
             .as_secs();
         let target = parent.join(format!("Cirrio-profile-backup-{stamp}"));
         fs::create_dir(&target).map_err(|_| "Не удалось создать папку резервной копии")?;
-        // Export the effective profile, never raw copies of grants or vault files.
-        let mut downloads = self.items.clone();
-        for item in &mut downloads {
-            if let Some(fields) = item.as_object_mut() {
-                fields.remove("url");
-                fields.remove("path");
-            }
-        }
-        let mut settings = self.settings.value();
-        settings["directory"] = Value::Null;
-        for (name, data) in [
-            ("settings.json", settings),
-            ("favorites.json", json!(self.links)),
-            ("history.json", json!(self.recent)),
-            ("downloads.json", json!(downloads)),
-        ] {
+        for (name, data) in self.export_records() {
             save(&target.join(name), &data).map_err(|_| "Не удалось скопировать профиль")?;
         }
         Ok(())

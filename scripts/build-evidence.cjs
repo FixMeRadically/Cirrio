@@ -45,7 +45,8 @@ for(const item of fs.readdirSync('dist/Core',{recursive:true})){
   if(fs.statSync(file).isFile())payload[item.replaceAll('\\','/')]=hash(file)
 }
 const metadata={commit:run('git','rev-parse','HEAD'),version,rust:run('rustc','--version'),node:process.version,cef,chromium,inputs,payload,installer,sha256:hash('dist/'+installer)}
-if(process.env.GITHUB_SHA && process.env.GITHUB_SHA!==metadata.commit)throw Error('Wrong commit')
+metadata.dirty=Boolean(run('git','status','--porcelain','--untracked-files=no'))
+if(process.env.GITHUB_SHA && (metadata.dirty||process.env.GITHUB_SHA!==metadata.commit))throw Error('Wrong commit or modified build tree')
 const write=(k,v)=>fs.writeFileSync('dist/'+k,JSON.stringify(v,null,2)+'\n')
 write('build-metadata.json',metadata)
 write('cirrio-sbom.cdx.json',{bomFormat:'CycloneDX',specVersion:'1.5',version:1,metadata:{component:{type:'application',name:'Cirrio',version}},components})
