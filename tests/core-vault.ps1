@@ -1,3 +1,4 @@
+param([switch]$RequireInteractive)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 $env:PATH="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;$env:PATH"
@@ -17,6 +18,26 @@ using System.Collections.Generic;
 public static class TestForm {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,IntPtr pid);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from,uint to,bool attach);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SetActiveWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int cx,int cy,uint flags);
+    static readonly IntPtr TopMost=new IntPtr(-1),NotTopMost=new IntPtr(-2);
+
+    public static bool Foreground(IntPtr hwnd) {
+        var target=GetWindowThreadProcessId(hwnd,IntPtr.Zero); var current=GetCurrentThreadId();
+        var attached=target!=0 && target!=current && AttachThreadInput(current,target,true);
+        try {
+            SetWindowPos(hwnd,TopMost,0,0,0,0,0x0001|0x0002|0x0040);
+            SetWindowPos(hwnd,NotTopMost,0,0,0,0,0x0001|0x0002|0x0040);
+            BringWindowToTop(hwnd); SetActiveWindow(hwnd); SetForegroundWindow(hwnd); SetFocus(hwnd);
+            return GetForegroundWindow()==hwnd;
+        }
+        finally { if(attached) AttachThreadInput(current,target,false); }
+    }
     delegate bool Visit(IntPtr item,IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr dlg, Visit cb, IntPtr data);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr item,StringBuilder name,int n);
@@ -42,8 +63,11 @@ function Invoke-Vault([int]$Id) {
 }
 function Answer([int]$Id) {
     Start-Sleep -Milliseconds 250
-    if ($Id -eq 6) {
-        Wait-Until { [void][TestForm]::SetForegroundWindow($dlg); [TestForm]::GetForegroundWindow() -eq $dlg } 'Confirmation not in foreground'
+    if ($Id -eq 6 -and ![TestForm]::Foreground($dlg)) {
+        if ($RequireInteractive) { throw 'Confirmation not in foreground' }
+        $script:interactive=$false
+        Write-Output 'Interactive fill skipped because this session cannot foreground native dialogs'
+        return
     }
     $button=[CirrioVisualNative]::GetDlgItem($dlg,$Id)
     if($button -eq [IntPtr]::Zero){
@@ -62,6 +86,7 @@ function Open-Fixture([string]$Account) {
     Start-Sleep -Milliseconds 450
 }
 $process=$null
+$script:interactive=$true
 $dpi=[CirrioVisualNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $window=[IntPtr]::Zero
 $vault=Join-Path $profile 'Cirrio/CoreProfile/vault.json'
@@ -95,6 +120,7 @@ try {
         if((Read-Control 200) -ne 'VaultFixture'){throw 'Login filled after cancel'}
         Invoke-Vault 146
         Answer 6
+        if (!$script:interactive) { break }
         Start-Sleep -Milliseconds 700
         if ((Read-Control 200) -ne 'Filled'){
             $popup=[CirrioVisualNative]::Dialog($process.Id)

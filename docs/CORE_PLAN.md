@@ -29,6 +29,8 @@ The offline installer test runs the visual suite in a temporary profile after ch
 
 В 0.3.10 добавлены локальные тестовые формы на двух источниках, проверка заполнения после перезапуска, запрет передачи пароля в GET-формы, проверка активного окна и контроль ошибок GPU при закрытии. [Отчёт и границы проверки](SECURITY-0.3.9.md). Перед переходом на основные аккаунты нужны проверки на внешних сервисах с отдельными тестовыми данными и независимый аудит хранилища.
 
+Официальный индекс CEF сейчас показывает 158.0.7 с Chromium 158.0.8127.108 как последнюю стабильную Windows x64 сборку. Добавлен `npm run cef:check`, который не позволяет выпустить сборку с устаревшим стабильным CEF. Beta 160 не включается без обновления bindings и полного прогона.
+
 Переход на Chromium 159 или новее блокируется отсутствием стабильного Windows x64 CEF с таким Chromium. CEF 160 Beta запускается изолированно, но не используется в установщике до появления стабильного CEF и обновления bindings.
 
 Remaining work includes a clean Windows VM, expanded DPI and resize coverage, independent permissions and sandbox review, download cancellation tests and a supported Chromium update path. The signed updater now verifies releases, but its automatic bootstrap hook is still pending. A restart reloads URLs. The session file does not preserve form values or

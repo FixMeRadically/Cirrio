@@ -10,6 +10,7 @@
     "visual": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-ui-visual.ps1",
     "sandbox": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-sandbox.ps1",
     "update": "node scripts/update.cjs",
+    "cef:check": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-cef.ps1",
     "sign": "node scripts/key.cjs"
   },
   "devDependencies": {
