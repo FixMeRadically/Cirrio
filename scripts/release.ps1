@@ -26,6 +26,8 @@ foreach ($file in $exe,$meta,$sbom) {
     gh attestation verify $file --repo $repo --signer-workflow "$repo/$workflow" --source-ref refs/heads/core --source-digest $sha --deny-self-hosted-runners
     if ($LASTEXITCODE){throw "Missing or invalid provenance for $file"}
 }
+gh attestation verify $exe --repo $repo --signer-workflow "$repo/$workflow" --source-ref refs/heads/core --source-digest $sha --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
+if ($LASTEXITCODE){throw 'Missing or invalid installer SBOM attestation'}
 $data=Get-Content $meta -Raw | ConvertFrom-Json
 $digest=(Get-FileHash $exe).Hash.ToLowerInvariant()
 if ($data.dirty -ne $false -or $data.commit -ne $sha -or $data.version -ne $v -or $data.sha256 -ne $digest){throw 'Inconsistent build metadata'}
