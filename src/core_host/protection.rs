@@ -62,11 +62,19 @@ pub fn persistable(url: &Url) -> bool {
                 | "sig"
                 | "signature"
                 | "x-amz-signature"
+                | "x-goog-signature"
+                | "client_secret"
+                | "secret"
+                | "samlresponse"
+                | "assertion"
+                | "oauth_verifier"
         ) || k.contains("token")
     }
     !url.query_pairs().any(|(k, _)| sensitive(&k))
         && !url.fragment().is_some_and(|s| {
+            let query = s.split_once('?').map_or(s, |(_, query)| query);
             url::form_urlencoded::parse(s.as_bytes())
+                .chain(url::form_urlencoded::parse(query.as_bytes()))
                 .any(|(k, _)| sensitive(k.trim_start_matches('?')))
         })
 }
@@ -169,6 +177,9 @@ mod tests {
             "https://example.org/?access_token=test",
             "https://example.org/#id_token=abc",
             "https://example.org/?CODE=123",
+            "https://example.org/#/signin?code=123",
+            "https://example.org/?client%5Fsecret=example",
+            "https://example.org/?X-Goog-Signature=example",
         ] {
             assert!(!super::persistable(&url::Url::parse(value).unwrap()))
         }

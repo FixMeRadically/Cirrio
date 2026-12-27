@@ -199,7 +199,12 @@ impl Profile {
                 .into_iter()
                 .flatten()
                 .filter(|v| {
-                    v["url"].as_str().and_then(cirrio::web).is_some() && v["title"].is_string()
+                    v["url"]
+                        .as_str()
+                        .and_then(cirrio::web)
+                        .as_ref()
+                        .is_some_and(super::protection::persistable)
+                        && v["title"].is_string()
                 })
                 .take(2000)
                 .cloned()
@@ -392,7 +397,11 @@ impl Profile {
         }
         self.revision += 1;
     }
-    pub fn view(&self, panel: Panel) -> Value {
+    pub fn view(
+        &self,
+        panel: Panel,
+        permissions: &std::collections::BTreeMap<String, bool>,
+    ) -> Value {
         if matches!(panel, Panel::Home | Panel::Bookmarks | Panel::History) {
             return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
         }
@@ -407,30 +416,24 @@ impl Profile {
             data["threats"] = json!(self.threats);
             data["version"] = json!(env!("CARGO_PKG_VERSION"));
             data["checking"] = json!(self.updater.is_some());
-            let permissions = read(&self.root.join("permissions.json"));
             let mut rows = Vec::new();
-            if let Some(values) = permissions.as_object() {
-                let mut keys = values.keys().cloned().collect::<Vec<_>>();
-                keys.sort();
-                for key in keys {
-                    let mut parts = key.split('|');
-                    let origin = parts.next().unwrap_or("unknown");
-                    let kind = parts.next().unwrap_or("site");
-                    let bits = parts
-                        .next()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or_default();
-                    let allowed = values[&key].as_bool().unwrap_or(false);
-                    if allowed && !kind.starts_with("v2-") {
-                        continue;
-                    }
-                    rows.push(json!({
+            for (key, &allowed) in permissions {
+                let mut parts = key.split('|');
+                let origin = parts.next().unwrap_or("unknown");
+                let kind = parts.next().unwrap_or("site");
+                let bits = parts
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_default();
+                if allowed && !kind.starts_with("v2-") {
+                    continue;
+                }
+                rows.push(json!({
                         "key":key,
                         "origin":origin,
                         "kind":super::chromium::permission_label(bits,kind.trim_start_matches("v2-")).unwrap_or("доступ к сайту"),
                         "allowed":allowed,
                     }));
-                }
             }
             data["permissions"] = json!(rows);
         }
@@ -632,6 +635,33 @@ mod tests {
         ] {
             assert_eq!(Panel::identify(&Url::parse(value).unwrap()), None);
         }
+    }
+
+    #[test]
+    fn settings_reflect_live_permissions_without_a_disk_file() {
+        let root = env::temp_dir().join(format!(
+            "cirrio-permissions-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let profile = Profile::open(&root).unwrap();
+        let mut decisions =
+            std::collections::BTreeMap::from([("https://login.test|v2-media|1".into(), true)]);
+        let data = profile.view(Panel::Settings, &decisions);
+        assert_eq!(data["permissions"][0]["origin"], "https://login.test");
+        assert_eq!(data["permissions"][0]["allowed"], true);
+        decisions.clear();
+        assert_eq!(
+            profile.view(Panel::Settings, &decisions)["permissions"],
+            json!([])
+        );
+        assert!(!root.join("permissions.json").exists());
+        fs::remove_dir(root.join("Downloads")).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

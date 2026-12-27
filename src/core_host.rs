@@ -134,6 +134,7 @@ fn local_app_data() -> Result<PathBuf, String> {
 struct CoreState {
     controller: BrowserController<ChromiumEngine>,
     closing: bool,
+    startup: Option<Instant>,
     address: HWND,
     query: HWND,
     tab_buttons: Vec<HWND>,
@@ -202,7 +203,7 @@ fn restore_url(value: &str, settings: &Settings) -> Option<url::Url> {
     if value == "about:blank" {
         Some(new_tab_page(settings))
     } else {
-        cirrio::web(value)
+        cirrio::web(value).filter(protection::persistable)
     }
 }
 fn persist_url(url: &url::Url) -> url::Url {
@@ -1125,6 +1126,16 @@ unsafe extern "system" fn window_proc(
                 {
                     state.controller.engine_mut().finish_closing_tabs();
                     if state.closing {
+                        // Closing the native window during GPU initialization can
+                        // destroy its surface while the first compositor work is
+                        // in flight. Keep pumping CEF, never block the UI thread.
+                        if let Some(start) = state.startup {
+                            if start.elapsed() < Duration::from_millis(1200) {
+                                return 0;
+                            }
+                            state.startup = None;
+                            state.controller.shutdown();
+                        }
                         if state.controller.engine_mut().closed() {
                             DestroyWindow(hwnd);
                         }
@@ -1182,7 +1193,8 @@ unsafe extern "system" fn window_proc(
                 if !state.closing {
                     state.closing = true;
                     write_saved_tabs(state);
-                    state.controller.shutdown();
+                    state.controller.engine_ref().begin_close();
+                    ShowWindow(hwnd, SW_HIDE);
                 }
             }
         }
@@ -1677,6 +1689,7 @@ fn start(initial: Option<&str>) -> Result<(), String> {
             checkpoint: Some(Instant::now()),
             controller,
             closing: false,
+            startup: Some(Instant::now()),
             address,
             query,
             tab_buttons: Vec::new(),

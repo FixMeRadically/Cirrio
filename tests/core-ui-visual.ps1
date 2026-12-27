@@ -2,6 +2,7 @@ param(
     [string]$Executable = "$PSScriptRoot\..\dist\Core\Cirrio.exe",
     [string]$Baseline = "$PSScriptRoot\baselines\core-toolbar.png",
     [switch]$UpdateBaseline,
+    [switch]$WindowHelpersOnly,
     [switch]$Https,
     [switch]$Sites
 )
@@ -231,6 +232,7 @@ function Test-Toolbar {
         } finally { $refImage.Dispose() }
     } finally { $actual.Dispose() }
 }
+if($WindowHelpersOnly){return}
 $profile = Join-Path ([IO.Path]::GetTempPath()) ("cirrio-core-visual-" + [Guid]::NewGuid())
 New-Item -ItemType Directory $profile | Out-Null
 $window = [IntPtr]::Zero

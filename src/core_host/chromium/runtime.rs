@@ -79,7 +79,9 @@ wrap_render_process_handler! {
             let (Some(frame),Some(msg))=(frame,message) else{return 0};
             if source!=ProcessId::BROWSER || frame.is_main()==0 || string(msg.name())!="Cirrio.Fill"{return 0}
             let Some(args)=msg.argument_list() else{return 0};
-            let Some(url)=cirrio::web(&string(frame.url())) else{return 0};
+            let actual=string(frame.url());
+            if actual!=string(args.string(3)){return 0}
+            let Some(url)=cirrio::web(&actual) else{return 0};
             if url.scheme()!="https" || url.origin().ascii_serialization()!=string(args.string(0)){return 0}
             let Some(context)=frame.v8_context() else{return 0};
             if context.enter()==0{return 0}

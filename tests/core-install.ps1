@@ -1,4 +1,4 @@
-param([switch]$Https)
+param([switch]$Https,[switch]$Sites)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $version = (Get-Content "$root\package.json" -Raw | ConvertFrom-Json).version
@@ -17,7 +17,7 @@ try {
     }
     if (Get-ChildItem -LiteralPath $target -Filter chrome.exe -Recurse) {throw 'Unexpected external browser'}
     Write-Output "Isolated installation verified, registered version unchanged ($before)"
-    & "$PSScriptRoot\core-ui-visual.ps1" -Executable "$target\Cirrio.exe" -Https:$Https
+    & "$PSScriptRoot\core-ui-visual.ps1" -Executable "$target\Cirrio.exe" -Https:$Https -Sites:$Sites
 } finally {
     $resolved = (Resolve-Path -LiteralPath $testDir).Path
     if ((Split-Path $resolved -Parent) -eq "$root\.local" -and (Split-Path $resolved -Leaf) -match '^install-core-[a-f0-9-]{36}$') {

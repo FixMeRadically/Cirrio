@@ -41,8 +41,14 @@ try {
   Start-Sleep -Milliseconds 250
   $children=@(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($p.Id)" -ErrorAction SilentlyContinue)
   $renderers=@($children | Where-Object {$_.CommandLine -match '--type=renderer'})
- } until ($renderers.Count -gt 0 -or [DateTime]::UtcNow -gt $until)
+  $gpu=@($children | Where-Object {$_.CommandLine -match '--type=gpu-process'})
+  $p.Refresh()
+ } until (($renderers.Count -gt 0 -and $gpu.Count -gt 0 -and $p.MainWindowTitle -eq 'Cirrio') -or [DateTime]::UtcNow -gt $until)
  if(!$renderers.Count){throw 'Renderer did not start'}
+ if(!$gpu.Count){throw 'GPU process did not start'}
+ foreach($g in $gpu) {
+  if($g.ExecutablePath -ne $psi.FileName -or $g.CommandLine -match '--(no-sandbox|disable-gpu-sandbox|disable-gpu|single-process)(\s|=|$)'){throw 'GPU process or flags invalid'}
+ }
  foreach($r in $renderers) {
   if($r.ExecutablePath -ne $psi.FileName){throw "Unexpected renderer $($r.ExecutablePath)"}
   if($r.CommandLine -match '--(no-sandbox|disable-gpu-sandbox|single-process)'){throw "Unsafe renderer flag"}
@@ -50,8 +56,15 @@ try {
   "$($r.ProcessId) integrity=$level"
   if($level -gt 4096){throw "Renderer token is not Low integrity: $level"}
  }
+ if(!$p.CloseMainWindow() -or !$p.WaitForExit(6000) -or $p.ExitCode -ne 0){throw 'Could not shut down normally'}
+ $log=Join-Path $profile 'Cirrio/CoreProfile/CEF/cef.log'
+ if((Test-Path $log) -and (Select-String -Path $log -Pattern 'GPU state invalid|SharedImageManager::ProduceSkia' -Quiet)){throw 'GPU shutdown regression'}
+ "GPU process and shutdown checks passed"
  "Chromium sandbox smoke passed for $($renderers.Count) renderer(s)"
 } finally {
- if(!$p.HasExited){$p.CloseMainWindow();if(!$p.WaitForExit(6000)){$p.Kill()}}
- Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue
+ if(!$p.HasExited){[void]$p.CloseMainWindow();if(!$p.WaitForExit(6000)){$p.Kill();$p.WaitForExit()}}
+ $target=Get-Item -LiteralPath $profile
+ if($target.Parent.FullName -eq "$PWD\.local" -and $target.Name -match '^cef-sandbox-[0-9a-f-]{36}$' -and !($target.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+  Remove-Item -LiteralPath $target.FullName -Recurse -Force -ErrorAction SilentlyContinue
+ }
 }

@@ -1,6 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use cef::{ImplFrame, ImplListValue, ImplProcessMessage, ProcessId};
+use cef::{ImplBrowser, ImplBrowserHost, ImplFrame, ImplListValue, ImplProcessMessage, ProcessId};
 use std::{
     collections::BTreeMap,
     ptr::{null, null_mut},
@@ -147,7 +147,10 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
             .current_site(tab)
             .ok_or("Открой сайт и дождись загрузки")
     };
-    let origin = site()?.0;
+    let (origin, initial_url) = {
+        let (origin, frame) = site()?;
+        (origin, cef::CefString::from(&frame.url()).to_string())
+    };
     let root = state()?.profile.root.clone();
     let confirm = |question: &str| {
         MessageBoxW(
@@ -178,7 +181,8 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
             return Ok(());
         }
         if let Some(cipher) = prompt(hwnd, &origin)? {
-            if site()?.0 != origin {
+            let (now, frame) = site()?;
+            if now != origin || cef::CefString::from(&frame.url()).to_string() != initial_url {
                 return Err("Адрес изменился");
             }
             all.insert(origin, STANDARD.encode(cipher));
@@ -203,9 +207,19 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
         return Ok(());
     }
     let (now, frame) = site()?;
-    if origin != now {
+    if origin != now || cef::CefString::from(&frame.url()).to_string() != initial_url {
         return Err("Адрес изменился");
     }
+    if GetForegroundWindow() != hwnd {
+        return Err("Вернись в окно Cirrio и повтори заполнение");
+    }
+    // The Windows confirmation takes focus from the document. Restore it
+    // before IPC, retaining the renderer's independent focus check.
+    frame
+        .browser()
+        .and_then(|b| b.host())
+        .ok_or(ERROR)?
+        .set_focus(1);
     let mut data = transform(
         &STANDARD.decode(ciphertext).map_err(|_| ERROR)?,
         &origin,
@@ -218,6 +232,7 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
     let mut msg = cef::process_message_create(Some(&"Cirrio.Fill".into())).ok_or(ERROR)?;
     let args = msg.argument_list().ok_or(ERROR)?;
     args.set_string(0, Some(&origin.as_str().into()));
+    args.set_string(3, Some(&initial_url.as_str().into()));
     for (i, field) in pair.iter_mut().enumerate() {
         args.set_string(i + 1, Some(&field.as_str().into()));
         wipe(field.as_bytes_mut());
@@ -228,6 +243,53 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_saved_logins_survive_reopening_and_individual_removal() {
+        use super::*;
+        let root = env::temp_dir().join(format!(
+            "cirrio-test-vault-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("vault.json");
+        let cases = [
+            (
+                "https://login-a.test",
+                ["a@cirrio.test", "Fixture-Only-a-42!"],
+            ),
+            (
+                "https://login-b.test",
+                ["b@cirrio.test", "Fixture-Only-b-42!"],
+            ),
+        ];
+        for (site, pair) in cases {
+            let mut records = entries(&root).unwrap();
+            let cipher = transform(&serde_json::to_vec(&pair).unwrap(), site, true).unwrap();
+            records.insert(site.to_string(), STANDARD.encode(cipher));
+            profile::save(&file, &json!(records)).unwrap();
+        }
+        let disk = fs::read_to_string(&file).unwrap();
+        for (site, pair) in cases {
+            assert!(!disk.contains(pair[0]) && !disk.contains(pair[1]));
+            let record = STANDARD.decode(&entries(&root).unwrap()[site]).unwrap();
+            let plain = transform(&record, site, false).unwrap();
+            assert!(serde_json::from_slice::<[String; 2]>(&plain).unwrap() == pair);
+            assert!(transform(&record, &format!("{site}:8443"), false).is_err());
+            let mut damaged = record;
+            *damaged.last_mut().unwrap() ^= 1;
+            assert!(transform(&damaged, site, false).is_err());
+            forget(&root, site).unwrap();
+            assert!(!origins(&root).iter().any(|key| key == site));
+        }
+        assert!(entries(&root).unwrap().is_empty());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn vault_is_origin_bound() {
         let plain = b"synthetic test pair";

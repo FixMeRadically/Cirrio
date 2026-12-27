@@ -50,7 +50,10 @@ fn ask_permission(
     let Ok(url) = Url::parse(&origin) else {
         return false;
     };
-    if url.scheme() != "https" || url.origin() != top.origin() {
+    if url.scheme() != "https"
+        || url.origin() != top.origin()
+        || super::super::protection::blocked(&top)
+    {
         return false;
     }
     let origin = url.origin().ascii_serialization();
@@ -62,9 +65,14 @@ fn ask_permission(
     if let Some(value) = ctx.queue.permissions.borrow().get(&key).copied() {
         return value;
     }
+    let private = super::super::private_window();
+    let scope = if private {
+        "до закрытия приватного окна"
+    } else {
+        "в профиле Cirrio"
+    };
     let question = format!(
-        "Сайт {origin} запрашивает разрешение на {}.\n\nРазрешить для этого источника? Решение сохраняется в профиле Cirrio.",
-        label
+        "Сайт {origin} запрашивает разрешение на {label}.\n\nРазрешить для этого источника? Решение сохраняется {scope}."
     );
     let answer = unsafe {
         MessageBoxW(
@@ -74,13 +82,24 @@ fn ask_permission(
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
         ) == IDYES
     };
-    ctx.queue.permissions.borrow_mut().insert(key, answer);
+    // The modal dialog can pump navigation events and tab changes.
+    if ctx.queue.current.get() != Some(ctx.id)
+        || browser
+            .and_then(|b| b.main_frame())
+            .and_then(|f| cirrio::web(&string(f.url())))
+            .as_ref()
+            != Some(&top)
+        || super::super::protection::blocked(&top)
     {
-        let root = &ctx.queue.root;
-        let path = root.join("permissions.json");
-        if let Ok(data) = serde_json::to_vec_pretty(&*ctx.queue.permissions.borrow()) {
-            let _ = std::fs::write(path, data);
-        }
+        return false;
+    }
+    ctx.queue
+        .permissions
+        .borrow_mut()
+        .insert(key.clone(), answer);
+    if ctx.queue.store_permissions().is_err() && answer {
+        ctx.queue.permissions.borrow_mut().remove(&key);
+        return false;
     }
     answer
 }
@@ -119,7 +138,7 @@ wrap_client! {
             let (Some(panel), Some(msg)) = (frame.as_deref().and_then(document), message) else {
                 return 0;
             };
-            if source != ProcessId::RENDERER || string(msg.name()) != "Cirrio.Action" {
+            if self.ctx.queue.current.get() != Some(self.ctx.id) || source != ProcessId::RENDERER || string(msg.name()) != "Cirrio.Action" {
                 return 0;
             }
             if let Some(args) = msg.argument_list() {
@@ -259,6 +278,9 @@ wrap_permission_handler! {
         }
     }
 }
+#[cfg(feature = "vault-fixture")]
+#[path = "../../../tests/fixtures/vault_fixture.rs"]
+mod vault_fixture;
 // CEF invokes this filter on the IO thread. Never touch the UI queue here.
 wrap_resource_request_handler! {
     struct DenyResource;
@@ -273,6 +295,8 @@ wrap_request_handler! {
     impl RequestHandler {
         fn resource_request_handler(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,request:Option<&mut Request>,_nav:i32,_download:i32,_initiator:Option<&CefString>,_disable:Option<&mut i32>)->Option<ResourceRequestHandler>{
             let raw=string(request?.url());
+            #[cfg(feature="vault-fixture")]
+            if vault_fixture::handles(&raw) {return Some(vault_fixture::TestSite::new())}
             if !raw.starts_with("https://") && !raw.starts_with("http://"){return None}
             super::super::protection::blocked(&Url::parse(&raw).ok()?).then(DenyResource::new)
         }
@@ -463,6 +487,10 @@ fn trusted_transport(url: &Url) -> bool {
         || (url.scheme() == "http"
             && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
 }
+fn download_source(raw: &str) -> Option<Url> {
+    cirrio::web(raw.strip_prefix("blob:").unwrap_or(raw))
+        .filter(|url| trusted_transport(url) && !super::super::protection::blocked(url))
+}
 fn risky(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -581,13 +609,14 @@ wrap_download_handler! {
             let Some(path) = destination(q, &name.to_string()) else {
                 return 0;
             };
-            let raw=string(item.url());
-            let Some(url)=cirrio::web(&raw).or_else(||raw.strip_prefix("blob:").and_then(cirrio::web)) else{return 0};
-            if !trusted_transport(&url)||super::super::protection::blocked(&url) {return 0}
+            let Some(url) = download_source(&string(item.url())) else {return 0};
+            let original = string(item.original_url());
+            if !original.is_empty() && download_source(&original).is_none() {return 0}
             if risky(&path) {
                 let question=format!("Источник  {}\nФайл  {}\n\nФайл может содержать код. Скачивай его только из проверенного источника. Продолжить?",url.origin().ascii_serialization(),name);
                 if unsafe{ MessageBoxW(self.ctx.window,wide(&question).as_ptr(),wide("Подтверди загрузку").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING) }!=IDYES{return 0}
             }
+            if !q.allow.get() || q.current.get()!=Some(self.ctx.id) || item.is_valid()==0 {return 0}
             q.names.borrow_mut().insert(item.id(), path.clone());
             q.files.borrow_mut().push((true,json!({"guid":guid(item.id()),"suggestedFilename":path.file_name().unwrap().to_string_lossy(),"url":string(item.url())})));
             cb.cont(Some(&path.to_string_lossy().as_ref().into()), i32::from(q.ask.get()));
@@ -656,6 +685,19 @@ mod tests {
         ));
         assert!(risky(Path::new("article.pdf.EXE")));
         assert!(!risky(Path::new("readme.txt")));
+    }
+    #[test]
+    fn checks_download_sources() {
+        for raw in [
+            "http://example.org/a",
+            "blob:http://example.org/id",
+            "data:text/plain,x",
+            "file:///C:/test",
+        ] {
+            assert!(download_source(raw).is_none());
+        }
+        assert!(download_source("blob:https://example.org/id").is_some());
+        assert!(download_source("https://example.org/file").is_some());
     }
     #[test]
     fn rejects_invalid_and_reserved_names() {

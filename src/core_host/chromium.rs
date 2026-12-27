@@ -49,6 +49,20 @@ struct Queue {
     dark: Cell<bool>,
     names: RefCell<BTreeMap<u32, PathBuf>>,
     permissions: RefCell<BTreeMap<String, bool>>,
+    permissions_changed: Cell<bool>,
+}
+impl Queue {
+    fn store_permissions(&self) -> Result<()> {
+        self.permissions_changed.set(true);
+        if super::private_window() {
+            return Ok(());
+        }
+        super::profile::save(
+            &self.root.join("permissions.json"),
+            &json!(*self.permissions.borrow()),
+        )
+        .map_err(|_| EngineError::Unavailable)
+    }
 }
 // Only host-created internal documents can occupy a tab with a blank address.
 // Keep a bounded history for native Back / Forward.
@@ -138,6 +152,7 @@ impl Tab {
 pub(super) struct ChromiumEngine {
     parent: HWND,
     tabs: BTreeMap<TabId, Tab>,
+    retiring: Option<Tab>,
     queue: Shared<Queue>,
     active: Option<TabId>,
     warm: Option<(TabId, std::time::Instant)>,
@@ -184,6 +199,7 @@ impl ChromiumEngine {
         let mut engine = Self {
             parent,
             tabs: BTreeMap::new(),
+            retiring: None,
             active: None,
             warm: None,
             bounds: Rect {
@@ -241,15 +257,11 @@ impl ChromiumEngine {
     }
     pub(super) fn clear_permissions(&mut self) -> Result<()> {
         self.queue.permissions.borrow_mut().clear();
-        let root = &self.queue.root;
-        std::fs::write(root.join("permissions.json"), b"{}\n").map_err(|_| EngineError::Unavailable)
+        self.queue.store_permissions()
     }
     pub(super) fn clear_permission(&mut self, key: &str) -> Result<()> {
         self.queue.permissions.borrow_mut().remove(key);
-        let root = &self.queue.root;
-        let data = serde_json::to_vec_pretty(&*self.queue.permissions.borrow())
-            .map_err(|_| EngineError::Unavailable)?;
-        std::fs::write(root.join("permissions.json"), data).map_err(|_| EngineError::Unavailable)
+        self.queue.store_permissions()
     }
     pub(super) fn cancel(&mut self, id: &str) -> Result<()> {
         let cb = self
@@ -261,6 +273,10 @@ impl ChromiumEngine {
             .ok_or(EngineError::Unavailable)?;
         cb.cancel();
         Ok(())
+    }
+    pub fn begin_close(&self) {
+        self.queue.current.set(None);
+        self.queue.allow.set(false);
     }
     pub(super) fn finish_closing_tabs(&self) {
         for child in self.queue.closing.take() {
@@ -343,7 +359,7 @@ impl ChromiumEngine {
         self.clear_cookies(Some(origin))
     }
     pub fn current_site(&self, id: TabId) -> Option<(String, Frame)> {
-        if self.active != Some(id) {
+        if self.active != Some(id) || self.queue.current.get() != Some(id) {
             return None;
         }
         let b = self.browser(id).ok()?;
@@ -352,6 +368,9 @@ impl ChromiumEngine {
         }
         let f = b.main_frame()?;
         let url = cirrio::web(&string(f.url()))?;
+        if super::protection::blocked(&url) {
+            return None;
+        }
         Some((url.origin().ascii_serialization(), f))
     }
     fn browser(&self, id: TabId) -> Result<&Browser> {
@@ -368,6 +387,9 @@ impl ChromiumEngine {
             if let Some((prev, _)) = self.warm.take() {
                 self.park(prev);
             }
+        }
+        if self.queue.permissions_changed.replace(false) {
+            profile.revision += 1;
         }
         profile.poll_update();
         for (tab, url) in self.queue.blocked.take() {
@@ -446,7 +468,7 @@ impl ChromiumEngine {
         let js = format!(
             "if(location.href==={})window.syncCirrio?.({})",
             json!(kind.url().as_str()),
-            profile.view(kind)
+            profile.view(kind, &self.queue.permissions.borrow())
         );
         frame.execute_java_script(Some(&js.as_str().into()), Some(&"cirrio://panel".into()), 0);
         tab.rendered = profile.revision;
@@ -459,6 +481,9 @@ impl EngineHost for ChromiumEngine {
         reason = "CEF may drop a handler outside the UI thread"
     )]
     fn open(&mut self, id: TabId, url: &Url) -> Result<()> {
+        if let Some(previous) = self.retiring.take() {
+            previous.close();
+        }
         let mut info =
             WindowInfo::default().set_as_child(sys::HWND(self.parent.cast()), &self.bounds);
         info.runtime_style = RuntimeStyle::ALLOY;
@@ -565,10 +590,14 @@ impl EngineHost for ChromiumEngine {
         Ok(())
     }
     fn close(&mut self, id: TabId) -> Result<()> {
-        self.tabs
-            .remove(&id)
-            .ok_or(EngineError::Unavailable)?
-            .close();
+        let tab = self.tabs.remove(&id).ok_or(EngineError::Unavailable)?;
+        if self.tabs.is_empty() {
+            // The final tab exits through the same GPU startup guard as WM_CLOSE.
+            self.queue.current.set(None);
+            self.retiring = Some(tab);
+        } else {
+            tab.close();
+        }
         Ok(())
     }
     fn events(&mut self) -> Vec<EngineEvent> {
@@ -591,6 +620,10 @@ impl EngineHost for ChromiumEngine {
         events
     }
     fn shutdown(&mut self) {
+        self.queue.current.set(None);
+        if let Some(last) = self.retiring.take() {
+            last.close();
+        }
         for (_, tab) in std::mem::take(&mut self.tabs) {
             tab.close()
         }
