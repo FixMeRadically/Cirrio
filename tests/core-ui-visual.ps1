@@ -3,6 +3,7 @@ param(
     [string]$Baseline = "$PSScriptRoot\baselines\core-toolbar.png",
     [switch]$UpdateBaseline,
     [switch]$WindowHelpersOnly,
+    [switch]$AfterParking,
     [switch]$Https,
     [switch]$Sites
 )
@@ -31,6 +32,18 @@ public static class CirrioVisualNative {
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int height, bool repaint);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT monitor; public RECT work; public uint flags; }
+    public static bool MatchesWorkArea(IntPtr h) {
+        RECT r; if(!GetWindowRect(h,out r)) throw new Exception("Window rect unavailable");
+        var monitor=MonitorFromWindow(h,2u); var info=new MONITORINFO(); info.cbSize=System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>();
+        if(monitor==IntPtr.Zero || !GetMonitorInfoW(monitor,ref info)) throw new Exception("Monitor info unavailable");
+        return Math.Abs(r.Left-info.work.Left)<=2 && Math.Abs(r.Top-info.work.Top)<=2 &&
+            Math.Abs(r.Right-info.work.Right)<=2 && Math.Abs(r.Bottom-info.work.Bottom)<=2;
+    }
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint options);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -232,6 +245,14 @@ function Test-Toolbar {
         } finally { $refImage.Dispose() }
     } finally { $actual.Dispose() }
 }
+function Test-MaximizeWorkArea {
+    [void][CirrioVisualNative]::SendMessageW($window,0x111,[IntPtr]108,[IntPtr]::Zero)
+    Wait-Until { [CirrioVisualNative]::IsZoomed($window) } 'Window did not maximize'
+    if(![CirrioVisualNative]::MatchesWorkArea($window)){throw "Maximized window overlaps taskbar"}
+    [void][CirrioVisualNative]::SendMessageW($window,0x111,[IntPtr]108,[IntPtr]::Zero)
+    Wait-Until { ![CirrioVisualNative]::IsZoomed($window) } 'Window did not restore'
+    Write-Output 'Maximize uses monitor work area without covering the taskbar'
+}
 if($WindowHelpersOnly){return}
 $profile = Join-Path ([IO.Path]::GetTempPath()) ("cirrio-core-visual-" + [Guid]::NewGuid())
 New-Item -ItemType Directory $profile | Out-Null
@@ -280,7 +301,7 @@ try {
     Invoke-Click 104
     Wait-Until { (Read-Control 110) -eq '' -and (Read-Control 201) -ne '' } 'New tab failed'
     Wait-Internal new
-    Start-Sleep -Milliseconds 650
+    Start-Sleep -Milliseconds 950
     Save-Panel home
     $cwHome = [CirrioVisualNative+RECT]::new()
     [void][CirrioVisualNative]::GetClientRect($window,[ref]$cwHome)
@@ -310,15 +331,32 @@ try {
     $themeY = [int](($cw.Bottom-106)*0.07 + 305*$scale)
     if ($Https) {
         [CirrioVisualNative]::ClickContent($window,[int]($cw.Right/2 + 298*$scale),[int](($cw.Bottom-106)*0.07 + 30*$scale))
+        # The installer can use short path components. Identify the updater by
+        # its test parent and verify the binary before interacting with it.
+        $updaterFile = Join-Path (Split-Path (Resolve-Path $Executable).Path) 'CirrioUpdate.exe'
         Wait-Until {
-            $script:updateWindow = Get-Process -Name CirrioUpdate -ErrorAction SilentlyContinue |
-                Where-Object { $_.Path -eq (Join-Path (Split-Path (Resolve-Path $Executable).Path) 'CirrioUpdate.exe') -and $_.MainWindowHandle -ne 0 } |
-                Select-Object -First 1
-            $null -ne $script:updateWindow
-        } 'Updater window missing'
-        $dialog = $updateWindow.MainWindowHandle
-        $message = [CirrioVisualNative]::Text([CirrioVisualNative]::GetDlgItem($dialog,65535))
-        [void][CirrioVisualNative]::PostMessageW($dialog,16,[IntPtr]::Zero,[IntPtr]::Zero)
+            $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id) AND Name = 'CirrioUpdate.exe'" | Select-Object -First 1
+            if (!$child) {return $false}
+            if ((Get-FileHash -LiteralPath $child.ExecutablePath).Hash -ne (Get-FileHash -LiteralPath $updaterFile).Hash) {throw 'Unexpected updater binary'}
+            $script:updateWindow = Get-Process -Id $child.ProcessId
+            return $true
+        } 'Packaged updater did not start'
+        try {
+            $deadline=[DateTime]::UtcNow.AddSeconds(130)
+            do {
+                $dialog=[CirrioVisualNative]::Dialog($updateWindow.Id)
+                if($dialog -ne [IntPtr]::Zero){break}
+                if($updateWindow.HasExited){throw "Updater exited with $($updateWindow.ExitCode)"}
+                Start-Sleep -Milliseconds 120
+            } while([DateTime]::UtcNow -lt $deadline)
+            if($dialog -eq [IntPtr]::Zero){throw 'No result from updater before network timeout'}
+            $message = [CirrioVisualNative]::Text([CirrioVisualNative]::GetDlgItem($dialog,65535))
+        } finally {
+            if (!$updateWindow.HasExited) {
+                if($dialog -ne [IntPtr]::Zero){[void][CirrioVisualNative]::PostMessageW($dialog,16,[IntPtr]::Zero,[IntPtr]::Zero)}
+                if(!$updateWindow.WaitForExit(5000)){$updateWindow.Kill(); $updateWindow.WaitForExit(); throw 'Test updater did not exit normally'}
+            }
+        }
         $buildVersion = (Get-Content "$PSScriptRoot/../package.json" -Raw | ConvertFrom-Json).version
         if (!$updateWindow.WaitForExit(5000) -or !$message.StartsWith("Cirrio $buildVersion")) {throw "Manual update check failed: $message"}
         Write-Output 'Settings launched the packaged updater and checked GitHub'
@@ -373,13 +411,14 @@ try {
         }
     }
     Write-Output '16 switch frames sampled on two colored documents'
-    if ($Sites) {
-        Start-Sleep -Seconds 16
+    if ($Sites -or $AfterParking) {
+        $idle = if ($AfterParking) {48} else {16}
+        Start-Sleep -Seconds $idle
         Invoke-Click 200
         Assert-SwitchFrame
         Start-Sleep -Milliseconds 25
         Assert-SwitchFrame
-        Write-Output 'Restored background tab after idle'
+        Write-Output "Restored background tab after $idle seconds idle"
     }
     Invoke-Click 200
     [CirrioVisualNative]::ClickContent($window,240,150)
@@ -405,6 +444,7 @@ try {
     [void][CirrioVisualNative]::MoveWindow($window,30,30,1000,660,$true)
     Start-Sleep -Milliseconds 600
     Test-Toolbar
+    Test-MaximizeWorkArea
     Invoke-Click 200
     [CirrioVisualNative]::ClickContent($window,240,150)
     Wait-Page two Second

@@ -37,11 +37,12 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
-        InvalidateRect, RoundRect, SelectObject, PAINTSTRUCT, PS_SOLID,
+        GetMonitorInfoW, InvalidateRect, MonitorFromWindow, RoundRect, SelectObject, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, PS_SOLID,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Controls::{DRAWITEMSTRUCT, ODT_BUTTON},
+        Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_BUTTON, ODT_MENU},
         Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetFocus},
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::*,
@@ -92,6 +93,10 @@ const ID_MOVE: usize = 143;
 const ID_PRIVATE: usize = 144;
 const ID_SAVE_LOGIN: usize = 145;
 const ID_FILL_LOGIN: usize = 146;
+mod menu;
+const ID_CLOSE_RIGHT: usize = 149;
+const ID_CLOSE_OTHERS: usize = 150;
+const ID_HARD_RELOAD: usize = 148;
 const ID_CLEAR_SITE: usize = 147;
 const PICK_FOLDER: u32 = WM_APP + 10;
 
@@ -183,8 +188,8 @@ fn cirrio_page(title: &str, body: &str, dark_mode: bool) -> url::Url {
     url::Url::parse(&format!("data:text/html;charset=utf-8,{encoded}")).unwrap()
 }
 
-fn new_tab_page(_: &Settings) -> url::Url {
-    Panel::Home.url().clone()
+fn new_tab_page(settings: &Settings) -> url::Url {
+    Panel::Home.themed(settings.dark_mode).clone()
 }
 
 fn error_page(input: &str, reason: &str, settings: &Settings) -> url::Url {
@@ -271,6 +276,7 @@ fn color(red: u8, green: u8, blue: u8) -> u32 {
 }
 
 const BAR_HEIGHT: i32 = 106;
+const RESIZE_BORDER: i32 = 8;
 unsafe fn select_address(h: HWND) {
     SetFocus(h);
     SendMessageW(h, 0xb1, 0, -1);
@@ -284,15 +290,15 @@ fn blend(a: u32, b: u32, n: u32) -> u32 {
 }
 fn bar_color(night: bool, top: bool) -> u32 {
     match (night, top) {
-        (true, true) => color(33, 39, 50),
-        (true, false) => color(42, 49, 62),
+        (true, true) => color(29, 29, 30),
+        (true, false) => color(38, 38, 39),
         (false, true) => color(221, 227, 235),
         (false, false) => color(232, 237, 244),
     }
 }
 fn field_color(night: bool) -> u32 {
     if night {
-        color(27, 32, 43)
+        color(27, 27, 28)
     } else {
         color(252, 253, 255)
     }
@@ -317,7 +323,22 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
         return;
     }
     let dc = CreateCompatibleDC(item.hDC);
-    let bmp = CreateCompatibleBitmap(item.hDC, w, height);
+    let scale = if id >= ID_TAB_BASE || id == ID_BRAND {
+        1
+    } else {
+        3
+    };
+    let bmp = CreateCompatibleBitmap(item.hDC, w * scale, height * scale);
+    if bmp.is_null() || dc.is_null() {
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        return;
+    }
+    if scale > 1 {
+        SetMapMode(dc, MM_ANISOTROPIC);
+        SetWindowExtEx(dc, 1, 1, std::ptr::null_mut());
+        SetViewportExtEx(dc, scale, scale, std::ptr::null_mut());
+    }
     let oldbmp = SelectObject(dc, bmp);
     let inside = matches!(
         id,
@@ -329,7 +350,7 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
         bar_color(night, upper)
     };
     let ink = if night {
-        color(239, 244, 253)
+        color(242, 242, 240)
     } else {
         color(29, 36, 48)
     };
@@ -341,7 +362,7 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
         ink
     } else if active || id == ID_BRAND {
         if night {
-            color(66, 78, 97)
+            color(58, 58, 60)
         } else {
             color(253, 254, 255)
         }
@@ -356,17 +377,19 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
     };
     let fill = blend(
         fill,
-        if id == ID_CLOSE_WINDOW {
+        if id == ID_GO {
+            base
+        } else if id == ID_CLOSE_WINDOW {
             color(220, 58, 77)
         } else {
             ink
         },
         if pressed {
-            22
+            30
         } else if id == ID_CLOSE_WINDOW {
             hover * 9
         } else {
-            hover
+            hover * 2
         },
     );
     if upper || hover > 0 || pressed || id == ID_GO {
@@ -431,6 +454,10 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
         },
     );
     let old = SelectObject(dc, SendMessageW(h, WM_GETFONT, 0, 0) as _);
+    if pressed {
+        rect.top += 2;
+        rect.bottom += 2;
+    }
     let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
     if id == ID_BRAND && !private_window() {
         let icon = GetClassLongPtrW(parent, GCLP_HICON);
@@ -440,13 +467,13 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
                 10,
                 7,
                 icon as _,
-                20,
-                20,
+                24,
+                24,
                 0,
                 std::ptr::null_mut(),
                 DI_NORMAL,
             );
-            rect.left += 24;
+            rect.left += 28;
         }
     }
     if id >= ID_TAB_BASE {
@@ -491,7 +518,28 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
         flags | DT_END_ELLIPSIS,
     );
     SelectObject(dc, old);
-    BitBlt(item.hDC, 0, 0, w, height, dc, 0, 0, SRCCOPY);
+    if scale == 1 {
+        BitBlt(item.hDC, 0, 0, w, height, dc, 0, 0, SRCCOPY);
+    } else {
+        SetMapMode(dc, MM_TEXT);
+        let saved = SaveDC(item.hDC);
+        SetStretchBltMode(item.hDC, HALFTONE);
+        SetBrushOrgEx(item.hDC, 0, 0, std::ptr::null_mut());
+        StretchBlt(
+            item.hDC,
+            0,
+            0,
+            w,
+            height,
+            dc,
+            0,
+            0,
+            w * scale,
+            height * scale,
+            SRCCOPY,
+        );
+        RestoreDC(item.hDC, saved);
+    }
     SelectObject(dc, oldbmp);
     DeleteObject(bmp);
     DeleteDC(dc);
@@ -550,29 +598,29 @@ unsafe fn layout(hwnd: HWND, state: &mut CoreState) {
     let width = (space / count as i32).min(212);
     let finding = IsWindowVisible(state.query) != 0;
     for (id, x, y, size) in [
-        (ID_BRAND, 10, 9, 92),
-        (ID_MINIMIZE, w - 128, 9, 34),
-        (ID_MAXIMIZE, w - 86, 9, 34),
-        (ID_CLOSE_WINDOW, w - 44, 9, 34),
-        (ID_BACK, 12, 61, 36),
-        (ID_FORWARD, 50, 61, 36),
-        (ID_RELOAD, 88, 61, 36),
-        (ID_HOME, 126, 61, 36),
-        (ID_NEW_TAB, 112 + width * count as i32, 9, 36),
-        (ID_LIST, w - 183, 9, 36),
-        (ID_SECURITY, 176, 61, 34),
-        (ID_BOOKMARK, w - 246, 61, 34),
-        (ID_GO, w - 210, 61, 34),
-        (ID_HISTORY, w - 164, 61, 36),
-        (ID_DOWNLOADS, w - 126, 61, 36),
-        (ID_SETTINGS, w - 88, 61, 36),
-        (ID_MENU, w - 50, 61, 36),
-        (ID_PREV_MATCH, w - 278, 61, 34),
-        (ID_MATCH, w - 244, 61, 34),
-        (ID_END_FIND, w - 210, 61, 34),
+        (ID_BRAND, 10, 7, 92),
+        (ID_MINIMIZE, w - 128, 7, 38),
+        (ID_MAXIMIZE, w - 86, 7, 38),
+        (ID_CLOSE_WINDOW, w - 44, 7, 38),
+        (ID_BACK, 10, 62, 34),
+        (ID_FORWARD, 50, 62, 34),
+        (ID_RELOAD, 90, 62, 34),
+        (ID_HOME, 130, 62, 34),
+        (ID_NEW_TAB, 112 + width * count as i32, 7, 38),
+        (ID_LIST, w - 183, 7, 38),
+        (ID_SECURITY, 176, 62, 34),
+        (ID_BOOKMARK, w - 246, 62, 34),
+        (ID_GO, w - 210, 62, 34),
+        (ID_HISTORY, w - 164, 62, 34),
+        (ID_DOWNLOADS, w - 126, 62, 34),
+        (ID_SETTINGS, w - 88, 62, 34),
+        (ID_MENU, w - 50, 62, 34),
+        (ID_PREV_MATCH, w - 278, 62, 34),
+        (ID_MATCH, w - 244, 62, 34),
+        (ID_END_FIND, w - 210, 62, 34),
     ] {
         let control = GetDlgItem(hwnd, id as i32);
-        MoveWindow(control, x, y, size, 34, 1);
+        MoveWindow(control, x, y, size, if y == 7 { 38 } else { 34 }, 1);
         if matches!(
             id,
             ID_PREV_MATCH | ID_MATCH | ID_END_FIND | ID_GO | ID_BOOKMARK
@@ -581,16 +629,16 @@ unsafe fn layout(hwnd: HWND, state: &mut CoreState) {
             ShowWindow(control, if want { SW_SHOWNA } else { SW_HIDE });
         }
     }
-    MoveWindow(state.address, 213, 67, (w - 463).max(1), 23, 1);
-    MoveWindow(state.query, 213, 67, (w - 497).max(1), 23, 1);
+    MoveWindow(state.address, 216, 68, (w - 466).max(1), 23, 1);
+    MoveWindow(state.query, 216, 68, (w - 500).max(1), 23, 1);
     for (i, &button) in state.tab_buttons.iter().enumerate() {
         if (start..start + count).contains(&i) && i < snapshot.tabs.len() {
             MoveWindow(
                 button,
                 112 + (i - start) as i32 * width,
-                9,
+                7,
                 width - 6,
-                34,
+                38,
                 1,
             );
             ShowWindow(button, SW_SHOWNA);
@@ -774,6 +822,61 @@ unsafe extern "system" fn window_proc(
             let m = &mut *(lparam as *mut MINMAXINFO);
             m.ptMinTrackSize.x = 570;
             m.ptMinTrackSize.y = 320;
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+                m.ptMaxPosition.x = info.rcWork.left - info.rcMonitor.left;
+                m.ptMaxPosition.y = info.rcWork.top - info.rcMonitor.top;
+                m.ptMaxSize.x = info.rcWork.right - info.rcWork.left;
+                m.ptMaxSize.y = info.rcWork.bottom - info.rcWork.top;
+            }
+            return 0;
+        }
+        WM_NCCALCSIZE => {
+            // Cirrio paints its own title bar. Removing the default non-client
+            // area also removes the white strip above the toolbar.
+            return 0;
+        }
+        WM_NCHITTEST => {
+            let x = (lparam as i16) as i32;
+            let y = ((lparam >> 16) as i16) as i32;
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r);
+            if IsZoomed(hwnd) != 0 {
+                return if y < r.top + 52 {
+                    HTCAPTION as isize
+                } else {
+                    HTCLIENT as isize
+                };
+            }
+            let left = x < r.left + RESIZE_BORDER;
+            let right = x >= r.right - RESIZE_BORDER;
+            let top = y < r.top + RESIZE_BORDER;
+            let bottom = y >= r.bottom - RESIZE_BORDER;
+            return if top && left {
+                HTTOPLEFT as isize
+            } else if top && right {
+                HTTOPRIGHT as isize
+            } else if bottom && left {
+                HTBOTTOMLEFT as isize
+            } else if bottom && right {
+                HTBOTTOMRIGHT as isize
+            } else if top {
+                HTTOP as isize
+            } else if bottom {
+                HTBOTTOM as isize
+            } else if left {
+                HTLEFT as isize
+            } else if right {
+                HTRIGHT as isize
+            } else if y < r.top + 52 {
+                HTCAPTION as isize
+            } else {
+                HTCLIENT as isize
+            };
         }
         WM_LBUTTONDOWN => {
             if ((lparam >> 16) & 0xffff) < 40 {
@@ -784,8 +887,23 @@ unsafe extern "system" fn window_proc(
         WM_PAINT => {
             paint_frame(hwnd);
         }
+        WM_MEASUREITEM if lparam != 0 => {
+            let m = &mut *(lparam as *mut MEASUREITEMSTRUCT);
+            if m.CtlType == ODT_MENU && menu::entry(m.itemData).is_some() {
+                m.itemWidth = 340;
+                m.itemHeight = if GetPropW(hwnd, wide("Compact").as_ptr()).is_null() {
+                    34
+                } else {
+                    26
+                };
+                return 1;
+            }
+        }
         WM_DRAWITEM => {
             let item = &*(lparam as *const DRAWITEMSTRUCT);
+            if item.CtlType == ODT_MENU && menu::draw(hwnd, item) {
+                return 1;
+            }
             if item.CtlType == ODT_BUTTON {
                 draw_button(item);
                 return 1;
@@ -849,25 +967,16 @@ unsafe extern "system" fn window_proc(
             if menu.is_null() {
                 return 0;
             }
-            for (id, label) in [
-                (ID_PRIVATE, "Приватное окно\tCtrl+Shift+N"),
-                (ID_SAVE_LOGIN, "Сохранить логин и пароль…"),
-                (ID_FILL_LOGIN, "Заполнить логин и пароль…\tCtrl+Shift+L"),
-                (ID_CLEAR_SITE, "Удалить данные сайта…"),
-                (ID_BOOKMARK, "Закладка\tCtrl+D"),
-                (ID_COLLECTION, "Все закладки\tCtrl+Shift+O"),
-                (ID_HISTORY, "История\tCtrl+H"),
-                (ID_FIND, "Найти на странице\tCtrl+F"),
-                (ID_PRINT, "Печать\tCtrl+P"),
-                (ID_ZOOM_IN, "Увеличить\tCtrl++"),
-                (ID_ZOOM_OUT, "Уменьшить\tCtrl+−"),
-                (ID_ZOOM_RESET, "Масштаб 100%\tCtrl+0"),
-                (ID_MUTE, "Включить или выключить звук\tCtrl+M"),
-                (ID_REOPEN, "Вернуть страницу\tCtrl+Shift+T"),
-                (ID_CLOSE_TAB, "Закрыть вкладку\tCtrl+W"),
-                (ID_SETTINGS, "Настройки и обновления"),
-            ] {
-                AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
+            let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CoreState;
+            if !state.is_null() {
+                SetPropW(
+                    hwnd,
+                    wide("Compact").as_ptr(),
+                    (*state).profile.settings.compact_menu as usize as _,
+                );
+            }
+            for &(id, _) in menu::ITEMS {
+                AppendMenuW(menu, MF_OWNERDRAW, id, id as *const u16);
             }
             let mut r = RECT::default();
             GetWindowRect(GetDlgItem(hwnd, ID_MENU as i32), &mut r);
@@ -1004,15 +1113,20 @@ unsafe extern "system" fn window_proc(
                         );
                         return 0;
                     }
-                    ID_COLLECTION => state
-                        .controller
-                        .navigate(active, Panel::Bookmarks.url().clone()),
-                    ID_HISTORY => state
-                        .controller
-                        .navigate(active, Panel::History.url().clone()),
-                    ID_ZOOM_IN | ID_ZOOM_OUT | ID_ZOOM_RESET | ID_PRINT | ID_MUTE | ID_STOP => {
-                        state.controller.engine_mut().tools(active, id)
-                    }
+                    ID_COLLECTION => state.controller.navigate(
+                        active,
+                        Panel::Bookmarks
+                            .themed(state.profile.settings.dark_mode)
+                            .clone(),
+                    ),
+                    ID_HISTORY => state.controller.navigate(
+                        active,
+                        Panel::History
+                            .themed(state.profile.settings.dark_mode)
+                            .clone(),
+                    ),
+                    ID_ZOOM_IN | ID_ZOOM_OUT | ID_ZOOM_RESET | ID_PRINT | ID_HARD_RELOAD
+                    | ID_MUTE | ID_STOP => state.controller.engine_mut().tools(active, id),
                     ID_FOCUS => {
                         select_address(state.address);
                         return 0;
@@ -1054,6 +1168,9 @@ unsafe extern "system" fn window_proc(
                         .new_tab(new_tab_page(&state.profile.settings))
                         .map(|_| ()),
                     ID_CLOSE_TAB => state.controller.close_tab(active).map(|_| ()),
+                    ID_CLOSE_RIGHT | ID_CLOSE_OTHERS => state
+                        .controller
+                        .close_group(lparam as usize, id == ID_CLOSE_RIGHT),
                     ID_CLOSE_AT => state
                         .controller
                         .snapshot()
@@ -1089,12 +1206,18 @@ unsafe extern "system" fn window_proc(
                     ID_BRAND | ID_HOME => state
                         .controller
                         .navigate(active, new_tab_page(&state.profile.settings)),
-                    ID_SETTINGS => state
-                        .controller
-                        .navigate(active, Panel::Settings.url().clone()),
-                    ID_DOWNLOADS => state
-                        .controller
-                        .navigate(active, Panel::Downloads.url().clone()),
+                    ID_SETTINGS => state.controller.navigate(
+                        active,
+                        Panel::Settings
+                            .themed(state.profile.settings.dark_mode)
+                            .clone(),
+                    ),
+                    ID_DOWNLOADS => state.controller.navigate(
+                        active,
+                        Panel::Downloads
+                            .themed(state.profile.settings.dark_mode)
+                            .clone(),
+                    ),
                     id if id >= ID_TAB_BASE => state
                         .controller
                         .snapshot()
@@ -1111,7 +1234,8 @@ unsafe extern "system" fn window_proc(
                     state.checkpoint.get_or_insert_with(Instant::now);
                 }
                 if id != ID_GO || result.is_err() {
-                    let background = id == ID_CLOSE_AT && active == state.controller.active();
+                    let background = matches!(id, ID_CLOSE_AT | ID_CLOSE_RIGHT | ID_CLOSE_OTHERS)
+                        && active == state.controller.active();
                     sync_tabs(hwnd, state, !background);
                 }
                 if id == ID_NEW_TAB {
@@ -1247,6 +1371,8 @@ pub(super) fn shortcut(key: usize, ctrl: bool, shift: bool, alt: bool) -> Option
         (true, 0x54) => ID_NEW_TAB,
         (true, 0x57) if shift => ID_CLOSE_WINDOW,
         (true, 0x57 | 0x73) => ID_CLOSE_TAB,
+        (true, 0x52) if shift => ID_HARD_RELOAD,
+        (true, 0x74) => ID_HARD_RELOAD,
         (true, 0x52) | (false, 0x74) => ID_RELOAD,
         (true, 0x4a) => ID_DOWNLOADS,
         (true, 0xbc) => ID_SETTINGS,
@@ -1290,6 +1416,8 @@ unsafe fn tab_menu(button: HWND, point: LPARAM) {
                 },
             ),
             (ID_REOPEN, "Вернуть закрытую страницу\tCtrl+Shift+T"),
+            (ID_CLOSE_RIGHT, "Закрыть вкладки справа"),
+            (ID_CLOSE_OTHERS, "Закрыть остальные незакреплённые"),
             (ID_CLOSE_AT, "Закрыть вкладку"),
         ] {
             AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
@@ -1677,14 +1805,14 @@ fn start(initial: Option<&str>) -> Result<(), String> {
                 1,
                 0,
                 0,
-                5,
+                if name == "Segoe Fluent Icons" { 4 } else { 5 },
                 0,
                 wide(name).as_ptr(),
             )
         };
         let mut state = Box::new(CoreState {
             font: font("Segoe UI", -16, 400),
-            symbol_font: font("Segoe Fluent Icons", -17, 400),
+            symbol_font: font("Segoe Fluent Icons", -20, 400),
             brand_font: font("Segoe UI", -18, 700),
             checkpoint: Some(Instant::now()),
             controller,

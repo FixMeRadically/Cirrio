@@ -55,6 +55,13 @@ input{flex:1;min-width:160px}
 <select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
 <div class="row"><div><b>Восстанавливать вкладки</b><p>Если отключить, при запуске откроется новая вкладка.</p></div><button role="switch" aria-label="Восстанавливать вкладки" data-action="restore"></button></div>
 <div class="row"><div><b>Тёмная тема</b><p>Для окна, вкладок и внутренних страниц</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
+<div class="row"><div><b>Сетка главной страницы</b><p>Количество модулей в одном ряду</p></div><select aria-label="Сетка главной страницы" data-setting><option value="columns4">4 модуля</option><option value="columns6">6 модулей</option><option value="columns8">8 модулей</option></select></div>
+<div class="row"><div><b>Форма модулей</b><p>Скругление карточек и кнопок на новой вкладке</p></div><select aria-label="Форма модулей" data-setting><option value="corner-round">Круглая</option><option value="corner-soft">Мягкая</option><option value="corner-square">Прямая</option></select></div>
+<div class="row"><b>Размер значков</b><select aria-label="Размер значков" id="size"><option value="size52">Мелкие</option><option value="size68">Средние</option><option value="size84">Крупные</option></select></div>
+<div class="row"><b>Палитра значков</b><select aria-label="Палитра значков" id="tint"><option value="tint-brand">Цвет сайта</option><option value="tint-mono">Графит</option><option value="tint-mint">Мята</option><option value="tint-violet">Сирень</option></select></div>
+<div class="row"><b>Фон страниц</b><select aria-label="Фон страниц" id="bg"><option value="bg-pearl">Жемчуг</option><option value="bg-mist">Дымка</option><option value="bg-plain">Однотонный</option></select></div>
+<div class="row"><b>Компактное главное меню</b><button role="switch" aria-label="Компактное главное меню" data-action="compact_menu"></button></div>
+<div class="row"><b>Анимации страниц</b><button role="switch" aria-label="Анимации страниц" data-action="motion"></button></div>
 </section>
 <section class="sheet">
 <div class="row"><div><b>Разрешения сайтов</b><p>Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям. Решение сохраняется отдельно для источника и типа доступа.</p></div><button data-action="permissions-reset">Сбросить решения</button></div>
@@ -95,7 +102,7 @@ document.addEventListener('click',e=>{
     if((action==='clear-cookies'||action.startsWith('forget-login:'))&&!confirm('Удалить эти данные без возможности отмены?'))return
     request(action)
 })
-$('select').onchange=e=>{if(e.isTrusted) request(e.target.value)}
+document.querySelectorAll('select').forEach(select=>select.onchange=e=>{if(e.isTrusted) request(e.target.value)})
 function size(n){
     const i=n>=1048576?2:n>=1024?1:0
     return (n/1024**i).toLocaleString('ru',{maximumFractionDigits:1})+' '+['Б','КБ','МБ'][i]
@@ -150,6 +157,8 @@ $('#filter').oninput=render
 window.syncCirrio=data=>{
     if(data){
         const s=data.settings
+        document.documentElement.dataset.bg=s.backdrop
+        document.documentElement.classList.toggle("still",!s.motion)
         document.documentElement.classList.toggle('dark',s.dark_mode)
         $('output').textContent=data.message
         if(data.items){
@@ -158,8 +167,13 @@ window.syncCirrio=data=>{
             render()
         }else{
             $('select').value={DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
+            document.querySelectorAll('[data-setting]')[0].value='columns'+data.settings.tile_columns
+            document.querySelectorAll('[data-setting]')[1].value='corner-'+data.settings.corner_style
+            $('#size').value='size'+s.tile_size
+            $('#tint').value='tint-'+s.tint
+            $('#bg').value='bg-'+s.backdrop
             $('#path').textContent=s.allow_downloads?'Сохранять в '+data.path:'Новые загрузки заблокированы'
-            for(const [key,value] of Object.entries({theme:s.dark_mode,remember:s.remember,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
+            for(const [key,value] of Object.entries({motion:s.motion,compact_menu:s.compact_menu,theme:s.dark_mode,remember:s.remember,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
             renderPermissions(data.permissions||[])
             $('#threats').textContent=data.threats

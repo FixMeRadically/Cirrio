@@ -1,4 +1,4 @@
-param([switch]$Https,[switch]$Sites)
+param([switch]$Https,[switch]$Sites,[switch]$Upgrade)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $version = (Get-Content "$root\package.json" -Raw | ConvertFrom-Json).version
@@ -9,6 +9,13 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CirrioDesktop'
 $before = (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion
 New-Item $testDir -ItemType Directory | Out-Null
 try {
+    if ($Upgrade) {
+        $old = "$root\dist\Cirrio-0.3.10-offline.exe"
+        if ((Get-FileHash -LiteralPath $old).Hash -ne '3CC599A02B6E3F699DA7A71BC85C8B2E8ACF4F5936F8BA7F24BFD85CE4B7A4CB') {throw 'Previous installer digest mismatch'}
+        $initial = Start-Process -FilePath $old -WindowStyle Hidden -PassThru -Wait -ArgumentList @('/S','/IsolatedTest',('/D='+$testDir))
+        if ($initial.ExitCode -ne 0 -or !(Test-Path "$testDir\app-0.3.10\Cirrio.exe")) {throw 'Failed to stage 0.3.10'}
+        Write-Output 'Staged 0.3.10 in the isolated install directory'
+    }
     $proc = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -Wait -ArgumentList @('/S','/IsolatedTest',('/D='+$testDir))
     if ($proc.ExitCode -ne 0) {throw "Setup failed with code $($proc.ExitCode)"}
     if ($before -ne (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion) {throw 'Main installation changed'}
@@ -17,7 +24,7 @@ try {
     }
     if (Get-ChildItem -LiteralPath $target -Filter chrome.exe -Recurse) {throw 'Unexpected external browser'}
     Write-Output "Isolated installation verified, registered version unchanged ($before)"
-    & "$PSScriptRoot\core-ui-visual.ps1" -Executable "$target\Cirrio.exe" -Https:$Https -Sites:$Sites
+    & "$PSScriptRoot\core-ui-visual.ps1" -Executable "$target\Cirrio.exe" -Https:$Https -Sites:$Sites -AfterParking:$Upgrade
 } finally {
     $resolved = (Resolve-Path -LiteralPath $testDir).Path
     if ((Split-Path $resolved -Parent) -eq "$root\.local" -and (Split-Path $resolved -Leaf) -match '^install-core-[a-f0-9-]{36}$') {

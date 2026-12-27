@@ -19,18 +19,20 @@ pub(super) enum Panel {
 }
 
 impl Panel {
+    #[cfg(test)]
     pub fn url(self) -> &'static Url {
-        static HOME: OnceLock<Url> = OnceLock::new();
-        static BOOKMARKS: OnceLock<Url> = OnceLock::new();
-        static HISTORY: OnceLock<Url> = OnceLock::new();
-        static SETTINGS: OnceLock<Url> = OnceLock::new();
-        static DOWNLOADS: OnceLock<Url> = OnceLock::new();
-        let (slot, kind, title) = match self {
-            Self::Home => (&HOME, "home", "Новая вкладка"),
-            Self::Bookmarks => (&BOOKMARKS, "bookmarks", "Закладки"),
-            Self::History => (&HISTORY, "history", "История"),
-            Self::Settings => (&SETTINGS, "settings", "Настройки"),
-            Self::Downloads => (&DOWNLOADS, "downloads", "Загрузки"),
+        self.themed(false)
+    }
+
+    pub fn themed(self, dark: bool) -> &'static Url {
+        static URLS: [OnceLock<Url>; 10] = [const { OnceLock::new() }; 10];
+        let slot = &URLS[self as usize + if dark { 5 } else { 0 }];
+        let (kind, title) = match self {
+            Self::Home => ("home", "Новая вкладка"),
+            Self::Bookmarks => ("bookmarks", "Закладки"),
+            Self::History => ("history", "История"),
+            Self::Settings => ("settings", "Настройки"),
+            Self::Downloads => ("downloads", "Загрузки"),
         };
         slot.get_or_init(|| {
             use base64::{engine::general_purpose::STANDARD, Engine};
@@ -40,6 +42,16 @@ impl Panel {
                 include_str!("panel.html")
             };
             let html = html
+                .replace(
+                    "<html lang=",
+                    if dark {
+                        r#"<html class="dark" lang="#
+                    } else {
+                        "<html lang="
+                    },
+                )
+                .replace("@boardCSS", include_str!("board.css"))
+                .replace("@boardJS", include_str!("board.js"))
                 .replace("@wall", include_str!("wall.css"))
                 .replace("@brands", include_str!("brands.js"))
                 .replace("@kind", kind)
@@ -64,8 +76,52 @@ impl Panel {
             Self::Downloads,
         ]
         .into_iter()
-        .find(|p| p.url() == url)
+        .find(|p| p.themed(false) == url || p.themed(true) == url)
     }
+}
+
+// Grid positions and display variants only. Never accept CSS, HTML or native commands.
+fn valid_board(value: &Value) -> bool {
+    let Some(rows) = value.as_array() else {
+        return false;
+    };
+    if rows.len() > 24 {
+        return false;
+    }
+    let mut unique = std::collections::HashSet::new();
+    rows.iter().all(|row| {
+        let Some(fields) = row.as_object() else {
+            return false;
+        };
+        if fields.len() != 7 {
+            return false;
+        }
+        let [Some(x), Some(y), Some(w), Some(h)] =
+            ["x", "y", "w", "h"].map(|k| row[k].as_u64().filter(|n| *n <= 24))
+        else {
+            return false;
+        };
+        if w < 2 || h < 2 || x + w > 24 || y + h > 24 {
+            return false;
+        }
+        let [Some(kind), Some(style), Some(text)] =
+            ["kind", "style", "text"].map(|k| row[k].as_str())
+        else {
+            return false;
+        };
+        if !matches!(style, "light" | "bold" | "mono" | "dial") || text.len() > 2048 {
+            return false;
+        }
+        match kind {
+            "link" => cirrio::web(text).is_some(),
+            "note" => true,
+            "tiles" | "search" => text.is_empty() && unique.insert(kind),
+            "clock" | "date" | "calendar" | "settings" | "downloads" | "history" | "bookmarks" => {
+                text.is_empty()
+            }
+            _ => false,
+        }
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +135,14 @@ pub(super) struct Settings {
     pub remember: bool,
     pub directory: Option<PathBuf>,
     pub allow_downloads: bool,
+    pub board: Value,
+    pub motion: bool,
+    pub compact_menu: bool,
+    pub tile_size: u8,
+    pub tint: &'static str,
+    pub backdrop: &'static str,
+    pub tile_columns: u8,
+    pub corner_style: &'static str,
 }
 impl Settings {
     pub fn from(v: &Value) -> Self {
@@ -99,11 +163,39 @@ impl Settings {
                 .map(PathBuf::from)
                 .filter(|p| local_directory(p)),
             allow_downloads: v["allow_downloads"].as_bool().unwrap_or(true),
+            board: if valid_board(&v["board"]) {
+                v["board"].clone()
+            } else {
+                json!([])
+            },
+            motion: v["motion"].as_bool().unwrap_or(true),
+            compact_menu: v["compact_menu"].as_bool().unwrap_or(false),
+            tile_size: v["tile_size"]
+                .as_u64()
+                .filter(|v| matches!(v, 52 | 68 | 84))
+                .unwrap_or(68) as u8,
+            tint: match v["tint"].as_str() {
+                Some("mono") => "mono",
+                Some("mint") => "mint",
+                Some("violet") => "violet",
+                _ => "brand",
+            },
+            backdrop: match v["backdrop"].as_str() {
+                Some("plain") => "plain",
+                Some("mist") => "mist",
+                _ => "pearl",
+            },
+            tile_columns: v["tile_columns"].as_u64().unwrap_or(8).clamp(4, 8) as u8,
+            corner_style: match v["corner_style"].as_str() {
+                Some("soft") => "soft",
+                Some("square") => "square",
+                _ => "round",
+            },
         }
     }
     fn value(&self) -> Value {
         json!({"search_engine":self.search_engine,"dark_mode":self.dark_mode,"restore":self.restore,
-        "remember":self.remember,"block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory})
+        "remember":self.remember,"block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory,"tile_columns":self.tile_columns,"corner_style":self.corner_style,"board":self.board,"motion":self.motion,"compact_menu":self.compact_menu,"tile_size":self.tile_size,"tint":self.tint,"backdrop":self.backdrop})
     }
     fn changed(&self, action: &str) -> Option<Self> {
         let mut next = self.clone();
@@ -119,6 +211,31 @@ impl Settings {
             "ask" => next.ask = !self.ask,
             "default-folder" => next.directory = None,
             "allow" => next.allow_downloads = !self.allow_downloads,
+            "motion" => next.motion = !self.motion,
+            "compact_menu" => next.compact_menu = !self.compact_menu,
+            "size52" => next.tile_size = 52,
+            "size68" => next.tile_size = 68,
+            "size84" => next.tile_size = 84,
+            "tint-brand" => next.tint = "brand",
+            "tint-mono" => next.tint = "mono",
+            "tint-mint" => next.tint = "mint",
+            "tint-violet" => next.tint = "violet",
+            "bg-pearl" => next.backdrop = "pearl",
+            "bg-plain" => next.backdrop = "plain",
+            "bg-mist" => next.backdrop = "mist",
+            s if s.starts_with("board:") => {
+                let board = serde_json::from_str(&s[6..]).ok()?;
+                if !valid_board(&board) {
+                    return None;
+                }
+                next.board = board;
+            }
+            "columns4" => next.tile_columns = 4,
+            "columns6" => next.tile_columns = 6,
+            "columns8" => next.tile_columns = 8,
+            "corner-round" => next.corner_style = "round",
+            "corner-soft" => next.corner_style = "soft",
+            "corner-square" => next.corner_style = "square",
             "reset" => next = Self::from(&Value::Null),
             _ => return None,
         }
@@ -403,10 +520,11 @@ impl Profile {
         permissions: &std::collections::BTreeMap<String, bool>,
     ) -> Value {
         if matches!(panel, Panel::Home | Panel::Bookmarks | Panel::History) {
-            return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
+            return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"columns":self.settings.tile_columns,"corner":self.settings.corner_style,"motion":self.settings.motion,"backdrop":self.settings.backdrop,"size":self.settings.tile_size,"tint":self.settings.tint,"board":if panel==Panel::Home {Some(&self.settings.board)}else{None},"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
         }
         let mut data = json!({"private":super::private_window(),"settings":self.settings.value(),"message":if panel==self.message.0{&self.message.1}else{""},
           "path":self.directory().display().to_string()});
+        data["settings"].as_object_mut().unwrap().remove("board");
         if panel == Panel::Downloads {
             data["items"] = json!(self.items);
         } else {
@@ -485,6 +603,9 @@ impl Profile {
         panel: Panel,
         action: &str,
     ) -> Result<&'static str, &'static str> {
+        if panel != Panel::Home && action.starts_with("board:") {
+            return Err("Неизвестная команда");
+        }
         if panel == Panel::History {
             if action == "clear-history" {
                 self.recent.clear();
@@ -518,7 +639,7 @@ impl Profile {
                 self.save_links(next)?;
                 return Ok("");
             }
-            if action != "theme" {
+            if action != "theme" && !(panel == Panel::Home && action.starts_with("board:")) {
                 return Err("Неизвестная команда");
             }
         }
@@ -625,6 +746,7 @@ mod tests {
             Panel::Downloads,
         ] {
             assert_eq!(Panel::identify(panel.url()), Some(panel));
+            assert_eq!(Panel::identify(panel.themed(true)), Some(panel));
             let mut altered = panel.url().clone();
             altered.set_fragment(Some("cirrio-action=theme-dark"));
             assert_eq!(Panel::identify(&altered), None);
@@ -685,5 +807,29 @@ mod tests {
         assert_eq!(Settings::from(&changed.value()), changed);
         assert_eq!(changed.changed("reset"), Some(defaults));
         assert!(changed.changed("delete").is_none());
+    }
+    #[test]
+    fn bounded_board_and_preferences() {
+        let a = Settings::from(&Value::Null);
+        let row = json!({"kind":"link","style":"bold","text":"https://example.org/","x":2,"y":1,"w":10,"h":4});
+        let b = a
+            .changed(&format!("board:{}", json!([row])))
+            .unwrap()
+            .changed("tint-mint")
+            .unwrap();
+        assert_eq!(Settings::from(&b.value()), b);
+        for (key, bad) in [
+            ("x", json!(u64::MAX)),
+            ("h", json!(0)),
+            ("kind", json!("update")),
+            ("style", json!("<b>")),
+            ("text", json!("javascript:void(0)")),
+            ("text", json!("https://user:pass@example.org/")),
+        ] {
+            let mut item = row.clone();
+            item[key] = bad;
+            assert!(!valid_board(&json!([item])));
+        }
+        assert!(!valid_board(&json!(vec![row; 25])));
     }
 }

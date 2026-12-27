@@ -155,7 +155,7 @@ pub(super) struct ChromiumEngine {
     retiring: Option<Tab>,
     queue: Shared<Queue>,
     active: Option<TabId>,
-    warm: Option<(TabId, std::time::Instant)>,
+    warm: std::collections::VecDeque<(TabId, std::time::Instant)>,
     bounds: Rect,
     cookies: Option<bool>,
 }
@@ -164,10 +164,11 @@ impl ChromiumEngine {
         self.browser(id)?.host().ok_or(EngineError::Unavailable)
     }
     pub fn tools(&self, id: TabId, command: usize) -> Result<()> {
-        use super::{ID_MUTE, ID_PRINT, ID_STOP, ID_ZOOM_IN, ID_ZOOM_OUT};
+        use super::{ID_HARD_RELOAD, ID_MUTE, ID_PRINT, ID_STOP, ID_ZOOM_IN, ID_ZOOM_OUT};
         let h = self.host(id)?;
         match command {
             ID_PRINT => h.print(),
+            ID_HARD_RELOAD => self.browser(id)?.reload_ignore_cache(),
             ID_STOP => self.browser(id)?.stop_load(),
             ID_MUTE => h.set_audio_muted(i32::from(h.is_audio_muted() == 0)),
             ID_ZOOM_IN => h.set_zoom_level((h.zoom_level() + 0.5).min(6.0)),
@@ -201,7 +202,7 @@ impl ChromiumEngine {
             tabs: BTreeMap::new(),
             retiring: None,
             active: None,
-            warm: None,
+            warm: Default::default(),
             bounds: Rect {
                 x: 0,
                 y: BAR_HEIGHT,
@@ -296,10 +297,11 @@ impl ChromiumEngine {
         }
         self.bounds.width = width.max(1);
         self.bounds.height = height.max(1);
-        if let Some(hwnd) = self
+        for hwnd in self
             .active
-            .and_then(|id| self.tabs.get(&id))
-            .and_then(Tab::hwnd)
+            .into_iter()
+            .chain(self.warm.iter().map(|(id, _)| *id))
+            .filter_map(|id| self.tabs.get(&id).and_then(Tab::hwnd))
         {
             unsafe {
                 SetWindowPos(
@@ -380,12 +382,13 @@ impl ChromiumEngine {
             .ok_or(EngineError::Unavailable)
     }
     pub(super) fn sync_profile(&mut self, id: TabId, panel: Option<Panel>, profile: &mut Profile) {
-        if self
+        while self
             .warm
-            .is_some_and(|(_, since)| since.elapsed().as_secs() >= 15)
+            .front()
+            .is_some_and(|(_, since)| since.elapsed().as_secs() >= 45)
         {
-            if let Some((prev, _)) = self.warm.take() {
-                self.park(prev);
+            if let Some((prev, _)) = self.warm.pop_front() {
+                self.park(prev)
             }
         }
         if self.queue.permissions_changed.replace(false) {
@@ -433,14 +436,23 @@ impl ChromiumEngine {
                 } else if matches!(kind, Panel::Home | Panel::Bookmarks | Panel::History)
                     && (matches!(
                         action.as_str(),
-                        "history" | "bookmarks" | "home" | "settings"
+                        "history" | "bookmarks" | "home" | "settings" | "downloads"
                     ) || action.starts_with("visit:"))
                 {
                     let url = match action.as_str() {
-                        "history" => Some(Panel::History.url().clone()),
-                        "bookmarks" => Some(Panel::Bookmarks.url().clone()),
-                        "home" => Some(Panel::Home.url().clone()),
-                        "settings" => Some(Panel::Settings.url().clone()),
+                        "history" => {
+                            Some(Panel::History.themed(profile.settings.dark_mode).clone())
+                        }
+                        "downloads" => {
+                            Some(Panel::Downloads.themed(profile.settings.dark_mode).clone())
+                        }
+                        "bookmarks" => {
+                            Some(Panel::Bookmarks.themed(profile.settings.dark_mode).clone())
+                        }
+                        "home" => Some(Panel::Home.themed(profile.settings.dark_mode).clone()),
+                        "settings" => {
+                            Some(Panel::Settings.themed(profile.settings.dark_mode).clone())
+                        }
                         _ => cirrio::address(&action[6..], profile.settings.search_engine)
                             .and_then(|u| cirrio::web(&u)),
                     };
@@ -462,12 +474,15 @@ impl ChromiumEngine {
         let Some(frame) = tab.browser.main_frame() else {
             return;
         };
-        if document(&frame) != Some(kind) {
+        let actual = string(frame.url());
+        if frame.is_main() == 0
+            || Url::parse(&actual).ok().as_ref().and_then(Panel::identify) != Some(kind)
+        {
             return;
         }
         let js = format!(
             "if(location.href==={})window.syncCirrio?.({})",
-            json!(kind.url().as_str()),
+            json!(actual),
             profile.view(kind, &self.queue.permissions.borrow())
         );
         frame.execute_java_script(Some(&js.as_str().into()), Some(&"cirrio://panel".into()), 0);
@@ -507,7 +522,7 @@ impl EngineHost for ChromiumEngine {
             Some(&url.as_str().into()),
             Some(&BrowserSettings {
                 background_color: if self.queue.dark.get() {
-                    0xff202734
+                    0xff202020
                 } else {
                     0xffdce2eb
                 },
@@ -536,20 +551,16 @@ impl EngineHost for ChromiumEngine {
             .ok_or(EngineError::Unavailable)?;
         self.queue.current.set(Some(id));
         // A windowed CEF view is composited by Windows. Bring it to the front
-        // in one operation. Keep only the last view warm for quick round trips.
+        // in one operation. Retain at most three recent views under the active one.
         let old = self.active.replace(id);
         unsafe {
             if old != Some(id) {
-                if let Some((cold, _)) = self.warm.take() {
-                    if cold != id {
-                        self.park(cold);
-                    }
-                }
+                self.warm.retain(|(tab, _)| *tab != id);
                 if let Some(prev) = old.filter(|p| self.tabs.contains_key(p)) {
                     if let Ok(host) = self.host(prev) {
                         host.set_focus(0)
                     }
-                    self.warm = Some((prev, std::time::Instant::now()));
+                    self.warm.push_back((prev, std::time::Instant::now()));
                 }
                 SetWindowPos(
                     hwnd,
@@ -560,6 +571,11 @@ impl EngineHost for ChromiumEngine {
                     self.bounds.height,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
+                if self.warm.len() > 3 {
+                    if let Some((cold, _)) = self.warm.pop_front() {
+                        self.park(cold)
+                    }
+                }
             }
             if let Ok(host) = self.host(id) {
                 host.set_focus(1);
@@ -590,6 +606,7 @@ impl EngineHost for ChromiumEngine {
         Ok(())
     }
     fn close(&mut self, id: TabId) -> Result<()> {
+        self.warm.retain(|(tab, _)| *tab != id);
         let tab = self.tabs.remove(&id).ok_or(EngineError::Unavailable)?;
         if self.tabs.is_empty() {
             // The final tab exits through the same GPU startup guard as WM_CLOSE.
@@ -614,6 +631,7 @@ impl EngineHost for ChromiumEngine {
         }
         for e in &events {
             if let EngineEvent::Closed(id) = e {
+                self.warm.retain(|(tab, _)| tab != id);
                 self.tabs.remove(id);
             }
         }

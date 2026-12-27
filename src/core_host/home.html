@@ -25,8 +25,15 @@ button{border-radius:28px;display:inline-flex;gap:9px;justify-content:center;ali
 .primary,.primary:hover{color:var(--inverted);background:var(--ink)}
 #go{width:44px;height:44px;padding:0}
 #tiles{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:18px 5px;margin:29px -5px 0}
+html[data-columns="4"] #tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+html[data-columns="6"] #tiles{grid-template-columns:repeat(6,minmax(0,1fr))}
+html[data-corner="soft"] .tile i{border-radius:18px}
+html[data-corner="soft"] #search,html[data-corner="soft"] nav>div{border-radius:24px}
+html[data-corner="square"] .tile i{border-radius:10px}
+html[data-corner="square"] #search,html[data-corner="square"] nav>div{border-radius:16px}
 .tile{display:grid;justify-items:center;gap:10px;padding:2px 0;font-size:13px;width:100%;animation:enter .36s backwards}
 .tile:hover{background:none;transform:translateY(-4px)}
+.tile.dragging{opacity:.42;transform:scale(.96)}
 .tile i{display:grid;place-items:center;width:clamp(49px,6.4vw,68px);aspect-ratio:1;border-radius:28%;background:var(--button);font-size:24px;font-weight:600;font-style:normal;transition:.24s}
 .tile:hover i{box-shadow:0 13px 22px #19263426,inset 0 1px 8px #fff4}
 .tile svg{width:31px;height:31px}
@@ -57,12 +64,14 @@ small{color:var(--soft)}
 @media(max-height:430px){#collection{margin-top:5px;padding:8px}#collection header{flex:none}#collection h2{font-size:16px}#manage{padding:4px 8px}#filter{margin:0 0 6px;padding:7px}}
 @media(max-width:720px){#tiles{grid-template-columns:repeat(4,1fr)}nav span,#provider{display:none}.tile span{max-width:72px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@boardCSS
 </style>
 <body>
 <div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div>
 <main>
+<p id="private" hidden>Приватное окно · История и cookie не сохранятся после закрытия. Скачанные файлы останутся.</p>
 <div id="landing">
-<time></time><div id="date"></div><p id="private" hidden>Приватное окно · История и cookie не сохранятся после закрытия. Скачанные файлы останутся.</p>
+<time></time><div id="date"></div>
 <form id="search" class="glass">
 <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
 <input aria-label="Поиск или адрес сайта" placeholder="Поиск или адрес сайта" autocomplete="off" spellcheck="false" maxlength="4096" required>
@@ -70,6 +79,7 @@ small{color:var(--soft)}
 </form>
 <div id="tiles"></div>
 </div>
+<div id="board" hidden></div>
 <section id="collection" class="glass" hidden>
 <header><h2 id="heading">Закладки</h2><button id="manage">Добавить</button></header>
 <input type="search" id="filter" placeholder="Поиск по названию или адресу" aria-label="Поиск по списку">
@@ -83,6 +93,7 @@ small{color:var(--soft)}
 <button data-action="history" title="История"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg><span>История</span></button>
 </div>
 <div class="glass">
+<button id="design" title="Расставить модули"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="15" y="3" width="6" height="12" rx="2"/><rect x="3" y="15" width="8" height="6" rx="2"/><path d="M15 20h6"/></svg><span>Модули</span></button>
 <button data-action="theme" title="Сменить тему" id="customize"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg></button>
 <button data-action="settings" title="Настройки"><svg viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg><span>Настройки</span></button>
 </div>
@@ -92,13 +103,22 @@ small{color:var(--soft)}
 <label>Адрес сайта<input id="url" required maxlength="4096" placeholder="https://"></label>
 <footer><button id="pin" type="button">В начало</button><button id="remove" type="button">Удалить</button><button type="button" id="cancel">Отмена</button><button class="primary">Сохранить</button></footer>
 </form></dialog>
+<aside class="glass" hidden id="studio" aria-label="Редактор модулей">
+<select id="type" aria-label="Новый модуль"></select><button id="insert">Добавить</button>
+<select id="look" aria-label="Стиль часов"><option value="light">Тонкие</option><option value="bold">Жирные</option><option value="mono">С секундами</option><option value="dial">Со стрелками</option></select>
+<button id="change">Текст</button><button id="erase">Убрать</button>
+<button id="undo">Назад</button><button id="default">Сбросить</button>
+<button id="discard">Отмена</button><button id="apply" class="primary">Готово</button>
+<small id="hint" role="status"></small>
+</aside>
+<dialog id="details"><form><h2></h2><input aria-label="Текст или адрес" required maxlength="480"><footer><button type="button">Отмена</button><button class="primary">Применить</button></footer></form></dialog>
 <script>
 'use strict'
 @brands
 const $=s=>document.querySelector(s),send=s=>window.cirrioAction(s)
 const historyMode=document.documentElement.dataset.page==='history'
 const collectionMode=historyMode||document.documentElement.dataset.page==='bookmarks'
-let links=[],recent=[],index=-1
+let links=[],recent=[],index=-1,drag=-1
 let tick
 function clock(){
  clearTimeout(tick)
@@ -139,6 +159,7 @@ document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>send(b.datas
 function tile(link,i){
  const b=node('button',''),icon=node('i','')
  b.className='tile';b.style.animationDelay=(i*25)+'ms'
+ b.draggable=!!link
  if(link){
   const host=new URL(link.url).hostname.replace(/^www\./,'')
   if(Object.hasOwn(brands,host))icon.innerHTML='<svg style="stroke:none" viewBox="0 0 24 24">'+brands[host]+'</svg>'
@@ -146,6 +167,15 @@ function tile(link,i){
   else icon.textContent=link.title[0].toUpperCase()
   b.title=link.url+' · Правая кнопка для изменения'
   b.onclick=()=>send('visit:'+link.url)
+  b.ondragstart=()=>{drag=i;b.classList.add('dragging')}
+  b.ondragend=()=>{drag=-1;b.classList.remove('dragging')}
+  b.ondragover=e=>{if(drag>=0)e.preventDefault()}
+  b.ondrop=e=>{
+   e.preventDefault()
+   if(drag<0||drag===i)return
+   const next=links.slice(),[item]=next.splice(drag,1)
+   next.splice(i,0,item);send('links:'+JSON.stringify(next))
+  }
   b.oncontextmenu=e=>{e.preventDefault();edit(i)}
  }else{icon.textContent='+';b.onclick=()=>edit()}
  b.append(icon,node('span',link?.title||'Добавить'))
@@ -170,17 +200,27 @@ $('#manage').onclick=()=>{if(!historyMode)return edit();if(confirm('Удалит
 $('#book').onclick=()=>send(collectionMode?'home':'bookmarks')
 if(collectionMode){$('#collection').hidden=false;$('#book span').textContent='Главная';$('#book').title='Главная'}
 if(historyMode){$('#heading').textContent='История';$('#manage').textContent='Очистить'}
+@boardJS
+let previousLinks
 window.syncCirrio=data=>{
  document.documentElement.classList.toggle('dark',data.dark)
- $('#provider').textContent=data.engine
+ document.documentElement.dataset.columns=data.columns||8
+ document.documentElement.dataset.corner=data.corner||'round'
+ searchBox.querySelector('#provider').textContent=data.engine
  $('#message').textContent=data.message
  $('#private').hidden=!data.private
  recent=data.history||[]
  links=data.links
- if(!collectionMode){
+ document.documentElement.dataset.bg=data.backdrop
+ document.documentElement.dataset.tint=data.tint
+ document.documentElement.classList.toggle('still',!data.motion)
+ document.documentElement.style.setProperty('--size',data.size+'px')
+ if(!collectionMode)syncBoard(data.board)
+ if(!collectionMode && previousLinks!==JSON.stringify(links)){
+  previousLinks=JSON.stringify(links)
   const tiles=links.slice(0,8).map(tile)
   if(tiles.length<8)tiles.push(tile(null,tiles.length))
-  $('#tiles').replaceChildren(...tiles)
+  tileBar.replaceChildren(...tiles)
  }
  if(!$('#collection').hidden)list()
 }

@@ -1,6 +1,6 @@
 {
   "name": "cirrio",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "private": true,
   "scripts": {
     "build": "powershell.exe -NoProfile -File scripts/build.ps1",
@@ -11,7 +11,7 @@
     "sandbox": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-sandbox.ps1",
     "update": "node scripts/update.cjs",
     "cef:check": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-cef.ps1",
-    "sign": "node scripts/key.cjs"
+    "sign": "npm run cef:check && node scripts/key.cjs"
   },
   "devDependencies": {
     "prettier": "3.10.3",

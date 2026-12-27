@@ -1,0 +1,199 @@
+const board=$('#board'),studio=$('#studio'),tileBar=$('#tiles'),searchBox=$('#search')
+const names={clock:'Часы',date:'Дата',search:'Поиск',tiles:'Значки',calendar:'Календарь',link:'Ссылка',note:'Заметка',history:'История',bookmarks:'Закладки',downloads:'Загрузки',settings:'Настройки'}
+for(const [key,name] of Object.entries(names))$('#type').add(new Option(name,key))
+$('#design').hidden=collectionMode
+const block=(kind,x,y,w,h,text='')=>({kind,x,y,w,h,text,style:'light'})
+const preset=()=>[block('clock',5,2,14,6),block('date',4,8,16,2),block('search',3,11,18,4),block('tiles',2,16,20,8)]
+let saved=[],rows=[],selected=0,undo=[],boardTick,lastBoard='[]'
+const clamp=(n,lo,hi)=>Math.max(lo,Math.min(n,hi))
+function syncBoard(items){
+ if(!studio.hidden||lastBoard===JSON.stringify(items))return
+ lastBoard=JSON.stringify(items)
+ saved=items
+ rows=structuredClone(items)
+ drawBoard()
+}
+function place(el,r){
+ el.style.gridArea=[r.y+1,r.x+1,'span '+r.h,'span '+r.w].join(' / ')
+}
+function schedule(){
+ clearTimeout(boardTick)
+ if(document.hidden||board.hidden)return
+ const now=new Date(),date=now.toLocaleDateString('ru',{day:'numeric',month:'long',weekday:'long'})
+ let seconds=false
+ board.querySelectorAll('.clock,.date,.calendar').forEach(el=>{
+  const style=el.parentNode.dataset.style
+  if(el.className==='date'){el.textContent=date;return}
+  if(el.className==='calendar'){
+   if(el.dataset.day===date)return
+   el.dataset.day=date
+   el.replaceChildren(node('strong',now.toLocaleDateString('ru',{month:'long',year:'numeric'})))
+   const first=(new Date(now.getFullYear(),now.getMonth(),1).getDay()+6)%7
+   const days=new Date(now.getFullYear(),now.getMonth()+1,0).getDate()
+   for(const day of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])el.append(node('small',day))
+   for(let i=1-first;i<=days;i++)el.append(node(i===now.getDate()?'b':'span',i>0?i:''))
+   return
+  }
+  if(style==='dial'){
+   el.style.setProperty('--hour',(now.getHours()*30+now.getMinutes()/2)+'deg')
+   el.style.setProperty('--minute',now.getMinutes()*6+'deg')
+   el.setAttribute('aria-label',now.toLocaleTimeString('ru'))
+  }else{
+   seconds||=style==='mono'
+   el.textContent=now.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit',second:style==='mono'?'2-digit':undefined})
+  }
+ })
+ const step=seconds?1000:60000
+ boardTick=setTimeout(schedule,step-now.getTime()%step+25)
+}
+document.addEventListener('visibilitychange',schedule)
+function select(i){
+ selected=i
+ const r=rows[i]
+ Array.from(board.children).forEach((el,j)=>el.classList.toggle('picked',i===j))
+ $('#erase').disabled=!r
+ $('#undo').disabled=!undo.length
+ $('#look').hidden=r?.kind!=='clock'
+ $('#look').value=r?.style||'light'
+ $('#change').hidden=!['note','link'].includes(r?.kind)
+ $('#change').textContent=r?.kind==='link'?'Адрес':'Текст'
+ $('#hint').textContent=r?names[r.kind]+' · '+r.w+' × '+r.h+'   /   Перемести мышью или стрелками. Потяни за угол или зажми Shift для изменения размера.':'Добавь модуль или восстанови исходный макет'
+}
+function drawBoard(){
+ const editing=!studio.hidden,custom=editing||rows.length>0
+ document.body.classList.toggle('custom',custom)
+ document.body.classList.toggle('editing',editing)
+ $('nav').hidden=editing
+ $('#landing').hidden=custom
+ board.hidden=!custom
+ board.replaceChildren()
+ tileBar.inert=searchBox.inert=editing
+ if(!custom){$('#landing').append(searchBox,tileBar);clearTimeout(boardTick);return}
+ rows.forEach((r,i)=>{
+  const el=node('div','')
+  el.className='block';el.dataset.style=r.style;el.dataset.kind=r.kind
+  place(el,r)
+  let inner
+  if(r.kind==='tiles')inner=tileBar
+  else if(r.kind==='search')inner=searchBox
+  else if(['clock','date','calendar','note'].includes(r.kind)){
+   inner=node('div',r.text)
+   inner.className=r.kind
+   if(['calendar','note'].includes(r.kind))el.classList.add('glass')
+  }else{
+   inner=node('button',r.kind==='link'?new URL(r.text).hostname:names[r.kind])
+   inner.className='glass shortcut'
+   inner.title=r.text||names[r.kind]
+   inner.onclick=()=>send(r.kind==='link'?'visit:'+r.text:r.kind)
+  }
+  inner.inert=editing
+  el.append(inner)
+  if(editing){
+   el.tabIndex=0;el.setAttribute('aria-label',names[r.kind])
+   el.onfocus=()=>select(i)
+   const grip=node('i','')
+   grip.className='grip';el.append(grip)
+   el.onpointerdown=e=>{
+    if(e.button!==0)return
+    el.focus({preventScroll:true});select(i)
+    el.setPointerCapture(e.pointerId)
+    const resize=e.target===grip,initial={...r},box=board.getBoundingClientRect()
+    let moved=false
+    el.onpointermove=p=>{
+     if(!el.hasPointerCapture(p.pointerId))return
+     const dx=Math.round(24*(p.clientX-e.clientX)/box.width),dy=Math.round(24*(p.clientY-e.clientY)/box.height)
+     if(!moved&&(dx||dy)){snapshot();moved=true}
+     adjust(initial,dx,dy,resize)
+    }
+    el.onlostpointercapture=()=>{el.onpointermove=null}
+   }
+   el.onkeydown=e=>{
+    if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return
+    e.preventDefault();snapshot()
+    adjust({...r},(e.key==='ArrowRight')-(e.key==='ArrowLeft'),(e.key==='ArrowDown')-(e.key==='ArrowUp'),e.shiftKey)
+   }
+  }
+  board.append(el)
+ })
+ select(Math.min(selected,rows.length-1))
+ schedule()
+}
+function adjust(start,dx,dy,resize){
+ const r=rows[selected]
+ if(resize){r.w=clamp(start.w+dx,2,24-start.x);r.h=clamp(start.h+dy,2,24-start.y)}
+ else{r.x=clamp(start.x+dx,0,24-r.w);r.y=clamp(start.y+dy,0,24-r.h)}
+ place(board.children[selected],r);select(selected)
+}
+function snapshot(){
+ undo.push(structuredClone(rows))
+ if(undo.length>40)undo.shift()
+}
+function ask(kind,value,done){
+ const dialog=$('#details'),input=dialog.querySelector('input')
+ dialog.querySelector('h2').textContent=names[kind]
+ input.placeholder=kind==='link'?'https://example.org':'Текст заметки'
+ input.value=value;input.setCustomValidity('')
+ input.oninput=()=>input.setCustomValidity('')
+ dialog.querySelector('button').onclick=()=>dialog.close()
+ dialog.querySelector('form').onsubmit=e=>{
+  e.preventDefault()
+  let text=input.value.trim()
+  try{
+   if(!text)throw Error()
+   if(kind==='link'){
+    const u=new URL(text.includes('://')?text:'https://'+text)
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>2048)throw Error()
+    text=u.href
+   }
+  }catch{input.setCustomValidity('Проверь текст или адрес сайта');input.reportValidity();return}
+  dialog.close();done(text)
+ }
+ dialog.showModal()
+}
+$('#design').onclick=()=>{
+ studio.hidden=false;undo=[];selected=0
+ rows=saved.length?structuredClone(saved):preset()
+ drawBoard();board.firstChild.focus()
+}
+$('#insert').onclick=()=>{
+ const kind=$('#type').value
+ const existing=rows.findIndex(r=>r.kind===kind)
+ if(existing>=0&&['tiles','search'].includes(kind)){board.children[existing].focus();return}
+ if(rows.length>=24){$('#hint').textContent='Можно разместить до 24 модулей';return}
+ function add(text){
+  snapshot()
+  const [w,h]=({search:[16,4],tiles:[18,7],clock:[5,6],calendar:[7,10],note:[7,5],date:[8,3]})[kind]||[5,3]
+  let best=null,area=0
+  for(let j=0;j<=22;j++)for(let i=0;i<=22;i++){
+   for(let width=Math.min(w,24-i);width>=2;width--){
+    let height=Math.min(h,24-j)
+    for(const r of rows){
+     if(i+width>r.x&&i<r.x+r.w&&j<r.y+r.h)height=Math.min(height,r.y-j)
+    }
+    if(height>=2&&width*height>area){area=width*height;best=block(kind,i,j,width,height,text)}
+   }
+  }
+  if(!best){undo.pop();$('#hint').textContent='Освободи место на сетке';return}
+  selected=rows.push(best)-1;drawBoard();board.lastChild.focus()
+ }
+ if(['link','note'].includes(kind))ask(kind,'',add);else add('')
+}
+$('#change').onclick=()=>{
+ const r=rows[selected]
+ ask(r.kind,r.text,text=>{snapshot();r.text=text;drawBoard()})
+}
+$('#erase').onclick=()=>{snapshot();rows.splice(selected,1);drawBoard()}
+$('#look').onchange=e=>{snapshot();rows[selected].style=e.target.value;drawBoard()}
+$('#undo').onclick=()=>{if(undo.length){rows=undo.pop();selected=0;drawBoard()}}
+$('#default').onclick=()=>{snapshot();rows=preset();selected=0;drawBoard()}
+$('#discard').onclick=()=>{rows=structuredClone(saved);studio.hidden=true;drawBoard()}
+$('#apply').onclick=()=>{
+ const layout=JSON.stringify(rows)===JSON.stringify(preset())?[]:rows
+ studio.hidden=true
+ send('board:'+JSON.stringify(layout))
+ rows=structuredClone(saved)
+ drawBoard()
+}
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!studio.hidden&&!document.querySelector('dialog[open]'))$('#discard').click()
+})

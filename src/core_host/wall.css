@@ -72,18 +72,22 @@
   );
   border-radius: 12%;
 }
-.dark .wall {
-  filter: var(--hue, opacity(1)) brightness(0.34) contrast(1.25) saturate(1.5);
-}
+
 /* All built-in surfaces share this palette, backdrop and motion policy. */
 :root{--ink:#1d2330;--soft:#59616e;--glass:#ffffff75;--edge:#ffffffd9;--sheet:#f0f3f8;--button:#ffffff96;--inverted:#fff;color-scheme:light}
-.dark{color-scheme:dark;--ink:#f3f6fe;--soft:#c7ced9;--glass:#21293678;--edge:#ffffff36;--button:#242c3bb5;--sheet:#242c37;--inverted:#171c28}
+.dark{color-scheme:dark;--ink:#f2f2f0;--soft:#bdbdb9;--glass:#242424d9;--edge:#ffffff2e;--button:#303030d9;--sheet:#1e1e1f;--inverted:#151516}
 body{margin:0;color:var(--ink);font:15px "Segoe UI",sans-serif;background:var(--sheet)}
 .wall{position:fixed;inset:0;pointer-events:none}
-.dark .wall{filter:brightness(.34) contrast(1.42) saturate(1.65)}
+.dark .wall{filter:grayscale(1) brightness(.29) contrast(1.24)}
 .wall .pearl{bottom:-2vh;animation:float 20s infinite alternate ease-in-out}
 @keyframes float{to{transform:translate(1.1vw,-1.7vh) rotate(-16deg)}}
 @keyframes enter{from{opacity:.92;transform:translateY(10px)}}
 main{position:relative;animation:enter .35s both}
 .glass,section.sheet,.tile i{border:1px solid var(--edge);background:var(--glass);backdrop-filter:blur(24px) saturate(115%);box-shadow:inset 0 1px 5px #fff3,0 12px 30px #21355012,0 2px 6px #21355008}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+html[data-bg=plain] .wall{display:none}
+html[data-bg=mist] .wall{filter:blur(42px);transform:scale(1.18)}
+html.dark[data-bg=mist] .wall{filter:grayscale(1) brightness(.26) blur(42px)}
+html.still *,html.still *::before,html.still *::after{transition:none!important;animation:none!important}
+:where(button,select):active{transform:scale(.965)}
+

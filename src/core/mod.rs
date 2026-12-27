@@ -141,6 +141,28 @@ impl<E: EngineHost> BrowserController<E> {
         Ok(true)
     }
 
+    pub fn close_group(&mut self, anchor: usize, right_only: bool) -> Result<(), EngineError> {
+        let keep = *self.order.get(anchor).ok_or(EngineError::Unavailable)?;
+        let first = if right_only {
+            (anchor + 1).max(self.pins)
+        } else {
+            self.pins
+        };
+        let closing = self.order[first..]
+            .iter()
+            .copied()
+            .rev()
+            .filter(|id| *id != keep)
+            .collect::<Vec<_>>();
+        if closing.contains(&self.active) {
+            self.select_tab(keep)?;
+        }
+        for id in closing {
+            self.close_tab(id)?;
+        }
+        Ok(())
+    }
+
     pub fn reopen(&mut self) -> Result<(), EngineError> {
         if let Some(url) = self.recently_closed.last().cloned() {
             self.new_tab(url)?;
@@ -325,6 +347,23 @@ mod tests {
         assert!(b.snapshot().tabs.is_empty());
         assert!(b.active_view().is_none());
         assert!(!b.close_tab(other).unwrap());
+    }
+    #[test]
+    fn closing_groups_keeps_pins_and_the_reference_tab() {
+        let mut b = BrowserController::new(Fake::default(), url("a")).unwrap();
+        let pinned = b.active();
+        b.toggle_pin(0).unwrap();
+        b.new_tab(url("b")).unwrap();
+        let keep = b.new_tab(url("c")).unwrap();
+        b.new_tab(url("d")).unwrap();
+        assert!(b.close_group(99, false).is_err());
+        b.close_group(2, true).unwrap();
+        assert_eq!(b.active(), keep);
+        assert_eq!(b.snapshot().tabs.len(), 3);
+        b.close_group(2, false).unwrap();
+        assert_eq!(b.order, vec![pinned, keep]);
+        b.reopen().unwrap();
+        assert_eq!(b.active_view().unwrap().url, url("b"));
     }
     #[test]
     fn background_close_and_reopen_preserve_active_and_order() {
