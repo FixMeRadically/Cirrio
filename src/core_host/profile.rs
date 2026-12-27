@@ -8,6 +8,7 @@ use std::{
     time::SystemTime,
 };
 use url::Url;
+mod transfer;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Panel {
@@ -347,6 +348,12 @@ impl Profile {
             .unwrap_or_default();
         items.retain(|d| d["guid"].is_string() && d["name"].is_string());
         for item in &mut items {
+            if item["state"] != "completed" {
+                item["path"] = Value::Null;
+            }
+            if item["reason"] == "blocked" {
+                item["url"] = Value::Null;
+            }
             if !item["url"]
                 .as_str()
                 .and_then(retry_url)
@@ -366,7 +373,12 @@ impl Profile {
                 .unwrap_or_else(default_links)
                 .into_iter()
                 .filter(|v| {
-                    v["title"].is_string() && v["url"].as_str().and_then(cirrio::web).is_some()
+                    v["title"].is_string()
+                        && v["url"]
+                            .as_str()
+                            .and_then(cirrio::web)
+                            .as_ref()
+                            .is_some_and(super::protection::persistable)
                 })
                 .take(400)
                 .collect(),
@@ -623,8 +635,10 @@ impl Profile {
                 fields.remove("path");
             }
         }
+        let mut settings = self.settings.value();
+        settings["directory"] = Value::Null;
         for (name, data) in [
-            ("settings.json", self.settings.value()),
+            ("settings.json", settings),
             ("favorites.json", json!(self.links)),
             ("history.json", json!(self.recent)),
             ("downloads.json", json!(downloads)),
@@ -712,10 +726,14 @@ impl Profile {
             item["received"] = event["receivedBytes"].clone();
             item["total"] = event["totalBytes"].clone();
             item["state"] = json!(state);
-            if let Some(path) = event["filePath"].as_str().filter(|s| !s.is_empty()) {
-                item["path"] = json!(path);
+            if state == "interrupted" {
+                item["reason"] = event["reason"].clone();
+                if item["reason"] == "blocked" {
+                    item["url"] = Value::Null;
+                }
             }
             if state == "completed" {
+                item["path"] = event["filePath"].clone();
                 if let Some(name) = event["filePath"]
                     .as_str()
                     .and_then(|s| Path::new(s).file_name())
@@ -872,18 +890,6 @@ impl Profile {
             return Ok("");
         }
         if panel == Panel::Settings {
-            if let Some(path) = action.strip_prefix("import-file:") {
-                let count = self.import_bookmarks(Path::new(path))?;
-                return Ok(if count > 0 {
-                    "Закладки импортированы"
-                } else {
-                    "Новые закладки не добавлены"
-                });
-            }
-            if let Some(path) = action.strip_prefix("backup-dir:") {
-                self.backup_to(Path::new(path))?;
-                return Ok("Резервная копия профиля создана");
-            }
             if let Some(origin) = action.strip_prefix("forget-login:") {
                 super::vault::forget(&self.root, origin)?;
                 return Ok("Запись удалена");
@@ -979,11 +985,11 @@ impl Profile {
             let path = self
                 .items
                 .iter()
-                .find(|d| d["guid"] == id)
+                .find(|d| d["guid"] == id && d["state"] == "completed")
                 .and_then(|d| d["path"].as_str())
                 .ok_or("Файл ещё не сохранён")?;
             let path = PathBuf::from(path);
-            if !path.is_absolute() || !path.is_file() {
+            if path.parent().is_none_or(|dir| !local_directory(dir)) || !path.is_file() {
                 return Err("Файл больше не найден");
             }
             let explorer = PathBuf::from(env::var_os("WINDIR").ok_or("Проводник недоступен")?)

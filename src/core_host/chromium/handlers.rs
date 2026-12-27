@@ -51,6 +51,39 @@ pub(super) fn valid_permission(key: &str, allowed: bool) -> bool {
 fn remembered(value: Option<bool>, once: bool) -> Option<bool> {
     value.filter(|granted| !granted || !once)
 }
+
+// A camera/microphone denial also covers the other CEF callback and a
+// combined request, even if an older combined grant still exists.
+fn capture_mask(kind: &str, bits: u32) -> u32 {
+    if kind == "media" {
+        return bits;
+    }
+    if bits == PermissionRequestTypes::CAMERA_STREAM.get_raw() as u32 {
+        MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw() as u32
+    } else if bits == PermissionRequestTypes::MIC_STREAM.get_raw() as u32 {
+        MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw() as u32
+    } else {
+        0
+    }
+}
+fn denied(values: &BTreeMap<String, bool>, origin: &str, kind: &str, bits: u32) -> bool {
+    let request = capture_mask(kind, bits);
+    let start = format!("{origin}|");
+    values
+        .range(start.clone()..)
+        .take_while(|(k, _)| k.starts_with(&start))
+        .any(|(key, &allow)| {
+            if allow {
+                return false;
+            }
+            let Some((tag, mask)) = key[start.len()..].split_once('|') else {
+                return false;
+            };
+            let tag = tag.strip_prefix("v2-").unwrap_or(tag);
+            mask.parse::<u32>()
+                .is_ok_and(|v| (kind == tag && v == bits) || (request & capture_mask(tag, v)) != 0)
+        })
+}
 fn ask_permission(
     ctx: &Context,
     browser: Option<&Browser>,
@@ -84,8 +117,7 @@ fn ask_permission(
     }
     let origin = url.origin().ascii_serialization();
     let key = format!("{origin}|v2-{kind}|{bits}");
-    let legacy = format!("{origin}|{kind}|{bits}");
-    if ctx.queue.permissions.borrow().get(&legacy) == Some(&false) {
+    if denied(&ctx.queue.permissions.borrow(), &origin, kind, bits) {
         return false;
     }
     let once = ctx.queue.ask_each_time.get();
@@ -237,6 +269,8 @@ wrap_life_span_handler! {
             0
         }
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            #[cfg(feature="vault-fixture")]
+            vault_fixture::detach();
             let count = &self.ctx.queue.open;
             count.set(count.get().saturating_sub(1));
             self.ctx
@@ -415,6 +449,8 @@ wrap_load_handler! {
         ) {
             if let (Some(b), Some(f)) = (browser, frame) {
                 if f.is_main() != 0 {
+                    #[cfg(feature="vault-fixture")]
+                    vault_fixture::attach(b, f);
                     self.ctx.refresh.set(true);
                     if (200..400).contains(&_status) && !super::super::private_window(){
                         self.ctx.queue.recent.borrow_mut().push((string(f.url()),self.ctx.title.borrow().clone()));
@@ -654,6 +690,47 @@ fn risky(path: &Path) -> bool {
             | "pem"
     )
 }
+fn available_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    (unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } != 0)
+        .then_some(available)
+}
+fn short_of_space(ask: bool, total: i64, available: Option<u64>) -> bool {
+    !ask && total > 0 && available.is_some_and(|free| free < total as u64)
+}
+fn interruption(reason: DownloadInterruptReason) -> &'static str {
+    use DownloadInterruptReason as R;
+    match reason {
+        R::FILE_NO_SPACE => "space",
+        R::FILE_VIRUS_INFECTED
+        | R::FILE_SECURITY_CHECK_FAILED
+        | R::FILE_BLOCKED
+        | R::FILE_HASH_MISMATCH
+        | R::SERVER_CERT_PROBLEM => "blocked",
+        R::FILE_ACCESS_DENIED | R::FILE_FAILED | R::FILE_NAME_TOO_LONG | R::FILE_TOO_LARGE => {
+            "write"
+        }
+        R::NETWORK_FAILED
+        | R::NETWORK_DISCONNECTED
+        | R::NETWORK_SERVER_DOWN
+        | R::NETWORK_TIMEOUT
+        | R::SERVER_UNREACHABLE
+        | R::SERVER_CONTENT_LENGTH_MISMATCH
+        | R::SERVER_BAD_CONTENT
+        | R::FILE_TOO_SHORT => "network",
+        _ => "other",
+    }
+}
 fn guid(id: u32) -> String {
     static SESSION: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
     let session = SESSION.get_or_init(|| {
@@ -700,8 +777,12 @@ wrap_download_handler! {
                 if unsafe{ MessageBoxW(self.ctx.window,wide(&question).as_ptr(),wide("Подтверди загрузку").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING|MB_SETFOREGROUND) }!=IDYES{return 0}
             }
             if !q.allow.get() || q.current.get()!=Some(self.ctx.id) || item.is_valid()==0 || download_source(&string(item.url())).as_ref()!=Some(&url) {return 0}
-            q.names.borrow_mut().insert(item.id(), path.clone());
             q.files.borrow_mut().push((true,json!({"guid":guid(item.id()),"suggestedFilename":path.file_name().unwrap().to_string_lossy(),"url":string(item.url())})));
+            if short_of_space(q.ask.get(),item.total_bytes(),path.parent().and_then(available_space)) {
+                q.files.borrow_mut().push((false,json!({"guid":guid(item.id()),"state":"interrupted","reason":"space","totalBytes":item.total_bytes(),"receivedBytes":0})));
+                return 0
+            }
+            q.names.borrow_mut().insert(item.id(), path.clone());
             cb.cont(Some(&path.to_string_lossy().as_ref().into()), i32::from(q.ask.get()));
             1
         }
@@ -734,7 +815,8 @@ wrap_download_handler! {
                 q.callbacks.borrow_mut().remove(&key);
                 q.names.borrow_mut().remove(&item.id());
             }
-            q.files.borrow_mut().push((false,json!({"guid":key,"receivedBytes":item.received_bytes().max(0),"totalBytes":item.total_bytes().max(0),"filePath":string(item.full_path()),"paused":item.is_paused()!=0,"state":state})));
+            let reason=(state=="interrupted").then(||interruption(item.interrupt_reason()));
+            q.files.borrow_mut().push((false,json!({"guid":key,"receivedBytes":item.received_bytes().max(0),"totalBytes":item.total_bytes().max(0),"filePath":string(item.full_path()),"paused":item.is_paused()!=0,"state":state,"reason":reason})));
         }
     }
 }
@@ -742,6 +824,46 @@ wrap_download_handler! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_capacity_and_interruptions() {
+        let free = available_space(&std::env::temp_dir()).unwrap();
+        assert!(short_of_space(false, (free + 1) as i64, Some(free)));
+        assert!(!short_of_space(true, 1024, Some(12)));
+        assert!(!short_of_space(false, -1, Some(12)));
+        assert_eq!(
+            interruption(DownloadInterruptReason::FILE_NO_SPACE),
+            "space"
+        );
+        assert_eq!(
+            interruption(DownloadInterruptReason::NETWORK_DISCONNECTED),
+            "network"
+        );
+        assert_eq!(
+            interruption(DownloadInterruptReason::FILE_HASH_MISMATCH),
+            "blocked"
+        );
+    }
+    #[test]
+    fn capture_denials_apply_across_callbacks_and_joint_requests() {
+        let mic = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw() as u32;
+        let cam = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw() as u32;
+        let stream = PermissionRequestTypes::MIC_STREAM.get_raw() as u32;
+        let site = "https://login.test";
+        for key in [
+            format!("{site}|v2-site|{stream}"),
+            format!("{site}|media|{mic}"),
+        ] {
+            let map = BTreeMap::from([
+                (key, false),
+                (format!("{site}|v2-media|{}", cam | mic), true),
+            ]);
+            assert!(denied(&map, site, "media", mic | cam));
+            assert!(denied(&map, site, "site", stream));
+            assert!(!denied(&map, site, "media", cam));
+            assert!(!denied(&map, "https://login.test:8443", "media", mic));
+        }
+    }
 
     #[test]
     fn permissions_and_risky_downloads() {

@@ -24,6 +24,10 @@ wrap_app! {
             if kind.is_some_and(|s| !s.to_string().is_empty()) {
                 return;
             }
+            #[cfg(feature="vault-fixture")]
+            if let Some(cmd) = command.as_deref() {
+                cmd.append_switch(Some(&"use-fake-device-for-media-stream".into()));
+            }
             if let (Some(cmd), Some(url)) = (command, initial_url()) {
                 cmd.append_argument(Some(&url.as_str().into()));
             }

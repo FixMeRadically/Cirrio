@@ -96,9 +96,20 @@ $window=[IntPtr]::Zero
 $vault=Join-Path $profile 'Cirrio/CoreProfile/vault.json'
 New-Item "$profile/Cirrio/CoreProfile" -ItemType Directory -Force | Out-Null
 [IO.File]::WriteAllText("$profile/Cirrio/CoreProfile/settings.json",'{"restore":false}')
+[IO.File]::WriteAllText("$profile/Cirrio/CoreProfile/permissions.json",'{"https://login-a.test|v2-media|1":false,"https://login-a.test|v2-media|2":false}')
 try {
+    Start-Core 'https://login-a.test/checks'
+    Wait-Until { (Read-Control 200) -eq 'RP-rejected audio-denied video-denied' } 'Invalid WebAuthn RP or pre-denied media test failed'
+    Write-Output (Read-Control 200)
+    Close-Core
+    Start-Core 'https://login-a.test/passkey'
+    Wait-Until { (Read-Control 200) -match '^Virtual(OK|Mismatch|Error|Unavailable)' } 'Virtual authenticator timeout'
+    Write-Output (Read-Control 200)
+    if((Read-Control 200) -ne 'VirtualOK'){throw 'Virtual WebAuthn failed'}
+    Close-Core
     Start-Core 'https://login-a.test/'
     Wait-Until { (Read-Control 200) -eq 'VaultFixture'} 'Initial test form missing'
+    $signedIn=0
     foreach ($account in 'a','b'){
         Open-Fixture $account
         Invoke-Vault 145
@@ -153,6 +164,25 @@ try {
         Start-Sleep -Milliseconds 650
         if((Read-Control 200) -ne "SignedIn-$account"){throw "Fixture sign-in failed $(Read-Control 200)"}
         Write-Output "Verified sign-in for fixture $account after restart"
+        $signedIn++
+    }
+    if($signedIn -eq 2){
+        Close-Core
+        Start-Core 'https://login-a.test/steps'
+        foreach($step in 'Login','Password','Code'){
+            Wait-Until { (Read-Control 200) -eq ($step+'Step') } "Missing $step step"
+            Invoke-Vault 146
+            Answer 6
+            if(!$script:interactive){throw "Lost focus at $step"}
+            Start-Sleep -Milliseconds 500
+            $expected=if($step -eq 'Code'){'CodeStep'}else{$step+'Ready'}
+            if((Read-Control 200) -ne $expected){throw "Unexpected fill at $step"}
+            [CirrioVisualNative]::ClickContent($window,40,130)
+        }
+        Wait-Until { (Read-Control 200) -eq 'CodeRequired' } 'Synthetic OTP check failed'
+        [CirrioVisualNative]::ClickContent($window,40,130)
+        Wait-Until { (Read-Control 200) -eq 'CodeStillRequired' } 'Empty OTP accepted'
+        Write-Output 'Multi-page form and untouched second factor verified'
     }
 } finally {
     try {

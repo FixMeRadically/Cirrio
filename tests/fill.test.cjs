@@ -27,6 +27,8 @@ function attempt(options = {}) {
   password.outside = options.outside
   name.autocomplete = options.nameHint || 'username'
   password.form = {method: options.method || "post", action: options.action || origin, elements: [name,password]}
+  name.form=password.form
+  if(options.firstStep)name.form.elements=[name]
   password.autocomplete = options.autocomplete
   const window = {}
   const fill = script.runInNewContext({
@@ -34,12 +36,17 @@ function attempt(options = {}) {
     window, innerWidth:800, innerHeight:600, top: options.nested ? {} : window, location: {origin,href: origin+'/'},
     document: {
       hasFocus: () => !options.hidden,
-      querySelectorAll: () => options.multiple ? [password,password] : [password],
+      querySelectorAll: selector => options.firstStep ? (selector==='input' ? [name] : []) : options.multiple ? [password,password] : [password],
     }, HTMLInputElement: Field, URL, Event,
   })
   const ok = fill(options.target || origin, 'test', 'synthetic')
   return [ok, name.text, password.text]
 }
+test('Отдельное подтверждение для шага логина, запрет заполнения второго фактора',()=>{
+  assert.deepEqual(attempt({firstStep:true}),[true,'test',undefined])
+  for(const opt of [{nameHint:'one-time-code'},{method:'get'},{hidden:true},{action:'https://other.example/'}])
+    assert.deepEqual(attempt({firstStep:true,...opt}),[false,undefined,undefined])
+})
 test('Заполнение только по подтверждённому адресу одиночной формы входа', () => {
   assert.deepEqual(attempt(), [true, 'test', 'synthetic'])
   for (const options of [{method:'get'},{insecure:true},{override:'formaction'},

@@ -454,15 +454,18 @@ impl ChromiumEngine {
                 .and_then(document)
                 == Some(kind)
             {
-                if matches!(kind, Panel::Settings | Panel::Downloads)
-                    && matches!(
-                        action.as_str(),
-                        "pick-folder" | "import-bookmarks" | "backup-profile"
-                    )
+                if (matches!(kind, Panel::Settings | Panel::Downloads) && action == "pick-folder")
+                    || (kind == Panel::Settings
+                        && !super::private_window()
+                        && matches!(
+                            action.as_str(),
+                            "import-bookmarks" | "backup-profile" | "restore-profile"
+                        ))
                 {
                     let message = match action.as_str() {
                         "import-bookmarks" => super::PICK_BOOKMARKS,
                         "backup-profile" => super::PICK_BACKUP,
+                        "restore-profile" => super::PICK_RESTORE,
                         _ => super::PICK_FOLDER,
                     };
                     unsafe {

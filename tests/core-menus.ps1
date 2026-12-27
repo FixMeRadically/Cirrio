@@ -82,6 +82,26 @@ try {
         throw 'Cancellation leaked an HTTP retry link or damaged the original file'
     }
     Write-Output 'Canceled duplicate download, preserved original and excluded HTTP retry'
+    foreach($case in @('oversize','cut')){
+        Start-Core "$base/one"
+        Wait-Page one First
+        $name=if($case -eq 'oversize'){'huge.txt'}else{'cut.txt'}
+        $reason=if($case -eq 'oversize'){'space'}else{'network'}
+        Invoke-Page $case
+        $script:lastStatus=''
+        Wait-Until {
+            $item=(Get-Content $downloads -Raw|ConvertFrom-Json)[0]
+            $current="$($item.name) $($item.state) $($item.reason)"
+            if($current -ne $script:lastStatus){Write-Host $current; $script:lastStatus=$current}
+            $item.name -eq $name -and $item.state -eq 'interrupted'
+        } "No interruption reported for $case"
+        $item=(Get-Content $downloads -Raw|ConvertFrom-Json)[0]
+        if ($item.reason -ne $reason -or $item.path -or (Test-Path "$profile/Cirrio/CoreProfile/Downloads/$name")) {
+            throw "Unexpected partial transfer $case reason=$($item.reason)"
+        }
+        Write-Output "Interrupted $case classified as $reason without a final file"
+        Close-Core
+    }
 } finally {
     if($window){[void][CirrioVisualNative]::PostMessageW($window,31,[IntPtr]::Zero,[IntPtr]::Zero)}
     if($fixture -and !$fixture.HasExited){$fixture.Kill();$fixture.WaitForExit()}

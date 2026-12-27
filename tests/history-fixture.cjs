@@ -8,6 +8,18 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
   if (url.pathname === '/broken') return req.socket.destroy()
+  if (url.pathname === '/cut' || url.pathname === '/oversize') {
+    const huge = url.pathname === '/oversize'
+    res.writeHead(200, {
+      'Content-Disposition':'attachment; filename="'+(huge?'huge':'cut')+'.txt"',
+      'Content-Length':huge ? 8000000000000000 : 8000000,
+      'Content-Type':'text/plain',
+    })
+    res.write(Buffer.alloc(32768,65))
+    const timer=setTimeout(()=>res.destroy(),500)
+    res.on('close',()=>clearTimeout(timer))
+    return
+  }
   if (url.pathname === '/storage') {
     res.setHeader('Content-Type','text/html')
     return res.end(`<body style="background:#365892"><script>
@@ -18,6 +30,11 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/clip') {
     res.setHeader('Content-Type','video/webm')
     return res.end(fs.readFileSync(path.join(root,'clip.webm')))
+  }
+  if (url.pathname === '/mdn') {
+    res.setHeader('Content-Type','text/html')
+    return res.end(`<title>Player</title><video src="https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm"
+      muted autoplay ontimeupdate="if(this.currentTime>1 && this.videoWidth>0)document.title='Played'"></video>`)
   }
   if (url.pathname === '/video') {
     res.setHeader('Content-Type','text/html')
@@ -88,6 +105,7 @@ const server = http.createServer((req, res) => {
         if (document.hidden) return
         const action = await (await fetch('/action')).text()
         if (action === 'slow') location.href='/slow'
+         if (action === 'cut' || action === 'oversize') location.href='/'+action
         if (action === 'download') location.href='/file?private=omitted'
         if (action === 'rename') document.title = 'Updated'
         if (action === 'edit') {field.value = 'draft'; report()}

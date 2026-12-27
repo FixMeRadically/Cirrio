@@ -102,8 +102,9 @@ const ID_CLEAR_SITE: usize = 147;
 const PICK_FOLDER: u32 = WM_APP + 10;
 const PICK_BOOKMARKS: u32 = WM_APP + 11;
 const PICK_BACKUP: u32 = WM_APP + 12;
+const PICK_RESTORE: u32 = WM_APP + 13;
 
-unsafe fn pick_directory(owner: HWND) -> windows::core::Result<PathBuf> {
+unsafe fn pick_directory(owner: HWND, purpose: u32) -> windows::core::Result<PathBuf> {
     use windows::core::w;
     use windows::Win32::{Foundation::HWND as Window, System::Com::*, UI::Shell::*};
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -117,7 +118,11 @@ unsafe fn pick_directory(owner: HWND) -> windows::core::Result<PathBuf> {
                 | FOS_DONTADDTORECENT
                 | FOS_PATHMUSTEXIST,
         )?;
-        dialog.SetTitle(w!("Папка загрузок Cirrio"))?;
+        dialog.SetTitle(match purpose {
+            PICK_BACKUP => w!("Куда сохранить копию профиля Cirrio"),
+            PICK_RESTORE => w!("Выбери папку Cirrio-profile-backup"),
+            _ => w!("Папка загрузок Cirrio"),
+        })?;
         dialog.Show(Some(Window(owner)))?;
         let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let text = path.to_string();
@@ -927,6 +932,24 @@ unsafe extern "system" fn window_proc(
                 return 1;
             }
         }
+        WM_DPICHANGED if lparam != 0 => {
+            let rect = *(lparam as *const RECT);
+            let width = rect.right.saturating_sub(rect.left);
+            let height = rect.bottom.saturating_sub(rect.top);
+            if width > 0 && height > 0 {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    rect.left,
+                    rect.top,
+                    width,
+                    height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            return 0;
+        }
         WM_SIZE => {
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
@@ -935,7 +958,7 @@ unsafe extern "system" fn window_proc(
         }
         PICK_FOLDER => {
             // Show runs a modal message loop. Don't hold a CoreState reference across it.
-            let result = pick_directory(hwnd);
+            let result = pick_directory(hwnd, PICK_FOLDER);
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
                 match result {
@@ -956,14 +979,17 @@ unsafe extern "system" fn window_proc(
             return 0;
         }
         PICK_BOOKMARKS => {
+            if private_window() {
+                return 0;
+            }
             let result = pick_file(hwnd);
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
                 match result {
-                    Ok(path) => state.profile.action(
+                    Ok(path) => state.profile.selected_path(
                         state.controller.engine_mut(),
-                        Panel::Settings,
-                        &format!("import-file:{}", path.display()),
+                        PICK_BOOKMARKS,
+                        &path,
                     ),
                     Err(e) if e.code().0 as u32 != 0x800704c7 => {
                         MessageBoxW(
@@ -978,16 +1004,22 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
-        PICK_BACKUP => {
-            let result = pick_directory(hwnd);
+        PICK_BACKUP | PICK_RESTORE => {
+            if private_window() {
+                return 0;
+            }
+            let result = pick_directory(hwnd, message);
+            if message==PICK_RESTORE && result.is_ok() && MessageBoxW(hwnd,
+                wide("Добавить закладки, историю и список загрузок из копии и заменить оформление и макет главной страницы? Пароли, разрешения и настройки защиты останутся прежними. Используй только свою копию.").as_ptr(),
+                wide("Восстановление профиля Cirrio").as_ptr(), MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES { return 0; }
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
                 match result {
-                    Ok(dir) => state.profile.action(
-                        state.controller.engine_mut(),
-                        Panel::Settings,
-                        &format!("backup-dir:{}", dir.display()),
-                    ),
+                    Ok(dir) => {
+                        state
+                            .profile
+                            .selected_path(state.controller.engine_mut(), message, &dir)
+                    }
                     Err(e) if e.code().0 as u32 != 0x800704c7 => {
                         MessageBoxW(
                             hwnd,
