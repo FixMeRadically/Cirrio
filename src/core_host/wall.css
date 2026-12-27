@@ -90,4 +90,20 @@ html[data-bg=mist] .wall{filter:blur(42px);transform:scale(1.18)}
 html.dark[data-bg=mist] .wall{filter:grayscale(1) brightness(.26) blur(42px)}
 html.still *,html.still *::before,html.still *::after{transition:none!important;animation:none!important}
 :where(button,select):active{transform:scale(.965)}
+:root{--accent:var(--ink);--popup-radius:20px}
+[data-accent="1"]{--accent:light-dark(#006a4b,#75efc6)}
+[data-accent="2"]{--accent:light-dark(#6333a1,#c9b0ff)}
+[data-accent="3"]{--accent:light-dark(#9b4c00,#fcc171)}
+[data-shape="1"]{--popup-radius:8px}
+[data-shape="2"]{--popup-radius:34px}
+html body dialog{background:var(--sheet);color:var(--ink);border:1px solid var(--edge);border-radius:var(--popup-radius);box-shadow:0 24px 80px #0003;padding:25px;width:min(430px,93vw)}
+html.compact dialog{padding:16px}
+html body dialog::backdrop{background:#1114;backdrop-filter:blur(8px)}
+html body dialog[open]{animation:enter .22s both}
+html body dialog button{margin:3px;border-radius:var(--popup-radius)}
+html body dialog button:hover,html #studio button:hover{background:color-mix(in srgb,var(--accent) 15%,var(--sheet));color:var(--ink)}
+html body dialog button.primary{background:var(--accent);color:var(--inverted)}
+html body dialog button.primary:hover{filter:brightness(.92)}
+.cirrio-confirm h2{font-size:20px;font-weight:550;margin:0 0 18px}
+@media(prefers-reduced-motion:reduce){html body dialog[open]{animation:none}}
 

@@ -64,6 +64,16 @@ pub fn persistable(url: &Url) -> bool {
                 | "x-amz-signature"
                 | "x-goog-signature"
                 | "client_secret"
+                | "auth"
+                | "access_key"
+                | "api-key"
+                | "oauth_code"
+                | "reset_code"
+                | "otp"
+                | "passcode"
+                | "samlrequest"
+                | "x-amz-credential"
+                | "x-goog-credential"
                 | "secret"
                 | "samlresponse"
                 | "assertion"
@@ -177,6 +187,8 @@ mod tests {
             "https://example.org/?access_token=test",
             "https://example.org/#id_token=abc",
             "https://example.org/?CODE=123",
+            "https://example.org/#/signin?otp=123",
+            "https://example.org/?api-key=test",
             "https://example.org/#/signin?code=123",
             "https://example.org/?client%5Fsecret=example",
             "https://example.org/?X-Goog-Signature=example",

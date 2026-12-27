@@ -94,6 +94,7 @@ const ID_PRIVATE: usize = 144;
 const ID_SAVE_LOGIN: usize = 145;
 const ID_FILL_LOGIN: usize = 146;
 mod menu;
+const ID_COPY_ADDRESS: usize = 151;
 const ID_CLOSE_RIGHT: usize = 149;
 const ID_CLOSE_OTHERS: usize = 150;
 const ID_HARD_RELOAD: usize = 148;
@@ -889,13 +890,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_MEASUREITEM if lparam != 0 => {
             let m = &mut *(lparam as *mut MEASUREITEMSTRUCT);
-            if m.CtlType == ODT_MENU && menu::entry(m.itemData).is_some() {
-                m.itemWidth = 340;
-                m.itemHeight = if GetPropW(hwnd, wide("Compact").as_ptr()).is_null() {
-                    34
-                } else {
-                    26
-                };
+            if m.CtlType == ODT_MENU && menu::measure(m) {
                 return 1;
             }
         }
@@ -963,36 +958,20 @@ unsafe extern "system" fn window_proc(
             return 0;
         }
         WM_COMMAND if wparam == ID_MENU => {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                return 0;
-            }
-            let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CoreState;
-            if !state.is_null() {
-                SetPropW(
-                    hwnd,
-                    wide("Compact").as_ptr(),
-                    (*state).profile.settings.compact_menu as usize as _,
-                );
-            }
-            for &(id, _) in menu::ITEMS {
-                AppendMenuW(menu, MF_OWNERDRAW, id, id as *const u16);
-            }
+            let rows = menu::ITEMS
+                .iter()
+                .map(|&(id, label)| menu::Row::new(id, label))
+                .collect::<Vec<_>>();
             let mut r = RECT::default();
             GetWindowRect(GetDlgItem(hwnd, ID_MENU as i32), &mut r);
-            let chosen = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY,
-                r.right,
-                r.bottom,
-                0,
-                hwnd,
-                std::ptr::null(),
-            );
-            DestroyMenu(menu);
+            let chosen = menu::show(hwnd, r.right, r.bottom, true, &rows);
             if chosen > 0 {
-                PostMessageW(hwnd, WM_COMMAND, chosen as usize, 0);
+                PostMessageW(hwnd, WM_COMMAND, chosen, 0);
             }
+            return 0;
+        }
+        WM_COMMAND if wparam == ID_SECURITY => {
+            site_menu(hwnd);
             return 0;
         }
         WM_COMMAND if wparam == ID_LIST => {
@@ -1082,6 +1061,13 @@ unsafe extern "system" fn window_proc(
                         layout(hwnd, state);
                         state.controller.select_tab(active)
                     }
+                    ID_COPY_ADDRESS => {
+                        if let Some(url) = state.controller.active_view().map(|tab| tab.url.clone())
+                        {
+                            menu::copy_url(hwnd, &url);
+                        }
+                        return 0;
+                    }
                     ID_BOOKMARK => {
                         if let Some(t) = state.controller.active_view() {
                             if cirrio::web(t.url.as_str()).is_some() {
@@ -1098,20 +1084,6 @@ unsafe extern "system" fn window_proc(
                             }
                         }
                         Ok(())
-                    }
-                    ID_SECURITY => {
-                        let desc=state.controller.active_view().map(|t|match t.url.scheme(){
-                            "https"=>format!("{}\n\nСоединение использует HTTPS. Проверь адрес перед вводом личных данных.",t.url.origin().ascii_serialization()),
-                            "http"=>format!("{}\n\nHTTP без шифрования. Не вводи пароли или данные карты.",t.url.origin().ascii_serialization()),
-                            _=>"Внутренняя страница Cirrio".into(),
-                        }).unwrap_or_default();
-                        MessageBoxW(
-                            hwnd,
-                            wide(&desc).as_ptr(),
-                            wide("Подключение").as_ptr(),
-                            MB_OK,
-                        );
-                        return 0;
                     }
                     ID_COLLECTION => state.controller.navigate(
                         active,
@@ -1342,6 +1314,7 @@ pub(super) fn shortcut(key: usize, ctrl: bool, shift: bool, alt: bool) -> Option
         return match (ctrl, key) {
             (false, 0x25) => Some(ID_BACK),
             (false, 0x27) => Some(ID_FORWARD),
+            (false, 0x43) => Some(ID_COPY_ADDRESS),
             (false, 0x44) => Some(ID_FOCUS),
             (false, 0x24) => Some(ID_BRAND),
             _ => None,
@@ -1389,6 +1362,79 @@ unsafe fn native_shortcut(w: WPARAM) -> Option<usize> {
     )
 }
 
+unsafe fn site_menu(hwnd: HWND) {
+    let state = || {
+        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CoreState)
+            .as_ref()
+            .filter(|s| !s.closing)
+    };
+    let Some(s) = state() else { return };
+    let id = s.controller.active();
+    let Some((origin, frame)) = s.controller.engine_ref().current_site(id) else {
+        let mut r = RECT::default();
+        GetWindowRect(GetDlgItem(hwnd, ID_SECURITY as i32), &mut r);
+        if menu::show(
+            hwnd,
+            r.left,
+            r.bottom,
+            false,
+            &[menu::Row::new(ID_SETTINGS, "Настройки Cirrio")],
+        ) == ID_SETTINGS
+        {
+            PostMessageW(hwnd, WM_COMMAND, ID_SETTINGS, 0);
+        }
+        return;
+    };
+    let original = cef::CefString::from(&cef::ImplFrame::url(&frame)).to_string();
+    let mut name = menu::Row::new(0, origin.clone());
+    name.enabled = false;
+    let https = origin.starts_with("https://");
+    let mut transport = menu::Row::new(
+        0,
+        if https {
+            "Соединение по HTTPS"
+        } else {
+            "HTTP без шифрования"
+        },
+    );
+    transport.enabled = false;
+    let mut rows = vec![
+        name,
+        transport,
+        menu::Row::new(ID_COPY_ADDRESS, "Скопировать адрес"),
+        menu::Row::new(
+            ID_BOOKMARK,
+            if s.controller
+                .active_view()
+                .is_some_and(|t| s.profile.marked(&t.url))
+            {
+                "Удалить из закладок"
+            } else {
+                "Добавить в закладки"
+            },
+        ),
+    ];
+    if https && !private_window() {
+        rows.push(menu::Row::new(ID_FILL_LOGIN, "Заполнить логин и пароль…"));
+    }
+    rows.push(menu::Row::new(ID_CLEAR_SITE, "Удалить данные этого сайта…"));
+    rows.push(menu::Row::new(ID_SETTINGS, "Настройки и разрешения"));
+    let mut r = RECT::default();
+    GetWindowRect(GetDlgItem(hwnd, ID_SECURITY as i32), &mut r);
+    let choice = menu::show(hwnd, r.left, r.bottom, false, &rows);
+    if choice == 0 {
+        return;
+    }
+    let Some((now, current)) = state().and_then(|s| s.controller.engine_ref().current_site(id))
+    else {
+        return;
+    };
+    if now == origin && original == cef::CefString::from(&cef::ImplFrame::url(&current)).to_string()
+    {
+        SendMessageW(hwnd, WM_COMMAND, choice, 0);
+    }
+}
+
 unsafe fn tab_menu(button: HWND, point: LPARAM) {
     let parent = GetParent(button);
     let target = (GetDlgCtrlID(button) as usize).checked_sub(ID_TAB_BASE);
@@ -1399,10 +1445,7 @@ unsafe fn tab_menu(button: HWND, point: LPARAM) {
             .map(|s| s.controller.snapshot())
     };
     let Some(before) = snapshot() else { return };
-    let menu = CreatePopupMenu();
-    if menu.is_null() {
-        return;
-    }
+    let mut rows = Vec::new();
     if target.is_some() {
         for (id, label) in [
             (ID_NEW_TAB, "Новая вкладка\tCtrl+T"),
@@ -1415,22 +1458,26 @@ unsafe fn tab_menu(button: HWND, point: LPARAM) {
                     "Закрепить вкладку"
                 },
             ),
-            (ID_REOPEN, "Вернуть закрытую страницу\tCtrl+Shift+T"),
+            (ID_REOPEN, "Вернуть вкладку\tCtrl+Shift+T"),
             (ID_CLOSE_RIGHT, "Закрыть вкладки справа"),
             (ID_CLOSE_OTHERS, "Закрыть остальные незакреплённые"),
             (ID_CLOSE_AT, "Закрыть вкладку"),
         ] {
-            AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
+            rows.push(menu::Row::new(id, label));
         }
     } else {
         for (i, tab) in before.tabs.iter().enumerate() {
-            let flags = if tab.id == before.active {
-                MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            let title = tab.title.replace('&', "&&");
-            AppendMenuW(menu, flags, ID_TAB_BASE + i, wide(&title).as_ptr());
+            let label = menu::clean_label(&tab.title);
+            let mut row = menu::Row::new(
+                ID_TAB_BASE + i,
+                if label.trim().is_empty() {
+                    "Вкладка"
+                } else {
+                    &label
+                },
+            );
+            row.checked = tab.id == before.active;
+            rows.push(row);
         }
     }
     let mut r = RECT::default();
@@ -1440,16 +1487,7 @@ unsafe fn tab_menu(button: HWND, point: LPARAM) {
     } else {
         (point as i16 as i32, (point >> 16) as i16 as i32)
     };
-    let choice = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-        x,
-        y,
-        0,
-        parent,
-        std::ptr::null(),
-    ) as usize;
-    DestroyMenu(menu);
+    let choice = menu::show(parent, x, y, false, &rows);
     if choice == 0 {
         return;
     }
@@ -1596,6 +1634,10 @@ unsafe extern "system" fn edit_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if msg == WM_CONTEXTMENU {
+        menu::edit(h, l, _data == 1);
+        return 0;
+    }
     if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
         let parent = GetParent(h);
         let id = match w {
@@ -1669,7 +1711,9 @@ fn start(initial: Option<&str>) -> Result<(), String> {
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             class.as_ptr(),
-            wide(if private_window() {
+            wide(if cfg!(feature = "vault-fixture") {
+                "Cirrio · VaultFixture"
+            } else if private_window() {
                 "Cirrio · Приватное окно"
             } else {
                 "Cirrio"

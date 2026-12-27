@@ -1,4 +1,22 @@
-param([switch]$Installer,[switch]$Offline)
+param([switch]$Installer,[switch]$Offline,[switch]$RequireAuthenticode)
+# Do not choose an identity implicitly or replace a missing certificate with a self-signed one.
+function Set-CirrioSignature([string]$Path) {
+    $id=$env:CIRRIO_SIGNING_THUMBPRINT
+    if (!$id) {
+        if ($RequireAuthenticode) {throw 'Set CIRRIO_SIGNING_THUMBPRINT to a code signing certificate thumbprint'}
+        return
+    }
+    if ($id -notmatch '^[A-Fa-f0-9]{40}$') {throw 'Invalid signing certificate thumbprint'}
+    $cert=Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
+        Where-Object { $_.Thumbprint -eq $id -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } | Select-Object -First 1
+    if (!$cert) {throw 'Code signing certificate not found'}
+    $params=@{FilePath=$Path;Certificate=$cert;HashAlgorithm='SHA256'}
+    if ($env:CIRRIO_TIMESTAMP_SERVER) { $params.TimeStampServer=$env:CIRRIO_TIMESTAMP_SERVER }
+    Set-AuthenticodeSignature @params | Out-Null
+    $signature=Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $id) {throw "Invalid Authenticode signature on $Path"}
+    if ($env:CIRRIO_TIMESTAMP_SERVER -and !$signature.TimeStamperCertificate) {throw "Timestamp missing on $Path"}
+}
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/.."
 $version=(Get-Content package.json -Raw | ConvertFrom-Json).version
@@ -24,6 +42,8 @@ if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage\Cirrio.dll"
 Copy-Item target/release/CirrioUpdate.exe "$stage\CirrioUpdate.exe" -Force
 Copy-Item scripts/LICENSE.cef.txt $stage -Force
 Copy-Item ui/icon.ico $stage -Force
+Set-CirrioSignature "$stage\Cirrio.dll"
+Set-CirrioSignature "$stage\CirrioUpdate.exe"
 if (!$Installer) {return}
 $runtime | Where-Object { $_ -notin 'CREDITS.html','vk_swiftshader_icd.json' } | ForEach-Object { 'File "..\dist\Core\'+$_+'"' } | Set-Content dist/runtime.nsh -Encoding Ascii
 $compiler=(Get-ChildItem "$PSScriptRoot/../.local/nsis-3.11/nsis-3.11/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
@@ -32,3 +52,4 @@ if (!$compiler) { $compiler=(Get-ChildItem "$env:USERPROFILE/AppData/Local/elect
 if (!$compiler) {throw 'NSIS 3 is required'}
 & $compiler /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" /DOFFLINE /DSUFFIX=-offline scripts/setup.nsi
 if ($LASTEXITCODE) {throw 'Failed to build installer'}
+Set-CirrioSignature "$PWD\dist\Cirrio-$version-offline.exe"

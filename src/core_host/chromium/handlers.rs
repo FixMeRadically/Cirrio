@@ -25,6 +25,9 @@ pub(crate) fn permission_label(bits: u32, kind: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+fn remembered(value: Option<bool>, once: bool) -> Option<bool> {
+    value.filter(|granted| !granted || !once)
+}
 fn ask_permission(
     ctx: &Context,
     browser: Option<&Browser>,
@@ -62,7 +65,8 @@ fn ask_permission(
     if ctx.queue.permissions.borrow().get(&legacy) == Some(&false) {
         return false;
     }
-    if let Some(value) = ctx.queue.permissions.borrow().get(&key).copied() {
+    let once = ctx.queue.ask_each_time.get();
+    if let Some(value) = remembered(ctx.queue.permissions.borrow().get(&key).copied(), once) {
         return value;
     }
     let private = super::super::private_window();
@@ -71,9 +75,13 @@ fn ask_permission(
     } else {
         "в профиле Cirrio"
     };
-    let question = format!(
+    let question = if once {
+        format!("Сайт {origin} запрашивает разрешение на {label}.\n\nРазрешить только этот запрос? Решение не будет сохранено.")
+    } else {
+        format!(
         "Сайт {origin} запрашивает разрешение на {label}.\n\nРазрешить для этого источника? Решение сохраняется {scope}."
-    );
+    )
+    };
     let answer = unsafe {
         MessageBoxW(
             ctx.window,
@@ -93,6 +101,9 @@ fn ask_permission(
     {
         return false;
     }
+    if once || ctx.queue.ask_each_time.get() {
+        return answer;
+    }
     ctx.queue
         .permissions
         .borrow_mut()
@@ -107,6 +118,7 @@ fn ask_permission(
 wrap_client! {
     pub struct TabClient { ctx: Context, }
     impl Client {
+        fn context_menu_handler(&self)->Option<ContextMenuHandler>{Some(context_menu::PageMenu::new(self.ctx.clone()))}
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(Display::new(self.ctx.clone()))
         }
@@ -324,11 +336,11 @@ wrap_request_handler! {
                 if main{self.ctx.queue.blocked.borrow_mut().push((self.ctx.id,url));}
                 return 1
             }
-            if !main{return 0}
-            if self.ctx.queue.https_only.get() && web.is_some_and(|url| !trusted_transport(&url)){
-                self.ctx.queue.blocked.borrow_mut().push((self.ctx.id,url));
+            if self.ctx.queue.https_only.get() && web.as_ref().is_some_and(|u|!trusted_transport(u)){
+                if main{self.ctx.queue.blocked.borrow_mut().push((self.ctx.id,url));}
                 return 1
             }
+            if !main{return 0}
             i32::from(!self.ctx.internal.accepts(&url))
         }
         fn on_render_process_terminated(
@@ -491,6 +503,31 @@ fn download_source(raw: &str) -> Option<Url> {
     cirrio::web(raw.strip_prefix("blob:").unwrap_or(raw))
         .filter(|url| trusted_transport(url) && !super::super::protection::blocked(url))
 }
+fn risky_mime(value: &str) -> bool {
+    matches!(
+        value
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "application/x-msdownload"
+            | "application/x-msdos-program"
+            | "application/vnd.microsoft.portable-executable"
+            | "application/x-msi"
+            | "application/x-sh"
+            | "application/javascript"
+            | "text/javascript"
+            | "application/hta"
+            | "image/svg+xml"
+            | "application/zip"
+            | "application/x-7z-compressed"
+            | "application/x-rar-compressed"
+            | "text/html"
+            | "application/xhtml+xml"
+    )
+}
 fn risky(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -569,6 +606,28 @@ fn risky(path: &Path) -> bool {
             | "gz"
             | "xz"
             | "bz2"
+            | "xsl"
+            | "xslt"
+            | "xht"
+            | "wsb"
+            | "rdp"
+            | "diagcab"
+            | "settingcontent-ms"
+            | "ppam"
+            | "ppsm"
+            | "dotm"
+            | "xltm"
+            | "vxd"
+            | "ocx"
+            | "csh"
+            | "bash"
+            | "ps1xml"
+            | "pssc"
+            | "wsc"
+            | "cer"
+            | "crt"
+            | "pfx"
+            | "pem"
     )
 }
 fn guid(id: u32) -> String {
@@ -612,11 +671,11 @@ wrap_download_handler! {
             let Some(url) = download_source(&string(item.url())) else {return 0};
             let original = string(item.original_url());
             if !original.is_empty() && download_source(&original).is_none() {return 0}
-            if risky(&path) {
+            if risky(&path) || risky_mime(&string(item.mime_type())) {
                 let question=format!("Источник  {}\nФайл  {}\n\nФайл может содержать код. Скачивай его только из проверенного источника. Продолжить?",url.origin().ascii_serialization(),name);
                 if unsafe{ MessageBoxW(self.ctx.window,wide(&question).as_ptr(),wide("Подтверди загрузку").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING|MB_SETFOREGROUND) }!=IDYES{return 0}
             }
-            if !q.allow.get() || q.current.get()!=Some(self.ctx.id) || item.is_valid()==0 {return 0}
+            if !q.allow.get() || q.current.get()!=Some(self.ctx.id) || item.is_valid()==0 || download_source(&string(item.url())).as_ref()!=Some(&url) {return 0}
             q.names.borrow_mut().insert(item.id(), path.clone());
             q.files.borrow_mut().push((true,json!({"guid":guid(item.id()),"suggestedFilename":path.file_name().unwrap().to_string_lossy(),"url":string(item.url())})));
             cb.cont(Some(&path.to_string_lossy().as_ref().into()), i32::from(q.ask.get()));
@@ -651,7 +710,7 @@ wrap_download_handler! {
                 q.callbacks.borrow_mut().remove(&key);
                 q.names.borrow_mut().remove(&item.id());
             }
-            q.files.borrow_mut().push((false,json!({"guid":key,"receivedBytes":item.received_bytes().max(0),"totalBytes":item.total_bytes().max(0),"filePath":string(item.full_path()),"state":state})));
+            q.files.borrow_mut().push((false,json!({"guid":key,"receivedBytes":item.received_bytes().max(0),"totalBytes":item.total_bytes().max(0),"filePath":string(item.full_path()),"paused":item.is_paused()!=0,"state":state})));
         }
     }
 }
@@ -685,6 +744,16 @@ mod tests {
         ));
         assert!(risky(Path::new("article.pdf.EXE")));
         assert!(!risky(Path::new("readme.txt")));
+        assert!(risky(Path::new("document.RDP")));
+        assert!(risky_mime("APPLICATION/X-MSDOWNLOAD; foo=bar"));
+        assert!(!risky_mime("text/plain; charset=utf-8"));
+    }
+    #[test]
+    fn one_shot_permissions_do_not_replay_grants() {
+        assert_eq!(remembered(Some(true), true), None);
+        assert_eq!(remembered(Some(false), true), Some(false));
+        assert_eq!(remembered(Some(true), false), Some(true));
+        assert_eq!(remembered(None, false), None);
     }
     #[test]
     fn checks_download_sources() {

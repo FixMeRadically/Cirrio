@@ -45,6 +45,13 @@ pub fn address(input: &str, engine: &str) -> Option<String> {
             return None;
         }
     }
+    search(s, engine)
+}
+
+pub fn search(s: &str, engine: &str) -> Option<String> {
+    if s.trim().is_empty() || s.len() > 8192 {
+        return None;
+    }
     let (url, key) = match engine {
         "Google" => ("https://www.google.com/search", "q"),
         "Яндекс" => ("https://ya.ru/search/", "text"),

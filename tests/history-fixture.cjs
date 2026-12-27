@@ -23,6 +23,17 @@ const server = http.createServer((req, res) => {
     res.setHeader('Content-Type','text/html')
     return res.end('<title>Player</title><video src="/clip" muted autoplay ontimeupdate="if(this.currentTime>0.35)document.title=\'Decoded\'"></video>')
   }
+  if (url.pathname === '/slow') {
+    const chunk=Buffer.alloc(32768,65)
+    let count=80
+    res.writeHead(200,{'Content-Disposition':'attachment; filename="slow.txt"','Content-Length':count*chunk.length,'Content-Type':'text/plain'})
+    const timer=setInterval(()=>{
+      res.write(chunk)
+      if(--count===0){clearInterval(timer);res.end()}
+    },125)
+    res.on('close',()=>clearInterval(timer))
+    return
+  }
   if (url.pathname === '/archive') {
     res.setHeader('Content-Disposition', 'attachment; filename="test.zip"')
     res.setHeader('Content-Type', 'application/zip')
@@ -76,6 +87,7 @@ const server = http.createServer((req, res) => {
       setInterval(async () => {
         if (document.hidden) return
         const action = await (await fetch('/action')).text()
+        if (action === 'slow') location.href='/slow'
         if (action === 'download') location.href='/file?private=omitted'
         if (action === 'rename') document.title = 'Updated'
         if (action === 'edit') {field.value = 'draft'; report()}

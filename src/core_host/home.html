@@ -114,6 +114,7 @@ small{color:var(--soft)}
 <dialog id="details"><form><h2></h2><input aria-label="Текст или адрес" required maxlength="480"><footer><button type="button">Отмена</button><button class="primary">Применить</button></footer></form></dialog>
 <script>
 'use strict'
+@popup
 @brands
 const $=s=>document.querySelector(s),send=s=>window.cirrioAction(s)
 const historyMode=document.documentElement.dataset.page==='history'
@@ -196,13 +197,14 @@ function list(){
  if(!$('#rows').children.length)$('#rows').append(node('p',q?'Совпадений нет':'Здесь пока пусто'))
 }
 $('#filter').oninput=list
-$('#manage').onclick=()=>{if(!historyMode)return edit();if(confirm('Удалить всю историю посещений?'))send('clear-history')}
+$('#manage').onclick=()=>{if(!historyMode)return edit();askCirrio('Удалить всю историю посещений?',()=>send('clear-history'))}
 $('#book').onclick=()=>send(collectionMode?'home':'bookmarks')
 if(collectionMode){$('#collection').hidden=false;$('#book span').textContent='Главная';$('#book').title='Главная'}
 if(historyMode){$('#heading').textContent='История';$('#manage').textContent='Очистить'}
 @boardJS
 let previousLinks
 window.syncCirrio=data=>{
+ popupStyle(data)
  document.documentElement.classList.toggle('dark',data.dark)
  document.documentElement.dataset.columns=data.columns||8
  document.documentElement.dataset.corner=data.corner||'round'

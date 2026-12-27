@@ -51,6 +51,7 @@ impl Panel {
                     },
                 )
                 .replace("@boardCSS", include_str!("board.css"))
+                .replace("@popup", include_str!("popup.js"))
                 .replace("@boardJS", include_str!("board.js"))
                 .replace("@wall", include_str!("wall.css"))
                 .replace("@brands", include_str!("brands.js"))
@@ -113,7 +114,9 @@ fn valid_board(value: &Value) -> bool {
             return false;
         }
         match kind {
-            "link" => cirrio::web(text).is_some(),
+            "link" => cirrio::web(text)
+                .as_ref()
+                .is_some_and(super::protection::persistable),
             "note" => true,
             "tiles" | "search" => text.is_empty() && unique.insert(kind),
             "clock" | "date" | "calendar" | "settings" | "downloads" | "history" | "bookmarks" => {
@@ -137,6 +140,9 @@ pub(super) struct Settings {
     pub allow_downloads: bool,
     pub board: Value,
     pub motion: bool,
+    pub ask_each_time: bool,
+    pub menu_accent: u8,
+    pub menu_shape: u8,
     pub compact_menu: bool,
     pub tile_size: u8,
     pub tint: &'static str,
@@ -169,6 +175,9 @@ impl Settings {
                 json!([])
             },
             motion: v["motion"].as_bool().unwrap_or(true),
+            ask_each_time: v["ask_each_time"].as_bool().unwrap_or(true),
+            menu_accent: v["menu_accent"].as_u64().unwrap_or(0).min(3) as u8,
+            menu_shape: v["menu_shape"].as_u64().unwrap_or(0).min(2) as u8,
             compact_menu: v["compact_menu"].as_bool().unwrap_or(false),
             tile_size: v["tile_size"]
                 .as_u64()
@@ -195,7 +204,7 @@ impl Settings {
     }
     fn value(&self) -> Value {
         json!({"search_engine":self.search_engine,"dark_mode":self.dark_mode,"restore":self.restore,
-        "remember":self.remember,"block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory,"tile_columns":self.tile_columns,"corner_style":self.corner_style,"board":self.board,"motion":self.motion,"compact_menu":self.compact_menu,"tile_size":self.tile_size,"tint":self.tint,"backdrop":self.backdrop})
+        "remember":self.remember,"block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory,"tile_columns":self.tile_columns,"corner_style":self.corner_style,"board":self.board,"motion":self.motion,"ask_each_time":self.ask_each_time,"menu_shape":self.menu_shape,"menu_accent":self.menu_accent,"compact_menu":self.compact_menu,"tile_size":self.tile_size,"tint":self.tint,"backdrop":self.backdrop})
     }
     fn changed(&self, action: &str) -> Option<Self> {
         let mut next = self.clone();
@@ -211,6 +220,11 @@ impl Settings {
             "ask" => next.ask = !self.ask,
             "default-folder" => next.directory = None,
             "allow" => next.allow_downloads = !self.allow_downloads,
+            "accent0" | "accent1" | "accent2" | "accent3" => {
+                next.menu_accent = action[6..].parse().ok()?
+            }
+            "shape0" | "shape1" | "shape2" => next.menu_shape = action[5..].parse().ok()?,
+            "ask-each-time" => next.ask_each_time = !self.ask_each_time,
             "motion" => next.motion = !self.motion,
             "compact_menu" => next.compact_menu = !self.compact_menu,
             "size52" => next.tile_size = 52,
@@ -297,6 +311,7 @@ impl Profile {
         items.retain(|d| d["guid"].is_string() && d["name"].is_string());
         for item in &mut items {
             if item["state"] == "inProgress" {
+                item["paused"] = json!(false);
                 item["state"] = json!("interrupted");
             }
         }
@@ -409,6 +424,9 @@ impl Profile {
     }
     pub fn bookmark(&mut self, url: &Url, title: &str) -> Result<(), &'static str> {
         let url = cirrio::web(url.as_str()).ok_or("Нужен адрес сайта")?;
+        if !self.marked(&url) && !super::protection::persistable(&url) {
+            return Err("Похоже, ссылка содержит ключ или код входа. Удали его из адреса перед сохранением.");
+        }
         let mut next = self.links.clone();
         if self.marked(&url) {
             next.retain(|v| v["url"] != url.as_str())
@@ -497,6 +515,9 @@ impl Profile {
             else {
                 return;
             };
+            let paused = state == "inProgress" && event["paused"] == true;
+            let changed = paused != (item["paused"] == true);
+            item["paused"] = json!(paused);
             item["received"] = event["receivedBytes"].clone();
             item["total"] = event["totalBytes"].clone();
             item["state"] = json!(state);
@@ -508,7 +529,7 @@ impl Profile {
                     item["name"] = json!(name.to_string_lossy());
                 }
             }
-            if state != "inProgress" {
+            if changed || state != "inProgress" {
                 self.store()
             }
         }
@@ -520,7 +541,7 @@ impl Profile {
         permissions: &std::collections::BTreeMap<String, bool>,
     ) -> Value {
         if matches!(panel, Panel::Home | Panel::Bookmarks | Panel::History) {
-            return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"columns":self.settings.tile_columns,"corner":self.settings.corner_style,"motion":self.settings.motion,"backdrop":self.settings.backdrop,"size":self.settings.tile_size,"tint":self.settings.tint,"board":if panel==Panel::Home {Some(&self.settings.board)}else{None},"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
+            return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"columns":self.settings.tile_columns,"corner":self.settings.corner_style,"motion":self.settings.motion,"menu_accent":self.settings.menu_accent,"menu_shape":self.settings.menu_shape,"compact_menu":self.settings.compact_menu,"backdrop":self.settings.backdrop,"size":self.settings.tile_size,"tint":self.settings.tint,"board":if panel==Panel::Home {Some(&self.settings.board)}else{None},"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
         }
         let mut data = json!({"private":super::private_window(),"settings":self.settings.value(),"message":if panel==self.message.0{&self.message.1}else{""},
           "path":self.directory().display().to_string()});
@@ -627,14 +648,17 @@ impl Profile {
                     serde_json::from_str::<Vec<Value>>(data).map_err(|_| "Неверные данные")?;
                 if next.len() > 400
                     || !next.iter().all(|v| {
-                        v["url"].as_str().and_then(cirrio::web).is_some()
-                            && v["title"]
-                                .as_str()
-                                .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 80)
+                        v["url"].as_str().and_then(cirrio::web).is_some_and(|url| {
+                            super::protection::persistable(&url) || self.marked(&url)
+                        }) && v["title"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 80)
                             && v.as_object().is_some_and(|o| o.len() == 2)
                     })
                 {
-                    return Err("Проверь название и адрес сайта");
+                    return Err(
+                        "Проверь название и адрес. Ссылки с кодом входа или ключом не сохраняются.",
+                    );
                 }
                 self.save_links(next)?;
                 return Ok("");
@@ -643,7 +667,7 @@ impl Profile {
                 return Err("Неизвестная команда");
             }
         }
-        if action == "folder" {
+        if action == "folder" && matches!(panel, Panel::Downloads | Panel::Settings) {
             let explorer = PathBuf::from(env::var_os("WINDIR").ok_or("Проводник недоступен")?)
                 .join("explorer.exe");
             fs::create_dir_all(self.directory()).map_err(|_| "Папка недоступна")?;
@@ -715,10 +739,15 @@ impl Profile {
             }
             return self.commit(engine, next);
         }
-        if let Some(id) = action.strip_prefix("cancel:").filter(|id| self.active(id)) {
+        if panel != Panel::Downloads {
+            return Err("Неизвестная команда");
+        }
+        if let Some((cmd @ ("pause" | "resume" | "cancel"), id)) =
+            action.split_once(':').filter(|(_, id)| self.active(id))
+        {
             engine
-                .cancel(id)
-                .map_err(|_| "Не удалось отменить загрузку")?;
+                .control_download(id, cmd)
+                .map_err(|_| "Загрузка уже недоступна")?;
             return Ok("");
         }
         if action == "clear" || action.starts_with("forget:") {
@@ -824,6 +853,7 @@ mod tests {
             ("kind", json!("update")),
             ("style", json!("<b>")),
             ("text", json!("javascript:void(0)")),
+            ("text", json!("https://example.com/?access_token=test")),
             ("text", json!("https://user:pass@example.org/")),
         ] {
             let mut item = row.clone();

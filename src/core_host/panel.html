@@ -20,6 +20,9 @@ section{display:block;border-radius:26px;padding:6px 24px;margin:12px 0}
 output:not(:empty){position:fixed;bottom:15px;left:50%;transform:translateX(-50%);background:var(--sheet);border-radius:24px;padding:12px 20px;box-shadow:0 6px 32px #0001}
 button:disabled{opacity:.55;cursor:default}
 strong{font-weight:600}
+[data-page=downloads] #settings-search{display:none}
+#settings-search{width:min(28vw,250px);min-width:0;margin:0;padding:13px 20px;border:1px solid var(--edge);background:var(--glass);color:var(--ink);border-radius:24px}
+#settings-search:focus{outline:2px solid var(--accent,var(--ink))}
 #origins{max-height:270px;overflow:auto}
 .row{padding:18px 0}
 .row+.row{border-top:1px solid var(--line)}
@@ -48,8 +51,9 @@ input{flex:1;min-width:160px}
 @media(max-width:600px){section{padding:4px 14px}.row{flex-wrap:wrap}select{font-size:14px}}
 </style>
 <div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div><main>
-<header><div><small id="version">Cirrio</small><h1>@title</h1></div><button data-action="folder" class="primary">Открыть папку загрузок</button><button class="primary" data-action="update">Проверить обновления</button></header>
+<header><div><small id="version">Cirrio</small><h1>@title</h1></div><input id="settings-search" type="search" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам"><button data-action="folder" class="primary">Открыть папку загрузок</button><button class="primary" data-action="update">Проверить обновления</button></header>
 <div id="settings">
+
 <section class="sheet">
 <div class="row"><div><b id="search">Поисковая система</b><p>Для запросов в адресной строке</p></div>
 <select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
@@ -60,11 +64,14 @@ input{flex:1;min-width:160px}
 <div class="row"><b>Размер значков</b><select aria-label="Размер значков" id="size"><option value="size52">Мелкие</option><option value="size68">Средние</option><option value="size84">Крупные</option></select></div>
 <div class="row"><b>Палитра значков</b><select aria-label="Палитра значков" id="tint"><option value="tint-brand">Цвет сайта</option><option value="tint-mono">Графит</option><option value="tint-mint">Мята</option><option value="tint-violet">Сирень</option></select></div>
 <div class="row"><b>Фон страниц</b><select aria-label="Фон страниц" id="bg"><option value="bg-pearl">Жемчуг</option><option value="bg-mist">Дымка</option><option value="bg-plain">Однотонный</option></select></div>
-<div class="row"><b>Компактное главное меню</b><button role="switch" aria-label="Компактное главное меню" data-action="compact_menu"></button></div>
+<div class="row"><div><b>Оформление меню</b><p>Панель, вкладки, адресная строка и меню страниц</p></div><select id="accent" aria-label="Цвет меню"><option value="accent0">Нейтральный</option><option value="accent1">Мята</option><option value="accent2">Сирень</option><option value="accent3">Янтарь</option></select></div>
+<div class="row"><b>Форма выделения</b><select id="shape" aria-label="Форма выделения"><option value="shape0">Мягкая</option><option value="shape1">Прямая</option><option value="shape2">Капсула</option></select></div>
+<div class="row"><b>Компактные меню</b><button role="switch" aria-label="Компактные меню" data-action="compact_menu"></button></div>
 <div class="row"><b>Анимации страниц</b><button role="switch" aria-label="Анимации страниц" data-action="motion"></button></div>
 </section>
 <section class="sheet">
-<div class="row"><div><b>Разрешения сайтов</b><p>Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям. Решение сохраняется отдельно для источника и типа доступа.</p></div><button data-action="permissions-reset">Сбросить решения</button></div>
+<div class="row"><div><b>Разрешения сайтов</b><p>Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям.</p></div><button data-action="permissions-reset">Сбросить решения</button></div>
+<div class="row"><div><b>Спрашивать каждый раз</b><p>Cirrio не запоминает новые решения и повторно спрашивает при сохранённом разрешении. Сохранённые запреты действуют всегда.</p></div><button role="switch" aria-label="Спрашивать каждый раз" data-action="ask-each-time"></button></div>
 <div id="permissions-list"></div>
 <div class="row"><div><b>Только HTTPS</b><p>Блокировать переходы на страницы без шифрования. Локальные сайты на этом компьютере доступны по HTTP.</p></div><button role="switch" aria-label="Только HTTPS" data-action="https"></button></div>
 <div class="row"><div><b>Ограничить сторонние cookie</b><p>Обнови открытые сайты после изменения. Некоторые формы входа могут перестать работать.</p></div><button role="switch" aria-label="Ограничить сторонние cookie" data-action="cookies"></button></div>
@@ -93,13 +100,17 @@ input{flex:1;min-width:160px}
 </main>
 <script>
 'use strict'
+@popup
 const $ = s=>document.querySelector(s)
 let items=[]
 function request(action){window.cirrioAction(action)}
 document.addEventListener('click',e=>{
     const action=e.target.closest('button')?.dataset.action
     if(!e.isTrusted||!action)return
-    if((action==='clear-cookies'||action.startsWith('forget-login:'))&&!confirm('Удалить эти данные без возможности отмены?'))return
+    if(action==='clear-cookies'||action.startsWith('forget-login:')||action==='reset'){
+        askCirrio(action==='reset'?'Сбросить настройки и макет главной страницы?':'Удалить эти данные без возможности отмены?',()=>request(action))
+        return
+    }
     request(action)
 })
 document.querySelectorAll('select').forEach(select=>select.onchange=e=>{if(e.isTrusted) request(e.target.value)})
@@ -117,7 +128,7 @@ function render(){
         const row=node('div',''), detail=node('div','')
         row.className='row'
         const live=d.state==='inProgress'
-        const label={inProgress:'Скачивается',completed:'Загружено',canceled:'Отменено',interrupted:'Прервано'}[d.state]
+        const label=live&&d.paused?'Приостановлено':{inProgress:'Скачивается',completed:'Загружено',canceled:'Отменено',interrupted:'Прервано'}[d.state]
         const stats=size(d.received)+(live&&d.total?' из '+size(d.total):'')
         detail.append(node('b',d.name),node('p',label+' · '+stats+' · '+d.source+' · '+new Date(d.time*1000).toLocaleString('ru')))
         if(live){
@@ -128,7 +139,13 @@ function render(){
         }
         const button=node('button',live?'Отменить':'Скрыть')
         button.dataset.action=(live?'cancel:':'forget:')+d.guid
-        row.append(detail,button)
+        row.append(detail)
+        if(live){
+            const pause=node('button',d.paused?'Продолжить':'Пауза')
+            pause.dataset.action=(d.paused?'resume:':'pause:')+d.guid
+            row.append(pause)
+        }
+        row.append(button)
         rows.push(row)
     }
     if(!rows.length){
@@ -154,9 +171,20 @@ function renderPermissions(values){
     }))
 }
 $('#filter').oninput=render
+function filterSettings(){
+    const q=$('#settings-search').value.toLocaleLowerCase().trim()
+    for(const group of document.querySelectorAll('#settings section')){
+        for(const row of group.children){
+            row.hidden=!!q&&!row.textContent.toLocaleLowerCase().includes(q)
+        }
+        group.hidden=!!q&&!Array.from(group.children).some(r=>!r.hidden)
+    }
+}
+$('#settings-search').oninput=filterSettings
 window.syncCirrio=data=>{
     if(data){
         const s=data.settings
+        popupStyle(s)
         document.documentElement.dataset.bg=s.backdrop
         document.documentElement.classList.toggle("still",!s.motion)
         document.documentElement.classList.toggle('dark',s.dark_mode)
@@ -169,13 +197,16 @@ window.syncCirrio=data=>{
             $('select').value={DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
             document.querySelectorAll('[data-setting]')[0].value='columns'+data.settings.tile_columns
             document.querySelectorAll('[data-setting]')[1].value='corner-'+data.settings.corner_style
+            $('#accent').value='accent'+s.menu_accent
+            $('#shape').value='shape'+s.menu_shape
             $('#size').value='size'+s.tile_size
             $('#tint').value='tint-'+s.tint
             $('#bg').value='bg-'+s.backdrop
             $('#path').textContent=s.allow_downloads?'Сохранять в '+data.path:'Новые загрузки заблокированы'
-            for(const [key,value] of Object.entries({motion:s.motion,compact_menu:s.compact_menu,theme:s.dark_mode,remember:s.remember,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
+            for(const [key,value] of Object.entries({'ask-each-time':s.ask_each_time,motion:s.motion,compact_menu:s.compact_menu,theme:s.dark_mode,remember:s.remember,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
             renderPermissions(data.permissions||[])
+            filterSettings()
             $('#threats').textContent=data.threats
             for(const key of ['restore','ask','remember','update-threats'])$('[data-action="'+key+'"]').disabled=data.private
             if(data.private)$('#vault').textContent='Сохранённые пароли недоступны в приватном окне.'

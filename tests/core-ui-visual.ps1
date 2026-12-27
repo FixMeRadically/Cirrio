@@ -16,6 +16,15 @@ public static class CirrioVisualNative {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls,string title);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent,IntPtr after,string cls,string title);
+    public static IntPtr Popup(uint process) {
+        IntPtr h = IntPtr.Zero;
+        uint id;
+        while((h=FindWindowExW(IntPtr.Zero,h,"#32768",null))!=IntPtr.Zero){
+            GetWindowThreadProcessId(h,out id);
+            if(id==process && IsWindowVisible(h)) return h;
+        }
+        return IntPtr.Zero;
+    }
     public static IntPtr Dialog(uint process) {
         IntPtr h = IntPtr.Zero;
         uint id;
@@ -53,7 +62,8 @@ public static class CirrioVisualNative {
     [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref System.Drawing.Point p, uint n);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
-    public static void ClickContent(IntPtr parent, int x, int y) {
+    public static void ClickContent(IntPtr parent, int x, int y) { PressContent(parent,x,y,false); }
+    public static void PressContent(IntPtr parent,int x,int y,bool right){
         var p = new System.Drawing.Point(x,y+106);
         var h = ChildWindowFromPointEx(parent,p,7);
         if(h == IntPtr.Zero || h == parent) throw new Exception("View not found");
@@ -69,8 +79,8 @@ public static class CirrioVisualNative {
         }
         IntPtr packed = (IntPtr)((p.Y<<16)|p.X);
         PostMessageW(h,512,IntPtr.Zero,packed);
-        PostMessageW(h,513,(IntPtr)1,packed);
-        PostMessageW(h,514,IntPtr.Zero,packed);
+        PostMessageW(h,right ? 516u:513u,(IntPtr)(right?2:1),packed);
+        PostMessageW(h,right ? 517u:514u,IntPtr.Zero,packed);
     }
     public static string Text(IntPtr h) {
         var text = new System.Text.StringBuilder(4096);
@@ -594,6 +604,9 @@ try {
     Start-Core "$base/storage?set"
     Wait-Until {(Read-Control 200) -eq 'Clean'} 'Normal profile unexpectedly has test storage'
     $edit = [CirrioVisualNative]::GetDlgItem($window,110)
+    # Enter the normal editing state before typing, as Ctrl+L does.
+    # Otherwise navigation events can replace text in an unfocused field.
+    [void][CirrioVisualNative]::SendMessageW($window,273,[IntPtr]115,[IntPtr]::Zero)
     [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,'')
     foreach($key in 'g','i','t'){[void][CirrioVisualNative]::SendMessageW($edit,258,[IntPtr]([int][char]$key),[IntPtr]::Zero)}
     if((Read-Control 110) -ne 'github.com/'){throw "Address completion failed $(Read-Control 110)"}
@@ -623,6 +636,17 @@ try {
     Close-Core
     if(!$guard.WaitForExit(9000) -or $guard.ExitCode){throw 'Private launcher error'}
     if((Test-Path $temporary) -or (Get-FileHash "$coreRoot/history.json").Hash -ne $savedHistory){throw 'Private cleanup failed'}
+    # Kill only the worker owned by our short-lived launcher in the test profile.
+    Start-Core '--private'
+    Wait-Internal new 200
+    $temporary="$profile/Cirrio/Private-$($guard.Id)"
+    if(!(Test-Path "$temporary/Session/CEF")){throw 'Wrong private profile'}
+    $worker=Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
+    if($worker.ParentProcessId -ne $guard.Id -or !$worker.CommandLine.Contains('--private-session')){throw 'Wrong private worker'}
+    $process.Kill()
+    if(!$process.WaitForExit(6000) -or !$guard.WaitForExit(12000)){throw 'Failed to stop private test worker'}
+    if((Test-Path $temporary) -or (Get-FileHash "$coreRoot/history.json").Hash -ne $savedHistory){throw 'Private crash cleanup failed'}
+    Write-Output 'Private worker crash cleanup verified'
     if(Test-Path "$coreRoot/threats.txt"){
         [IO.File]::AppendAllText("$coreRoot/threats.txt",([Environment]::NewLine + "cirrio-protection-test.invalid" + [Environment]::NewLine))
     }

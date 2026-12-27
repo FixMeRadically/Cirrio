@@ -13,6 +13,7 @@ use std::{
 };
 use url::Url;
 use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+mod context_menu;
 mod handlers;
 pub(super) use handlers::permission_label;
 mod runtime;
@@ -41,6 +42,7 @@ struct Queue {
     dir: RefCell<PathBuf>,
     ask: Cell<bool>,
     https_only: Cell<bool>,
+    provider: Cell<&'static str>,
     blocked: RefCell<Vec<(TabId, String)>>,
     current: Cell<Option<TabId>>,
     recent: RefCell<Vec<(String, String)>>,
@@ -50,6 +52,7 @@ struct Queue {
     names: RefCell<BTreeMap<u32, PathBuf>>,
     permissions: RefCell<BTreeMap<String, bool>>,
     permissions_changed: Cell<bool>,
+    ask_each_time: Cell<bool>,
 }
 impl Queue {
     fn store_permissions(&self) -> Result<()> {
@@ -244,6 +247,9 @@ impl ChromiumEngine {
             }
             self.cookies = Some(settings.block_third_party);
         }
+        super::menu::configure(settings);
+        self.queue.ask_each_time.set(settings.ask_each_time);
+        self.queue.provider.set(settings.search_engine);
         self.queue.ask.set(settings.ask);
         self.queue.https_only.set(settings.https_only);
         self.queue.dir.replace(
@@ -264,7 +270,7 @@ impl ChromiumEngine {
         self.queue.permissions.borrow_mut().remove(key);
         self.queue.store_permissions()
     }
-    pub(super) fn cancel(&mut self, id: &str) -> Result<()> {
+    pub(super) fn control_download(&mut self, id: &str, action: &str) -> Result<()> {
         let cb = self
             .queue
             .callbacks
@@ -272,7 +278,12 @@ impl ChromiumEngine {
             .get(id)
             .cloned()
             .ok_or(EngineError::Unavailable)?;
-        cb.cancel();
+        match action {
+            "pause" => cb.pause(),
+            "resume" => cb.resume(),
+            "cancel" => cb.cancel(),
+            _ => return Err(EngineError::Unavailable),
+        }
         Ok(())
     }
     pub fn begin_close(&self) {
