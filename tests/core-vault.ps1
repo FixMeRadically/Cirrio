@@ -8,7 +8,8 @@ $profile=Join-Path $PWD (".local\vault-test-"+[guid]::NewGuid())
 New-Item $profile -ItemType Directory|Out-Null
 $bin=Join-Path $profile 'app'
 Copy-Item dist/Core $bin -Recurse
-Copy-Item target/release/cirrio.dll (Join-Path $bin 'Cirrio.dll') -Force
+$targetDir=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{'target'}
+Copy-Item (Join-Path $targetDir 'release/cirrio.dll') (Join-Path $bin 'Cirrio.dll') -Force
 . "$PSScriptRoot/core-ui-visual.ps1" -WindowHelpersOnly -Executable (Join-Path $bin 'Cirrio.exe')
 Add-Type @"
 using System;

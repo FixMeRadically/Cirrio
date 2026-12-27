@@ -3,7 +3,8 @@
 ## 27 декабря 2026 года
 
 - В [PR №2](https://github.com/FixMeRadically/Cirrio/pull/2) обновлена зависимость zip в исходниках старой main с 6.0.0 до 9.10.1. GitHub подтвердил исправление четырёх предупреждений Dependabot. Выпущенные ранее установщики не изменились. В Core этой зависимости нет.
-- Для core включены обязательное одобрение другим участником и проверки GitHub Actions. Включён [закрытый приём сообщений](https://github.com/FixMeRadically/Cirrio/security/advisories/new).
+- Для слияния в `core` нужны PR и шесть проверок GitHub Actions. Обязательное одобрение вторым участником снято. Включён [закрытый приём сообщений](https://github.com/FixMeRadically/Cirrio/security/advisories/new).
+- В [0.3.15, PR №3](https://github.com/FixMeRadically/Cirrio/pull/3) отключён журнал CEF и добавлен откат прерванного восстановления профиля. Новые копии исключают заметки и адреса с параметрами или фрагментами. Старые копии остаются без изменений. Храни их в защищённом месте.
 - В [0.3.14](https://github.com/FixMeRadically/Cirrio/releases/tag/v0.3.14) уточнены правила доступа к камере и микрофону, проверки форм и обработка прерванных загрузок. [Границы проверки](https://github.com/FixMeRadically/Cirrio/blob/v0.3.14/docs/SECURITY-0.3.14.md).
 
 ## Как вести журнал

@@ -113,6 +113,38 @@ pub(super) fn recover(root: &Path) -> io::Result<()> {
 }
 
 impl Profile {
+    // Expose the backup under its final name only after every file is durable.
+    pub(super) fn publish_backup(&self, parent: &Path, stamp: u128) -> io::Result<()> {
+        use io::Write;
+        let target = parent.join(format!("Cirrio-profile-backup-{stamp}"));
+        let stage = parent.join(format!(
+            ".cirrio-backup-{stamp}-{}.partial",
+            std::process::id()
+        ));
+        fs::create_dir(&stage)?;
+        let mut created = Vec::new();
+        let result = (|| {
+            for (name, data) in self.export_records() {
+                let path = stage.join(name);
+                let mut file = fs::File::create_new(&path)?;
+                created.push(path);
+                file.write_all(&serde_json::to_vec_pretty(&data)?)?;
+                file.sync_all()?;
+            }
+            if target.try_exists()? {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(&stage, target)
+        })();
+        if result.is_err() && regular(&stage) {
+            for file in created {
+                let _ = fs::remove_file(file);
+            }
+            let _ = fs::remove_dir(stage);
+        }
+        result
+    }
+
     pub(super) fn export_records(&self) -> [(&'static str, Value); 4] {
         let settings = self.settings.value();
         let mut prefs = json!({});
@@ -182,7 +214,12 @@ impl Profile {
     }
 
     fn prepare_transfer(&self, dir: &Path) -> Result<Transfer, &'static str> {
-        if !local_directory(dir) || !regular(dir) {
+        if !local_directory(dir)
+            || !regular(dir)
+            || dir
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("partial"))
+        {
             return Err(INVALID);
         }
         if self.items.iter().any(|d| d["state"] == "inProgress") {
@@ -342,6 +379,34 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backup_collision_preserves_existing_copy_and_cleans_stage() {
+        let root = env::temp_dir().join(format!(
+            "cirrio-backup-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut profile = Profile::open(&root.join("from")).unwrap();
+        profile.settings.dark_mode = false;
+        profile.publish_backup(&root, 1).unwrap();
+        let first = root.join("Cirrio-profile-backup-1");
+        assert_eq!(fs::read_dir(&first).unwrap().count(), 4);
+        profile.settings.dark_mode = true;
+        assert_eq!(
+            profile.publish_backup(&root, 1).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        assert!(!profile.prepare_transfer(&first).unwrap().settings.dark_mode);
+        let partial = root.join(".cirrio-backup-1-42.partial");
+        fs::rename(first, &partial).unwrap();
+        assert!(profile.prepare_transfer(&partial).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn interrupted_transfer_recovers_before_open() {
         let root = env::temp_dir().join(format!(

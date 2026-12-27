@@ -1,5 +1,6 @@
 use super::super::{local_app_data, start, wide};
 use super::*;
+mod private;
 
 thread_local! {
     pub(super) static RELAUNCH: RefCell<Vec<Option<Url>>> = const { RefCell::new(Vec::new()) };
@@ -156,9 +157,6 @@ wrap_v8_handler! {
 }
 
 fn fail(message: &str) -> i32 {
-    if let Ok(dir) = local_app_data() {
-        let _ = std::fs::write(dir.join("Cirrio/CoreProfile/startup-error.txt"), message);
-    }
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -171,7 +169,7 @@ fn fail(message: &str) -> i32 {
 }
 
 // CEF can terminate the main process during shutdown, while files are still
-// locked. Only the launcher owns (and deletes) the directory it just created.
+// locked. Clean up after exit, or on a later launch if both processes die.
 fn launch_private() -> std::io::Result<i32> {
     let id = std::process::id();
     let base = local_app_data()
@@ -179,13 +177,15 @@ fn launch_private() -> std::io::Result<i32> {
         .join("Cirrio");
     let path = base.join(format!("Private-{id}"));
     std::fs::create_dir_all(&base)?;
-    std::fs::create_dir(&path)?;
+    private::sweep(&base);
+    let lease = private::create(&path)?;
     let result = std::process::Command::new(std::env::current_exe()?)
         .arg("--private-session")
         .env("CIRRIO_PRIVATE_OWNER", id.to_string())
         .status();
+    drop(lease);
     for _ in 0..50 {
-        if std::fs::remove_dir_all(&path).is_ok() || !path.try_exists()? {
+        if private::clean(&path).is_ok() || !path.try_exists()? {
             return result.map(|s| s.code().unwrap_or(1));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -224,13 +224,15 @@ extern "C" fn RunWinMain(
     let Ok(profile) = super::super::profile_root() else {
         return fail("Нет каталога для профиля");
     };
-    // Refuse to reuse a directory left after an interrupted private process.
-    if private
-        && (std::fs::create_dir_all(data.join("Cirrio")).is_err()
-            || std::fs::create_dir(&profile).is_err())
-    {
-        return fail("Не удалось создать отдельный временный профиль");
-    }
+    let _private_lease = if private {
+        match private::worker(&profile) {
+            Ok(lease) => Some(lease),
+            Err(_) => return fail("Не удалось создать отдельный временный профиль"),
+        }
+    } else {
+        private::sweep(&data.join("Cirrio"));
+        None
+    };
     let root = profile.join("CEF");
     if let Err(e) = std::fs::create_dir_all(&root) {
         return fail(&e.to_string());
