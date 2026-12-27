@@ -31,13 +31,15 @@ The offline installer test runs the visual suite in a temporary profile after ch
 
 В 0.3.11 появились редактор модулей, нейтральная тёмная тема, отрисовка главного меню, перезагрузка без кеша и групповое закрытие вкладок. Окно учитывает рабочую область монитора. Три последних фоновых представления сохраняются под активным до 45 секунд. Перед подписанием манифеста команда `npm run sign` сверяет Chromium с индексом CEF.
 
-В 0.3.13 унифицированы меню Cirrio, добавлены поиск по настройкам, разовые разрешения, проверка типов загружаемых файлов и управление текущими загрузками. Для проверки реальных меню и загрузок используй `tests/core-menus.ps1`. Ключ `-Upgrade` в `tests/core-install.ps1` проверяет обновление с 0.3.11. [Проверки и ограничения выпуска](SECURITY-0.3.13.md).
+В 0.3.12 унифицированы меню Cirrio, добавлены поиск по настройкам, разовые разрешения, проверка типов загружаемых файлов и управление текущими загрузками. Для проверки реальных меню и загрузок используй `tests/core-menus.ps1`. Ключ `-Upgrade` в `tests/core-install.ps1` проверяет обновление с 0.3.12. [Проверки и ограничения выпуска](SECURITY-0.3.13.md).
+
+В 0.3.13 добавлены импорт закладок, резервная копия, повтор загрузок по HTTPS и проверка заполнения видимых полей. Статус проверок и оставшиеся пункты 2–6 записаны в [отчёте](SECURITY-0.3.13.md).
 
 Официальный индекс CEF сейчас показывает 158.0.7 с Chromium 158.0.8127.108 как последнюю стабильную Windows x64 сборку. Добавлен `npm run cef:check`, который возвращает ошибку, если в стабильном канале CEF появился более новый Chromium. Beta 160 не включается без обновления bindings и полного прогона.
 
 Переход на Chromium 159 или новее блокируется отсутствием стабильного Windows x64 CEF с таким Chromium. CEF 160 Beta запускается изолированно, но не используется в установщике до появления стабильного CEF и обновления bindings.
 
-Remaining work includes a clean Windows VM, expanded DPI and resize coverage, independent permissions and sandbox review, download cancellation tests and a supported Chromium update path. The signed updater now verifies releases, but its automatic bootstrap hook is still pending. A restart reloads URLs. The session file does not preserve form values or
+Remaining work includes a clean Windows VM, expanded DPI and resize coverage, independent permissions and sandbox review and a supported Chromium update path. The signed updater now verifies releases, but its automatic bootstrap hook is still pending. A restart reloads URLs. The session file does not preserve form values or
 previous navigation entries.
 
 The first Core build is complete when a clean profile can do all of the

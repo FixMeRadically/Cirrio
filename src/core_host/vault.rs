@@ -61,7 +61,7 @@ fn transform(input: &[u8], origin: &str, protect: bool) -> Result<Vec<u8>> {
     }
 }
 fn entries(root: &Path) -> Result<BTreeMap<String, String>> {
-    match fs::read(root.join("vault.json")) {
+    match profile::read_limited(&root.join("vault.json"), 64 * 1024 * 1024) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| ERROR),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(_) => Err(ERROR),

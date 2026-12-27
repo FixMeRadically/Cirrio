@@ -63,6 +63,25 @@ try {
     $output="$profile/Cirrio/CoreProfile/Downloads/slow.txt"
     if ((Get-Item $output).Length -ne 2621440 -or (Get-FileHash $output).Hash -ne '97317f60f2d6e560686967df058dee216d3c36d0bad4a61388583bb782d97fa3'){throw 'Partial transfer'}
     Write-Output 'Hard reload, download pause and resume verified'
+    Close-Core
+    Start-Core "$base/one"
+    Wait-Page one First
+    Invoke-Page slow
+    Wait-Until { (Get-Content $downloads -Raw|ConvertFrom-Json)[0].state -eq 'inProgress' } 'Missing second transfer'
+    Invoke-Click 114
+    Wait-Internal downloads 200
+    Start-Sleep -Milliseconds 900
+    [void][CirrioVisualNative]::GetClientRect($window,[ref]$bounds)
+    $d=[CirrioVisualNative]::GetDpiForWindow($window) / 96.0
+    [CirrioVisualNative]::ClickContent($window,[int]($bounds.Right/2+332*$d),[int](($bounds.Bottom-106)*0.07+274*$d))
+    Wait-Until { (Get-Content $downloads -Raw|ConvertFrom-Json)[0].state -eq 'canceled' } 'Download was not canceled'
+    Close-Core
+    $items=Get-Content $downloads -Raw|ConvertFrom-Json
+    if ($items[0].url -or $items[1].state -ne 'completed' -or
+        (Get-FileHash $output).Hash -ne '97317f60f2d6e560686967df058dee216d3c36d0bad4a61388583bb782d97fa3') {
+        throw 'Cancellation leaked an HTTP retry link or damaged the original file'
+    }
+    Write-Output 'Canceled duplicate download, preserved original and excluded HTTP retry'
 } finally {
     if($window){[void][CirrioVisualNative]::PostMessageW($window,31,[IntPtr]::Zero,[IntPtr]::Zero)}
     if($fixture -and !$fixture.HasExited){$fixture.Kill();$fixture.WaitForExit()}

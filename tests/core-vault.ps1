@@ -29,6 +29,21 @@ public static class TestForm {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr item,StringBuilder name,int n);
     [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr item,int index);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr hwnd,uint msg,IntPtr size,StringBuilder value);
+    public static bool FocusWarning(IntPtr dlg) {
+        bool found=false;
+        EnumChildWindows(dlg,delegate(IntPtr item,IntPtr data){
+            var name=new StringBuilder(100);
+            GetClassNameW(item,name,100);
+            if(name.ToString()=="Static" && IsWindowVisible(item)){
+                var text=new StringBuilder(256);
+                SendMessageW(item,13,(IntPtr)text.Capacity,text);
+                if(text.ToString().Contains("\u0412\u0435\u0440\u043d\u0438\u0441\u044c \u0432 \u043e\u043a\u043d\u043e Cirrio")) found=true;
+            }
+            return true;
+        },IntPtr.Zero);
+        return found;
+    }
     public static IntPtr[] Fields(IntPtr dlg) {
         IntPtr[] fields=new IntPtr[2];
         EnumChildWindows(dlg,delegate(IntPtr item,IntPtr data){
@@ -54,10 +69,9 @@ function Answer([int]$Id) {
         [uint32]$ownerId=0
         [void][CirrioVisualNative]::GetWindowThreadProcessId($front,[ref]$ownerId)
         Write-Output "Expected test dialog $dlg. Foreground null=$($front -eq [IntPtr]::Zero) testProcess=$($ownerId -eq $process.Id) ownerWindow=$($front -eq $window)"
-        if ($RequireInteractive) { throw 'Confirmation not in foreground' }
         $script:interactive=$false
-        Write-Output 'Interactive fill skipped because this session cannot foreground native dialogs'
-        return
+        # Send only to the fixture's own confirmation. Background approval must
+        # produce a warning, with no change to the synthetic form.
     }
     $button=[CirrioVisualNative]::GetDlgItem($dlg,$Id)
     if($button -eq [IntPtr]::Zero){
@@ -118,7 +132,17 @@ try {
         if((Read-Control 200) -ne 'VaultFixture'){throw 'Login filled after cancel'}
         Invoke-Vault 146
         Answer 6
-        if (!$script:interactive) { break }
+        if (!$script:interactive) {
+            Wait-Until { $script:dlg=[CirrioVisualNative]::Dialog($process.Id);$dlg -ne [IntPtr]::Zero } 'Missing denial for background fill'
+            if (![TestForm]::FocusWarning($dlg)) { throw 'Unexpected warning after background fill attempt' }
+            Answer 2
+            Start-Sleep -Milliseconds 500
+            if ((Read-Control 200) -ne 'VaultFixture') {throw 'Background form received data'}
+            Write-Output "Background fill rejected for fixture $account. Foreground sign-in not tested."
+            if ($RequireInteractive) { throw 'Confirmation not in foreground' }
+            $script:interactive=$true
+            continue
+        }
         Start-Sleep -Milliseconds 700
         if ((Read-Control 200) -ne 'Filled'){
             $popup=[CirrioVisualNative]::Dialog($process.Id)

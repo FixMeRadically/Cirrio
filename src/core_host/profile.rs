@@ -257,16 +257,53 @@ impl Settings {
     }
 }
 
+pub(super) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    use io::Read;
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
 fn read(path: &Path) -> Value {
-    fs::read(path)
+    read_limited(path, 64 * 1024 * 1024)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
 pub(super) fn save(path: &Path, data: &Value) -> io::Result<()> {
-    let tmp = path.with_extension("json.part");
-    fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
-    fs::rename(tmp, path)
+    use io::Write;
+    let bytes = serde_json::to_vec_pretty(data)?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let tmp = path.with_extension(format!("json.{}.part", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        if matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("vault.json" | "permissions.json")
+        ) {
+            file.sync_all()?;
+        }
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+pub(super) fn retry_url(raw: &str) -> Option<Url> {
+    cirrio::web(raw).filter(|url| url.scheme() == "https" && super::protection::persistable(url))
 }
 
 fn local_directory(path: &Path) -> bool {
@@ -310,6 +347,13 @@ impl Profile {
             .unwrap_or_default();
         items.retain(|d| d["guid"].is_string() && d["name"].is_string());
         for item in &mut items {
+            if !item["url"]
+                .as_str()
+                .and_then(retry_url)
+                .is_some_and(|url| item["source"] == url.origin().ascii_serialization())
+            {
+                item["url"] = Value::Null;
+            }
             if item["state"] == "inProgress" {
                 item["paused"] = json!(false);
                 item["state"] = json!("interrupted");
@@ -528,10 +572,10 @@ impl Profile {
     }
 
     pub fn import_bookmarks(&mut self, path: &Path) -> Result<usize, &'static str> {
-        let bytes = fs::read(path).map_err(|_| "Не удалось прочитать файл закладок")?;
-        if bytes.len() > 8 * 1024 * 1024 {
-            return Err("Файл закладок слишком большой");
-        }
+        let bytes = read_limited(path, 8 * 1024 * 1024).map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidData => "Выбери обычный файл закладок до 8 МБ",
+            _ => "Не удалось прочитать файл закладок",
+        })?;
         let text =
             std::str::from_utf8(&bytes).map_err(|_| "Файл закладок имеет неверную кодировку")?;
         let mut imported = Vec::new();
@@ -571,18 +615,21 @@ impl Profile {
             .as_secs();
         let target = parent.join(format!("Cirrio-profile-backup-{stamp}"));
         fs::create_dir(&target).map_err(|_| "Не удалось создать папку резервной копии")?;
-        for name in [
-            "settings.json",
-            "favorites.json",
-            "history.json",
-            "downloads.json",
-            "permissions.json",
-        ] {
-            let source = self.root.join(name);
-            if source.is_file() {
-                fs::copy(source, target.join(name))
-                    .map_err(|_| "Не удалось скопировать профиль")?;
+        // Export the effective profile, never raw copies of grants or vault files.
+        let mut downloads = self.items.clone();
+        for item in &mut downloads {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("url");
+                fields.remove("path");
             }
+        }
+        for (name, data) in [
+            ("settings.json", self.settings.value()),
+            ("favorites.json", json!(self.links)),
+            ("history.json", json!(self.recent)),
+            ("downloads.json", json!(downloads)),
+        ] {
+            save(&target.join(name), &data).map_err(|_| "Не удалось скопировать профиль")?;
         }
         Ok(())
     }
@@ -642,8 +689,7 @@ impl Profile {
                 .as_secs();
             let url = event["url"]
                 .as_str()
-                .and_then(cirrio::web)
-                .filter(super::protection::persistable)
+                .and_then(retry_url)
                 .map(|u| u.to_string());
             self.items.insert(0,json!({"guid":guid,"name":name,"source":source,"url":url,"time":time,"received":0,"total":0,"state":"inProgress"}));
             self.store();
@@ -918,7 +964,10 @@ impl Profile {
             let url = self
                 .items
                 .iter()
-                .find(|d| d["guid"] == id)
+                .find(|d| {
+                    d["guid"] == id
+                        && matches!(d["state"].as_str(), Some("interrupted" | "canceled"))
+                })
                 .and_then(|d| d["url"].as_str())
                 .ok_or("У этой загрузки нет безопасного адреса")?;
             engine
@@ -982,6 +1031,54 @@ mod tests {
         ] {
             assert_eq!(Panel::identify(&Url::parse(value).unwrap()), None);
         }
+    }
+
+    #[test]
+    fn interrupted_downloads_and_backup_exclude_sensitive_data() {
+        let root = env::temp_dir().join(format!(
+            "cirrio-recovery-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        for file in ["vault.json", "permissions.json"] {
+            fs::write(root.join(file), b"private").unwrap();
+        }
+        let rows: Vec<_> = ["https://a.test/file","http://a.test/file","https://a.test/?code=one","https://b.test/file"]
+            .into_iter().enumerate().map(|(i,url)|json!({"state":"inProgress","paused":true,"guid":i.to_string(),"name":"a.txt","url":url,"source":"https://a.test","path":"local-file"})).collect();
+        save(&root.join("downloads.json"), &json!(rows)).unwrap();
+        assert!(read_limited(&root.join("downloads.json"), 4).is_err());
+        let profile = Profile::open(&root).unwrap();
+        assert_eq!(profile.items[0]["url"], "https://a.test/file");
+        assert!(profile.items[1..].iter().all(|d| d["url"].is_null()));
+        assert!(profile
+            .items
+            .iter()
+            .all(|d| d["state"] == "interrupted" && d["paused"] == false));
+        profile.backup_to(&root).unwrap();
+        let backup = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .find(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("Cirrio-profile-backup-")
+            })
+            .unwrap()
+            .path();
+        assert!(!backup.join("vault.json").exists() && !backup.join("permissions.json").exists());
+        let exported = read(&backup.join("downloads.json"));
+        assert_eq!(exported.as_array().unwrap().len(), 4);
+        assert!(exported
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d.get("url").is_none() && d.get("path").is_none()));
+        assert_eq!(fs::read(root.join("vault.json")).unwrap(), b"private");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

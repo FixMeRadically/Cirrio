@@ -46,10 +46,26 @@ Set-CirrioSignature "$stage\Cirrio.dll"
 Set-CirrioSignature "$stage\CirrioUpdate.exe"
 if (!$Installer) {return}
 $runtime | Where-Object { $_ -notin 'CREDITS.html','vk_swiftshader_icd.json' } | ForEach-Object { 'File "..\dist\Core\'+$_+'"' } | Set-Content dist/runtime.nsh -Encoding Ascii
-$compiler=(Get-ChildItem "$PSScriptRoot/../.local/nsis-3.11/nsis-3.11/Bin/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-if (!$compiler) { $compiler=(Get-Command makensis.exe -ErrorAction SilentlyContinue).Source }
-if (!$compiler) { $compiler=(Get-ChildItem "$env:USERPROFILE/AppData/Local/electron-builder/Cache/nsis-*/nsis-3.*/makensis.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
-if (!$compiler) {throw 'NSIS 3 is required'}
-& $compiler /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" /DOFFLINE /DSUFFIX=-offline scripts/setup.nsi
-if ($LASTEXITCODE) {throw 'Failed to build installer'}
-Set-CirrioSignature "$PWD\dist\Cirrio-$version-offline.exe"
+# Probe the command-line compiler before packaging. The Windows loader may
+# reject 32-bit tools in a restricted build session before NSIS reads the script.
+$candidates=@(
+    "$PSScriptRoot/../.local/nsis-3.11/nsis-3.11/Bin/makensis.exe"
+    (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+    (Get-ChildItem "$env:USERPROFILE/AppData/Local/electron-builder/Cache/nsis-*/nsis-3.*/Bin/makensis.exe" -ErrorAction SilentlyContinue).FullName
+)
+$compiler=$null
+foreach ($candidate in $candidates) {
+    if (!$candidate -or !(Test-Path -LiteralPath $candidate -PathType Leaf)) {continue}
+    try {
+        $info = & $candidate /VERSION
+        if (!$LASTEXITCODE -and $info -match '^v3\.') { $compiler=$candidate; break }
+    } catch { Write-Warning $_.Exception.Message }
+}
+if (!$compiler) {throw 'Cannot launch NSIS 3. Run the build in a Windows session with working x86 support.'}
+Write-Output "Packaging with NSIS $info"
+$suffix="-offline-$PID"
+$pending="$PWD\dist\Cirrio-$version$suffix.exe"
+& $compiler /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" /DOFFLINE "/DSUFFIX=$suffix" scripts/setup.nsi
+if ($LASTEXITCODE -or !(Test-Path -LiteralPath $pending)) {throw 'Failed to build installer'}
+Set-CirrioSignature $pending
+Move-Item -LiteralPath $pending -Destination "$PWD\dist\Cirrio-$version-offline.exe" -Force

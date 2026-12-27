@@ -1,3 +1,4 @@
+param([string]$Executable = "$PSScriptRoot\..\dist\Core\Cirrio.exe")
 $ErrorActionPreference='Stop'
 Add-Type @"
 using System;
@@ -31,7 +32,7 @@ public static class CirrioToken {
 $profile=Join-Path $PWD (".local\cef-sandbox-"+[guid]::NewGuid())
 New-Item $profile -ItemType Directory | Out-Null
 $psi=[Diagnostics.ProcessStartInfo]::new()
-$psi.FileName=(Resolve-Path "$PSScriptRoot\..\dist\Core\Cirrio.exe").Path
+$psi.FileName=(Resolve-Path -LiteralPath $Executable).Path
 $psi.UseShellExecute=$false
 $psi.EnvironmentVariables['LOCALAPPDATA']=$profile
 $p=[Diagnostics.Process]::Start($psi)
@@ -46,7 +47,12 @@ try {
  } until (($renderers.Count -gt 0 -and $gpu.Count -gt 0 -and $p.MainWindowTitle -eq 'Cirrio') -or [DateTime]::UtcNow -gt $until)
  if(!$renderers.Count){throw 'Renderer did not start'}
  if(!$gpu.Count){throw 'GPU process did not start'}
+ $unsafe='--(no-sandbox|disable-gpu-sandbox|single-process|disable-web-security|disable-site-isolation-trials|ignore-certificate-errors|remote-debugging-(port|pipe))(\s|=|$)'
+ if($children.CommandLine -match $unsafe){throw 'Unsafe child process flags'}
  foreach($g in $gpu) {
+  $level=[CirrioToken]::Integrity($g.ProcessId)
+  "GPU integrity=$level"
+  if($level -gt 4096){throw 'Unexpected GPU integrity'}
   if($g.ExecutablePath -ne $psi.FileName -or $g.CommandLine -match '--(no-sandbox|disable-gpu-sandbox|disable-gpu|single-process)(\s|=|$)'){throw 'GPU process or flags invalid'}
  }
  foreach($r in $renderers) {

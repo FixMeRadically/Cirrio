@@ -19,11 +19,17 @@ try {
     $proc = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -Wait -ArgumentList @('/S','/IsolatedTest',('/D='+$testDir))
     if ($proc.ExitCode -ne 0) {throw "Setup failed with code $($proc.ExitCode)"}
     if ($before -ne (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion) {throw 'Main installation changed'}
-    foreach ($name in 'Cirrio.exe','Cirrio.dll','CirrioUpdate.exe','libcef.dll','LICENSE.cef.txt','CREDITS.html','locales\ru.pak') {
-        if ((Get-FileHash "$target\$name").Hash -ne (Get-FileHash "$root\dist\Core\$name").Hash) {throw "Installed file mismatch: $name"}
+    foreach ($file in Get-ChildItem -LiteralPath "$root\dist\Core" -File -Recurse) {
+        $name=$file.FullName.Substring("$root\dist\Core\".Length)
+        if ($name -in 'archive.json','debug.log') {
+            if (Test-Path -LiteralPath "$target\$name") {throw "Unexpected development file: $name"}
+            continue
+        }
+        if ((Get-FileHash -LiteralPath "$target\$name").Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {throw "Installed file mismatch: $name"}
     }
     if (Get-ChildItem -LiteralPath $target -Filter chrome.exe -Recurse) {throw 'Unexpected external browser'}
     Write-Output "Isolated installation verified, registered version unchanged ($before)"
+    & "$PSScriptRoot\core-sandbox.ps1" -Executable "$target\Cirrio.exe"
     & "$PSScriptRoot\core-ui-visual.ps1" -Executable "$target\Cirrio.exe" -Https:$Https -Sites:$Sites -AfterParking:$Upgrade
 } finally {
     $resolved = (Resolve-Path -LiteralPath $testDir).Path

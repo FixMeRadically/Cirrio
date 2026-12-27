@@ -219,9 +219,11 @@ impl ChromiumEngine {
                 ..Default::default()
             }),
         };
-        if let Ok(data) = std::fs::read(prefs.root.join("permissions.json")) {
+        if let Ok(data) =
+            super::profile::read_limited(&prefs.root.join("permissions.json"), 64 * 1024 * 1024)
+        {
             if let Ok(mut values) = serde_json::from_slice::<BTreeMap<String, bool>>(&data) {
-                values.retain(|key, allow| !*allow || key.contains("|v2-"));
+                values.retain(|key, allow| handlers::valid_permission(key, *allow));
                 engine.queue.permissions.replace(values);
             }
         }
@@ -287,8 +289,8 @@ impl ChromiumEngine {
         Ok(())
     }
     pub(super) fn retry_download(&self, raw_url: &str) -> Result<()> {
-        let url = cirrio::web(raw_url)
-            .filter(super::protection::persistable)
+        let url = super::profile::retry_url(raw_url)
+            .filter(|url| self.queue.allow.get() && !super::protection::blocked(url))
             .ok_or(EngineError::NavigationFailed(
                 "Безопасный адрес недоступен".into(),
             ))?;

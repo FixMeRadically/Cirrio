@@ -25,6 +25,29 @@ pub(crate) fn permission_label(bits: u32, kind: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+pub(super) fn valid_permission(key: &str, allowed: bool) -> bool {
+    let mut fields = key.split('|');
+    let (Some(site), Some(kind), Some(mask), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    let Some(url) = cirrio::web(site) else {
+        return false;
+    };
+    if url.scheme() != "https" || url.origin().ascii_serialization() != site {
+        return false;
+    }
+    let kind = match kind.strip_prefix("v2-") {
+        Some(k) => k,
+        None if !allowed => kind,
+        _ => return false,
+    };
+    matches!(kind, "site" | "media")
+        && mask
+            .parse::<u32>()
+            .is_ok_and(|bits| bits.to_string() == mask && permission_label(bits, kind).is_some())
+}
 fn remembered(value: Option<bool>, once: bool) -> Option<bool> {
     value.filter(|granted| !granted || !once)
 }
@@ -38,7 +61,7 @@ fn ask_permission(
     let Some(label) = permission_label(bits, kind) else {
         return false;
     };
-    if ctx.queue.current.get() != Some(ctx.id) {
+    if ctx.queue.current.get() != Some(ctx.id) || unsafe { GetForegroundWindow() } != ctx.window {
         return false;
     }
     let Some(top) = browser
@@ -92,6 +115,7 @@ fn ask_permission(
     };
     // The modal dialog can pump navigation events and tab changes.
     if ctx.queue.current.get() != Some(ctx.id)
+        || unsafe { GetForegroundWindow() } != ctx.window
         || browser
             .and_then(|b| b.main_frame())
             .and_then(|f| cirrio::web(&string(f.url())))
@@ -747,6 +771,28 @@ mod tests {
         assert!(risky(Path::new("document.RDP")));
         assert!(risky_mime("APPLICATION/X-MSDOWNLOAD; foo=bar"));
         assert!(!risky_mime("text/plain; charset=utf-8"));
+    }
+    #[test]
+    fn permission_store_rejects_noncanonical_grants() {
+        let mic = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw();
+        assert!(valid_permission(
+            &format!("https://a.test:8080|v2-media|{mic}"),
+            true
+        ));
+        assert!(valid_permission(
+            &format!("https://a.test|media|{mic}"),
+            false
+        ));
+        for key in [
+            "https://a.test|media|1",
+            "https://a.test|v2-other|1",
+            "https://a.test|v2-media|1|extra",
+            "https://a.test/path|v2-media|1",
+            "http://a.test|v2-media|1",
+            "https://a.test|v2-media|4294967295",
+        ] {
+            assert!(!valid_permission(key, true));
+        }
     }
     #[test]
     fn one_shot_permissions_do_not_replay_grants() {

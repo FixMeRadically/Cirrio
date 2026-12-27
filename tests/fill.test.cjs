@@ -12,18 +12,26 @@ function attempt(options = {}) {
       this.isConnected = true
     }
     set value(value) { this.text = value }
+    checkVisibility(opts) { return !opts.opacityProperty || !this.transparent }
+    getBoundingClientRect() {
+      const left = this.outside ? -200 : 10
+      return {left, right:left+100, top:10, bottom:42}
+    }
     closest() { return null }
     hasAttribute(attr) { return options.override === attr }
     dispatchEvent() { if (this === name) options.mutate?.(password) }
   }
   const name = new Field('email')
   const password = new Field('password')
+  password.transparent = options.transparent
+  password.outside = options.outside
+  name.autocomplete = options.nameHint || 'username'
   password.form = {method: options.method || "post", action: options.action || origin, elements: [name,password]}
   password.autocomplete = options.autocomplete
   const window = {}
   const fill = script.runInNewContext({
     isSecureContext: !options.insecure, getComputedStyle: () => ({visibility: 'visible'}),
-    window, top: options.nested ? {} : window, location: {origin,href: origin+'/'},
+    window, innerWidth:800, innerHeight:600, top: options.nested ? {} : window, location: {origin,href: origin+'/'},
     document: {
       hasFocus: () => !options.hidden,
       querySelectorAll: () => options.multiple ? [password,password] : [password],
@@ -41,7 +49,13 @@ test('Заполнение только по подтверждённому ад
 })
 test('Проверка формы повторяется после события ввода логина', () => {
   for (const mutate of [
+    p => {p.transparent = true}, p => {p.outside = true},
     p => {p.type = 'text'}, p => {p.isConnected = false}, p => {p.form.method = 'get'},
     p => {p.form.action = 'https://other.example/'}, p => {p.readOnly = true},
   ]) assert.deepEqual(attempt({mutate}), [false,'test',undefined])
+})
+test('Скрытые пароли и поля одноразового кода не заполняются', () => {
+  for (const options of [{transparent:true},{outside:true},{autocomplete:'one-time-code'}])
+    assert.deepEqual(attempt(options), [false,undefined,undefined])
+  assert.deepEqual(attempt({nameHint:'one-time-code'}), [true,undefined,'synthetic'])
 })
