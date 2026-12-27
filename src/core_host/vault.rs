@@ -9,13 +9,9 @@ use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{Credentials::*, Cryptography::*},
 };
+use zeroize::{Zeroize, Zeroizing};
 type Result<T> = std::result::Result<T, &'static str>;
 const ERROR: &str = "Не удалось открыть хранилище паролей Windows";
-fn wipe<T: Default>(buf: &mut [T]) {
-    for item in buf {
-        unsafe { std::ptr::write_volatile(item, T::default()) }
-    }
-}
 fn transform(input: &[u8], origin: &str, protect: bool) -> Result<Vec<u8>> {
     if input.is_empty() || input.len() > 32768 {
         return Err(ERROR);
@@ -55,7 +51,7 @@ fn transform(input: &[u8], origin: &str, protect: bool) -> Result<Vec<u8>> {
         }
         let buf = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
         let copy = buf.to_vec();
-        wipe(buf);
+        buf.zeroize();
         LocalFree(out.pbData.cast());
         Ok(copy)
     }
@@ -66,6 +62,19 @@ fn entries(root: &Path) -> Result<BTreeMap<String, String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(_) => Err(ERROR),
     }
+}
+// A modal prompt pumps the Windows message loop. Don't restore deleted
+// credentials or release a value that was replaced while it was open.
+fn refreshed(
+    root: &Path,
+    origin: &str,
+    previous: Option<&String>,
+) -> Result<BTreeMap<String, String>> {
+    let current = entries(root)?;
+    if current.get(origin) != previous {
+        return Err("Запись изменилась. Повтори действие.");
+    }
+    Ok(current)
 }
 pub(super) fn origins(root: &Path) -> Vec<String> {
     entries(root).unwrap_or_default().into_keys().collect()
@@ -91,8 +100,8 @@ unsafe fn prompt(hwnd: HWND, origin: &str) -> Result<Option<Vec<u8>>> {
         pszCaptionText: caption.as_ptr(),
         hbmBanner: null_mut(),
     };
-    let mut login = [0u16; 514];
-    let mut pass = [0u16; 257];
+    let mut login = Zeroizing::new([0u16; 514]);
+    let mut pass = Zeroizing::new([0u16; 257]);
     let mut save = 0;
     let code = CredUIPromptForCredentialsW(
         &info,
@@ -108,29 +117,25 @@ unsafe fn prompt(hwnd: HWND, origin: &str) -> Result<Option<Vec<u8>>> {
             | CREDUI_FLAGS_GENERIC_CREDENTIALS
             | CREDUI_FLAGS_DO_NOT_PERSIST,
     );
-    let result = (|| {
-        if code == 1223 {
-            return Ok(None);
-        }
-        if code != 0 || login[0] == 0 || pass[0] == 0 {
-            return Err("Не удалось сохранить логин и пароль");
-        }
-        let read = |buf: &[u16]| {
-            String::from_utf16(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
-                .map_err(|_| ERROR)
-        };
-        let mut pair = [read(&login)?, read(&pass)?];
-        let mut encoded = serde_json::to_vec(&pair).map_err(|_| ERROR)?;
-        for part in &mut pair {
-            wipe(part.as_bytes_mut());
-        }
-        let result = transform(&encoded, origin, true);
-        wipe(&mut encoded);
-        result.map(Some)
-    })();
-    wipe(&mut login);
-    wipe(&mut pass);
-    result
+    if code == 1223 {
+        return Ok(None);
+    }
+    if code != 0 || login[0] == 0 || pass[0] == 0 {
+        return Err("Не удалось сохранить логин и пароль");
+    }
+    let read = |buf: &[u16]| {
+        String::from_utf16(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
+            .map_err(|_| ERROR)
+    };
+    let username = Zeroizing::new(read(&login[..])?);
+    let password = Zeroizing::new(read(&pass[..])?);
+    // Avoid intermediate plaintext allocations when JSON escapes characters.
+    let mut encoded = Zeroizing::new(Vec::with_capacity(
+        6 * (username.len() + password.len()) + 8,
+    ));
+    serde_json::to_writer(&mut *encoded, &[username.as_str(), password.as_str()])
+        .map_err(|_| ERROR)?;
+    transform(&encoded, origin, true).map(Some)
 }
 // No CoreState borrow survives a modal dialog, which pumps Win32 messages.
 pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
@@ -178,7 +183,7 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
     if !origin.starts_with("https://") {
         return Err("Пароли доступны только на HTTPS-сайтах");
     }
-    let mut all = entries(&root)?;
+    let all = entries(&root)?;
     if id == ID_SAVE_LOGIN {
         if all.contains_key(&origin) && !confirm("Заменить сохранённую пару логина и пароля?")
         {
@@ -189,6 +194,7 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
             if now != origin || cef::CefString::from(&frame.url()).to_string() != initial_url {
                 return Err("Адрес изменился");
             }
+            let mut all = refreshed(&root, &origin, all.get(&origin))?;
             all.insert(origin, STANDARD.encode(cipher));
             profile::save(&root.join("vault.json"), &json!(all)).map_err(|_| ERROR)?;
             if let Some(s) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut() {
@@ -217,6 +223,7 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
     if GetForegroundWindow() != hwnd {
         return Err("Вернись в окно Cirrio и повтори заполнение");
     }
+    refreshed(&root, &origin, Some(ciphertext))?;
     // The Windows confirmation takes focus from the document. Restore it
     // before IPC, retaining the renderer's independent focus check.
     frame
@@ -224,29 +231,56 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
         .and_then(|b| b.host())
         .ok_or(ERROR)?
         .set_focus(1);
-    let mut data = transform(
+    if ciphertext.len() > 43692 {
+        return Err(ERROR);
+    }
+    let data = Zeroizing::new(transform(
         &STANDARD.decode(ciphertext).map_err(|_| ERROR)?,
         &origin,
         false,
-    )?;
+    )?);
     // Do not embed credentials in executable source or put them on the clipboard.
-    let pair = serde_json::from_slice::<[String; 2]>(&data);
-    wipe(&mut data);
-    let mut pair = pair.map_err(|_| ERROR)?;
+    let pair = Zeroizing::new(serde_json::from_slice::<[String; 2]>(&data).map_err(|_| ERROR)?);
+    drop(data);
     let mut msg = cef::process_message_create(Some(&"Cirrio.Fill".into())).ok_or(ERROR)?;
     let args = msg.argument_list().ok_or(ERROR)?;
-    args.set_string(0, Some(&origin.as_str().into()));
-    args.set_string(3, Some(&initial_url.as_str().into()));
-    for (i, field) in pair.iter_mut().enumerate() {
-        args.set_string(i + 1, Some(&field.as_str().into()));
-        wipe(field.as_bytes_mut());
+    for (i, field) in [
+        origin.as_str(),
+        pair[0].as_str(),
+        pair[1].as_str(),
+        initial_url.as_str(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if args.set_string(i, Some(&field.into())) == 0 {
+            return Err(ERROR);
+        }
     }
+    drop(pair);
     frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modal_edits_preserve_unrelated_changes_and_refuse_stale_entries() {
+        use super::*;
+        let dir = env::temp_dir().join(format!("cirrio-modal-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("vault.json");
+        let site = "https://login.test";
+        let old = "old".to_owned();
+        profile::save(&path, &json!({site:"old","https://other.test":"new"})).unwrap();
+        assert_eq!(refreshed(&dir, site, Some(&old)).unwrap().len(), 2);
+        assert!(refreshed(&dir, site, None).is_err());
+        profile::save(&path, &json!({site:"replacement"})).unwrap();
+        assert!(refreshed(&dir, site, Some(&old)).is_err());
+        forget_all(&dir).unwrap();
+        assert!(refreshed(&dir, site, Some(&old)).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn two_saved_logins_survive_reopening_and_individual_removal() {
         use super::*;
