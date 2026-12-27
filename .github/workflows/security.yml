@@ -1,0 +1,52 @@
+name: Cirrio security checks
+
+on:
+  push:
+    branches: [core]
+  pull_request:
+    branches: [core]
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  rustsec:
+    name: RustSec and npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/audit@v1
+        with:
+          deny-warnings: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+
+  source-policy:
+    name: Launch policy scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject unsafe Chromium switches in production sources
+        shell: bash
+        run: |
+          if git grep -n -E -- '--(no-sandbox|disable-gpu-sandbox|disable-web-security|disable-site-isolation-trials|ignore-certificate-errors|remote-debugging-(port|pipe))' -- src scripts ':!src/lib.rs'; then
+            echo "unsafe Chromium switch found in production source"
+            exit 1
+          fi
+      - name: Reject private keys and test fixtures in release paths
+        shell: bash
+        run: |
+          if find . -path './.git' -prune -o -type f \( -name 'private*.pem' -o -name '*.key' \) -print | grep -q .; then
+            echo "private key material is present in the repository"
+            exit 1
+          fi
+          if git grep -n 'VaultFixture\|login-a\.test' -- src; then
+            echo "test-only fixture leaked into production source"
+            exit 1
+          fi

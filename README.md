@@ -59,6 +59,7 @@ npm run smoke -- -Https -Sites
 powershell.exe -NoProfile -File tests/core-vault.ps1
 npm run cef:check
 npm run update -- --dry-run
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/security-audit.ps1
 ```
 
 Установщик появится в `dist\Cirrio-0.3.14-offline.exe`. Для запуска без установки открой `dist\Core\Cirrio.exe` рядом с DLL и ресурсами. Тест установки использует отдельный каталог и временный профиль, открывает локальный сайт, проверяет интерфейс и восстановление после завершения тестовых рендереров. Ключ `-Https` добавляет проверку example.com. Для `-Sites` нужен ffmpeg. Тест паролей собирает отдельную тестовую DLL. В интерактивной сессии проверяет заполнение, а в фоновой честно пропускает этот шаг. Флаг `-RequireInteractive` делает отсутствие foreground ошибкой.
