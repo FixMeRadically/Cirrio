@@ -79,7 +79,7 @@ fn ask_permission(
             ctx.window,
             wide(&question).as_ptr(),
             wide("Разрешение Cirrio").as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
         ) == IDYES
     };
     // The modal dialog can pump navigation events and tab changes.
@@ -614,7 +614,7 @@ wrap_download_handler! {
             if !original.is_empty() && download_source(&original).is_none() {return 0}
             if risky(&path) {
                 let question=format!("Источник  {}\nФайл  {}\n\nФайл может содержать код. Скачивай его только из проверенного источника. Продолжить?",url.origin().ascii_serialization(),name);
-                if unsafe{ MessageBoxW(self.ctx.window,wide(&question).as_ptr(),wide("Подтверди загрузку").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING) }!=IDYES{return 0}
+                if unsafe{ MessageBoxW(self.ctx.window,wide(&question).as_ptr(),wide("Подтверди загрузку").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING|MB_SETFOREGROUND) }!=IDYES{return 0}
             }
             if !q.allow.get() || q.current.get()!=Some(self.ctx.id) || item.is_valid()==0 {return 0}
             q.names.borrow_mut().insert(item.id(), path.clone());

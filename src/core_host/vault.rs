@@ -157,7 +157,7 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
             hwnd,
             wide(&format!("{origin}\n\n{question}")).as_ptr(),
             wide("Cirrio").as_ptr(),
-            MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2,
+            MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND,
         ) == IDYES
     };
     if id == ID_CLEAR_SITE {
