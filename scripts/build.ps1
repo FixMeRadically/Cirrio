@@ -10,6 +10,7 @@ function Set-CirrioSignature([string]$Path) {
     $cert=Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
         Where-Object { $_.Thumbprint -eq $id -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } | Select-Object -First 1
     if (!$cert) {throw 'Code signing certificate not found'}
+    if (!$env:CIRRIO_TIMESTAMP_SERVER) { throw 'Set CIRRIO_TIMESTAMP_SERVER before signing' }
     $params=@{FilePath=$Path;Certificate=$cert;HashAlgorithm='SHA256'}
     if ($env:CIRRIO_TIMESTAMP_SERVER) { $params.TimeStampServer=$env:CIRRIO_TIMESTAMP_SERVER }
     Set-AuthenticodeSignature @params | Out-Null
@@ -42,6 +43,7 @@ if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage\Cirrio.dll"
 Copy-Item target/release/CirrioUpdate.exe "$stage\CirrioUpdate.exe" -Force
 Copy-Item scripts/LICENSE.cef.txt $stage -Force
 Copy-Item ui/icon.ico $stage -Force
+Set-CirrioSignature "$stage\Cirrio.exe"
 Set-CirrioSignature "$stage\Cirrio.dll"
 Set-CirrioSignature "$stage\CirrioUpdate.exe"
 if (!$Installer) {return}
@@ -50,6 +52,7 @@ $runtime | Where-Object { $_ -notin 'CREDITS.html','vk_swiftshader_icd.json' } |
 # reject 32-bit tools in a restricted build session before NSIS reads the script.
 $candidates=@(
     "$PSScriptRoot/../.local/nsis-3.11/nsis-3.11/Bin/makensis.exe"
+    "$([Environment]::GetFolderPath('ProgramFilesX86'))\NSIS\Bin\makensis.exe"
     (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
     (Get-ChildItem "$env:USERPROFILE/AppData/Local/electron-builder/Cache/nsis-*/nsis-3.*/Bin/makensis.exe" -ErrorAction SilentlyContinue).FullName
 )
@@ -63,6 +66,7 @@ foreach ($candidate in $candidates) {
 }
 if (!$compiler) {throw 'Cannot launch NSIS 3. Run the build in a Windows session with working x86 support.'}
 Write-Output "Packaging with NSIS $info"
+[IO.File]::WriteAllText("$PWD/dist/nsis.json",(@{version=$info;sha256=(Get-FileHash $compiler).Hash} | ConvertTo-Json))
 $suffix="-offline-$PID"
 $pending="$PWD\dist\Cirrio-$version$suffix.exe"
 & $compiler /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" /DOFFLINE "/DSUFFIX=$suffix" scripts/setup.nsi

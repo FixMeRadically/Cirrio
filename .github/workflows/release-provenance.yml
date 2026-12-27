@@ -1,72 +1,69 @@
-name: Build signed provenance inputs
-
+name: Windows package
 on:
-  workflow_dispatch:
+  pull_request:
+    branches: [core]
   push:
-    tags:
-      - 'v*'
+    branches: [core]
+  workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write
-  attestations: write
 
 jobs:
-  build:
-    runs-on: windows-latest
+  package:
+    name: Windows clean install
+    runs-on: windows-2025
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          toolchain: stable
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install NSIS
-        shell: powershell
-        run: choco install nsis --no-progress --yes
-      - name: Install dependencies
-        shell: powershell
-        run: npm.cmd ci
-      - name: Build offline installer
-        shell: powershell
+          node-version: 24
+          package-manager-cache: false
+      - name: Install build tools
+        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          & ./scripts/build.ps1 -Installer -Offline
-          if ($LASTEXITCODE) { throw 'Cirrio build failed' }
-      - name: Write build metadata
-        shell: powershell
+          choco install nsis --version=3.11 --no-progress --yes
+          if ($LASTEXITCODE) {throw 'NSIS'}
+          npm.cmd ci --ignore-scripts
+      - name: Build and verify Windows installer
+        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $package = Get-Content package.json -Raw | ConvertFrom-Json
-          $cef = [regex]::Match((Get-Content scripts/build.ps1 -Raw), 'cef_binary_([^_]+)_windows64_minimal').Groups[1].Value
-          $metadata = [ordered]@{
-            repository = '${{ github.repository }}'
-            commit = '${{ github.sha }}'
-            tag = '${{ github.ref_name }}'
-            cirrio = $package.version
-            rust = (rustc --version)
-            node = (node --version)
-            cef = $cef
-            installer_sha256 = (Get-FileHash "dist/Cirrio-$($package.version)-offline.exe").Hash.ToLowerInvariant()
-          }
-          $metadata | ConvertTo-Json | Set-Content dist/build-metadata.json
-      - uses: anchore/sbom-action@v0
+          ./scripts/build.ps1 -Installer -Offline
+          cargo test --release --locked
+          if ($LASTEXITCODE) { throw 'Tests' }
+          cargo clippy --locked --release --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'Clippy' }
+          ./tests/core-install.ps1 -PackageOnly
+          node scripts/build-evidence.cjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          path: dist/Core
-          format: cyclonedx-json
-          output-file: dist/cirrio-sbom.cdx.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Cirrio-${{ github.ref_name }}-unsigned
+          name: Cirrio-${{ github.sha }}
+          if-no-files-found: error
+          compression-level: 0
           path: |
             dist/Cirrio-*-offline.exe
-            dist/cirrio.json
             dist/build-metadata.json
             dist/cirrio-sbom.cdx.json
-      - uses: actions/attest-build-provenance@v2
+  attest:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/core' && github.ref_protected
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Cirrio-${{ github.sha }}
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: dist/Cirrio-*-offline.exe
+          sbom-path: dist/cirrio-sbom.cdx.json

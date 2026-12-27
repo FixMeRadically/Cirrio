@@ -2,6 +2,11 @@ node_modules/
 dist/
 .local/
 *.key
+*.pfx
+*.p12
+private*.pem
+fuzz/artifacts/
+fuzz/corpus/
 .env*
 *.log
 target/

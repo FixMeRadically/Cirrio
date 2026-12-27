@@ -1,28 +1,30 @@
 name: CodeQL
-
 on:
-  push:
-    branches: [core]
   pull_request:
+  push:
     branches: [core]
   schedule:
     - cron: '41 4 * * 2'
-
 permissions:
   contents: read
   security-events: write
   actions: read
-
 jobs:
   analyze:
-    name: CodeQL JavaScript
+    name: CodeQL ${{ matrix.language }}
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, rust]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          languages: javascript
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: ${{ matrix.language }}
           build-mode: none
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
-          category: /language:javascript
+          category: /language:${{ matrix.language }}

@@ -1,4 +1,4 @@
-param([switch]$Https,[switch]$Sites,[switch]$Upgrade)
+param([switch]$Https,[switch]$Sites,[switch]$Upgrade,[switch]$PackageOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $version = (Get-Content "$root\package.json" -Raw | ConvertFrom-Json).version
@@ -29,6 +29,7 @@ try {
     }
     if (Get-ChildItem -LiteralPath $target -Filter chrome.exe -Recurse) {throw 'Unexpected external browser'}
     Write-Output "Isolated installation verified, registered version unchanged ($before)"
+    if ($PackageOnly) { return }
     & "$PSScriptRoot\core-sandbox.ps1" -Executable "$target\Cirrio.exe"
     & "$PSScriptRoot\core-ui-visual.ps1" -Executable "$target\Cirrio.exe" -Https:$Https -Sites:$Sites -AfterParking:$Upgrade
 } finally {
