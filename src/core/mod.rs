@@ -48,6 +48,8 @@ pub struct BrowserController<E> {
     next_id: u64,
     active: TabId,
     tabs: BTreeMap<TabId, TabView>,
+    order: Vec<TabId>,
+    pins: usize,
     recently_closed: Vec<Url>,
 }
 
@@ -58,6 +60,8 @@ impl<E: EngineHost> BrowserController<E> {
             next_id: 1,
             active: TabId(0),
             tabs: BTreeMap::new(),
+            order: Vec::new(),
+            pins: 0,
             recently_closed: Vec::new(),
         };
         controller.new_tab(home)?;
@@ -66,7 +70,7 @@ impl<E: EngineHost> BrowserController<E> {
 
     pub fn snapshot(&self) -> BrowserSnapshot {
         BrowserSnapshot {
-            tabs: self.tabs.values().cloned().collect(),
+            tabs: self.order.iter().map(|id| self.tabs[id].clone()).collect(),
             active: self.active,
         }
     }
@@ -79,6 +83,7 @@ impl<E: EngineHost> BrowserController<E> {
         let id = TabId(self.next_id);
         self.next_id += 1;
         self.engine.open(id, &url)?;
+        self.order.push(id);
         self.tabs.insert(
             id,
             TabView {
@@ -104,6 +109,13 @@ impl<E: EngineHost> BrowserController<E> {
     }
 
     fn remove(&mut self, id: TabId) {
+        let Some(pos) = self.order.iter().position(|k| *k == id) else {
+            return;
+        };
+        self.order.remove(pos);
+        if pos < self.pins {
+            self.pins -= 1;
+        }
         if let Some(tab) = self.tabs.remove(&id) {
             if let Some(url) = crate::web(tab.url.as_str()) {
                 if self.recently_closed.len() == 25 {
@@ -113,13 +125,7 @@ impl<E: EngineHost> BrowserController<E> {
             }
         }
         if self.active == id {
-            if let Some(&next) = self
-                .tabs
-                .range(id..)
-                .next()
-                .or_else(|| self.tabs.last_key_value())
-                .map(|(key, _)| key)
-            {
+            if let Some(&next) = self.order.get(pos).or_else(|| self.order.last()) {
                 self.active = next;
                 let _ = self.engine.activate(next);
             }
@@ -144,19 +150,43 @@ impl<E: EngineHost> BrowserController<E> {
     }
 
     pub fn cycle(&mut self, backwards: bool) -> Result<(), EngineError> {
-        use std::ops::Bound::{Excluded, Unbounded};
-        let next = if backwards {
-            self.tabs
-                .range(..self.active)
-                .next_back()
-                .or_else(|| self.tabs.last_key_value())
+        let n = self.order.len();
+        let i = self
+            .order
+            .iter()
+            .position(|k| *k == self.active)
+            .ok_or(EngineError::Unavailable)?;
+        self.select_tab(self.order[(i + if backwards { n - 1 } else { 1 }) % n])
+    }
+    pub fn pinned(&self) -> usize {
+        self.pins
+    }
+    pub fn toggle_pin(&mut self, pos: usize) -> Result<(), EngineError> {
+        if pos >= self.order.len() {
+            return Err(EngineError::Unavailable);
+        }
+        let id = self.order.remove(pos);
+        if pos < self.pins {
+            self.pins -= 1;
+            self.order.insert(self.pins, id);
         } else {
-            self.tabs
-                .range((Excluded(self.active), Unbounded))
-                .next()
-                .or_else(|| self.tabs.first_key_value())
+            self.order.insert(self.pins, id);
+            self.pins += 1;
+        }
+        Ok(())
+    }
+    pub fn move_tab(&mut self, from: usize, to: usize) -> Result<(), EngineError> {
+        if from >= self.order.len() || to >= self.order.len() {
+            return Err(EngineError::Unavailable);
+        }
+        let target = if from < self.pins {
+            to.min(self.pins - 1)
+        } else {
+            to.max(self.pins)
         };
-        self.select_tab(next.ok_or(EngineError::Unavailable)?.1.id)
+        let id = self.order.remove(from);
+        self.order.insert(target, id);
+        Ok(())
     }
 
     pub fn navigate(&mut self, id: TabId, url: Url) -> Result<(), EngineError> {
@@ -258,6 +288,24 @@ mod tests {
     }
     fn url(path: &str) -> Url {
         Url::parse(&format!("https://example.org/{path}")).unwrap()
+    }
+    #[test]
+    fn pin_drag_cycle_and_close_follow_visible_order() {
+        let mut c = BrowserController::new(Fake::default(), url("a")).unwrap();
+        let a = c.active();
+        let b = c.new_tab(url("b")).unwrap();
+        let d = c.new_tab(url("c")).unwrap();
+        c.toggle_pin(1).unwrap();
+        c.move_tab(2, 0).unwrap();
+        assert_eq!(
+            c.snapshot().tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [b, d, a]
+        );
+        c.cycle(true).unwrap();
+        assert_eq!(c.active(), b);
+        c.close_tab(b).unwrap();
+        assert_eq!(c.pinned(), 0);
+        assert_eq!(c.active(), d);
     }
     #[test]
     fn activation_and_close_do_not_reload_or_lose_the_page() {

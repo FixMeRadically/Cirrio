@@ -76,6 +76,7 @@ pub(super) struct Settings {
     pub block_third_party: bool,
     pub ask: bool,
     pub https_only: bool,
+    pub remember: bool,
     pub directory: Option<PathBuf>,
     pub allow_downloads: bool,
 }
@@ -90,6 +91,7 @@ impl Settings {
             dark_mode: v["dark_mode"].as_bool().unwrap_or(false),
             restore: v["restore"].as_bool().unwrap_or(true),
             block_third_party: v["block_third_party"].as_bool().unwrap_or(true),
+            remember: v["remember"].as_bool().unwrap_or(true),
             https_only: v["https_only"].as_bool().unwrap_or(true),
             ask: v["ask"].as_bool().unwrap_or(false),
             directory: v["directory"]
@@ -101,7 +103,7 @@ impl Settings {
     }
     fn value(&self) -> Value {
         json!({"search_engine":self.search_engine,"dark_mode":self.dark_mode,"restore":self.restore,
-        "block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory})
+        "remember":self.remember,"block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory})
     }
     fn changed(&self, action: &str) -> Option<Self> {
         let mut next = self.clone();
@@ -111,6 +113,7 @@ impl Settings {
             "yandex" => next.search_engine = "Яндекс",
             "theme" => next.dark_mode = !self.dark_mode,
             "restore" => next.restore = !self.restore,
+            "remember" => next.remember = !self.remember,
             "cookies" => next.block_third_party = !self.block_third_party,
             "https" => next.https_only = !self.https_only,
             "ask" => next.ask = !self.ask,
@@ -129,7 +132,7 @@ fn read(path: &Path) -> Value {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
-fn save(path: &Path, data: &Value) -> io::Result<()> {
+pub(super) fn save(path: &Path, data: &Value) -> io::Result<()> {
     let tmp = path.with_extension("json.part");
     fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
     fs::rename(tmp, path)
@@ -164,6 +167,7 @@ pub(super) struct Profile {
     message: (Panel, String),
     updater: Option<std::process::Child>,
     pub revision: u64,
+    threats: String,
 }
 
 impl Profile {
@@ -190,13 +194,35 @@ impl Profile {
                 })
                 .take(400)
                 .collect(),
-            recent: Vec::new(),
-            settings: Settings::from(&read(&root.join("settings.json"))),
+            recent: read(&root.join("history.json"))
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|v| {
+                    v["url"].as_str().and_then(cirrio::web).is_some() && v["title"].is_string()
+                })
+                .take(2000)
+                .cloned()
+                .collect(),
+            settings: if super::private_window() {
+                let mut p = Settings::from(&Value::Null);
+                p.restore = false;
+                p.remember = false;
+                p.ask = true;
+                p.directory = super::local_app_data()
+                    .ok()
+                    .map(|base| base.join("Cirrio/CoreProfile/Downloads"));
+                p.dark_mode = true;
+                p
+            } else {
+                Settings::from(&read(&root.join("settings.json")))
+            },
             root: root.to_owned(),
             items,
             message: (Panel::Settings, String::new()),
             updater: None,
             revision: 1,
+            threats: String::new(),
         })
     }
     pub fn directory(&self) -> PathBuf {
@@ -205,11 +231,55 @@ impl Profile {
             .clone()
             .unwrap_or_else(|| self.root.join("Downloads"))
     }
+    pub fn suggest(&self, input: &str) -> Option<String> {
+        if input.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let prefix = input.to_ascii_lowercase();
+        self.recent
+            .iter()
+            .chain(&self.links)
+            .filter_map(|entry| {
+                let raw = entry["url"].as_str()?;
+                let label = raw.split(['#', '?']).next()?;
+                let label = if prefix.contains("://") {
+                    label
+                } else {
+                    label.strip_prefix("https://").unwrap_or(label)
+                };
+                // Complete just the host until the user actually enters a path.
+                let label = if !prefix.contains('/') {
+                    let end = label.find('/')?;
+                    if label.starts_with("http://") {
+                        return None;
+                    }
+                    &label[..=end]
+                } else {
+                    label
+                };
+                (label.len() > prefix.len()
+                    && label.get(..prefix.len())?.eq_ignore_ascii_case(&prefix))
+                .then(|| format!("{}{}", input, &label[prefix.len()..]))
+            })
+            .next()
+    }
+    fn store_history(&self) -> io::Result<()> {
+        if super::private_window() {
+            return Ok(());
+        }
+        save(&self.root.join("history.json"), &json!(self.recent))
+    }
     pub fn record(&mut self, url: &str, title: &str) {
-        let Some(url) = cirrio::web(url) else { return };
+        if super::private_window() || !self.settings.remember {
+            return;
+        }
+        let Some(url) = cirrio::web(url).filter(super::protection::persistable) else {
+            return;
+        };
         self.recent.retain(|v| v["url"] != url.as_str());
         self.recent.insert(0,json!({"url":url.as_str(),"title":title,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()}));
-        self.recent.truncate(200);
+        self.recent.truncate(2000);
+        let _ = self.store_history();
         self.revision += 1;
     }
     pub fn marked(&self, url: &Url) -> bool {
@@ -324,13 +394,17 @@ impl Profile {
     }
     pub fn view(&self, panel: Panel) -> Value {
         if matches!(panel, Panel::Home | Panel::Bookmarks | Panel::History) {
-            return json!({"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
+            return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
         }
-        let mut data = json!({"settings":self.settings.value(),"message":if panel==self.message.0{&self.message.1}else{""},
+        let mut data = json!({"private":super::private_window(),"settings":self.settings.value(),"message":if panel==self.message.0{&self.message.1}else{""},
           "path":self.directory().display().to_string()});
         if panel == Panel::Downloads {
             data["items"] = json!(self.items);
         } else {
+            if !super::private_window() {
+                data["logins"] = json!(super::vault::origins(&self.root));
+            }
+            data["threats"] = json!(self.threats);
             data["version"] = json!(env!("CARGO_PKG_VERSION"));
             data["checking"] = json!(self.updater.is_some());
             let permissions = read(&self.root.join("permissions.json"));
@@ -363,6 +437,10 @@ impl Profile {
         data
     }
     pub fn poll_update(&mut self) {
+        if self.threats != super::protection::status() {
+            self.threats = super::protection::status();
+            self.revision += 1;
+        }
         if let Some(child) = &mut self.updater {
             if !matches!(child.try_wait(), Ok(None)) {
                 self.updater = None;
@@ -407,10 +485,14 @@ impl Profile {
         if panel == Panel::History {
             if action == "clear-history" {
                 self.recent.clear();
+                self.store_history()
+                    .map_err(|_| "Не удалось очистить историю на диске")?;
                 return Ok("История очищена");
             }
             if let Some(url) = action.strip_prefix("remove-history:") {
                 self.recent.retain(|v| v["url"] != url);
+                self.store_history()
+                    .map_err(|_| "Не удалось удалить запись на диске")?;
                 return Ok("");
             }
             return Err("Неизвестная команда");
@@ -447,6 +529,26 @@ impl Profile {
                 .map_err(|_| "Не удалось открыть папку")?;
             return Ok("");
         }
+        if panel == Panel::Settings {
+            if let Some(origin) = action.strip_prefix("forget-login:") {
+                super::vault::forget(&self.root, origin)?;
+                return Ok("Запись удалена");
+            }
+            if action == "update-threats" {
+                super::protection::refresh();
+                return Ok("");
+            }
+            if action == "clear-cache" {
+                engine.clear_cache().map_err(|_| "Кеш недоступен")?;
+                return Ok("Запрошена очистка HTTP-кеша");
+            }
+            if action == "clear-cookies" {
+                engine
+                    .clear_cookies(None)
+                    .map_err(|_| "Cookie недоступны")?;
+                return Ok("Запрошена очистка cookie всех сайтов");
+            }
+        }
         if panel == Panel::Settings && action == "update" {
             if self.updater.is_none() {
                 let path = env::current_exe()
@@ -473,10 +575,20 @@ impl Profile {
             }
         }
         if matches!(panel, Panel::Settings | Panel::Home | Panel::Bookmarks) {
-            let next = self
+            let mut next = self
                 .settings
                 .changed(action)
                 .ok_or("Неизвестная настройка")?;
+            if super::private_window() {
+                next.restore = false;
+                next.remember = false;
+                next.ask = true;
+                if next.directory.is_none() {
+                    next.directory = super::local_app_data()
+                        .ok()
+                        .map(|base| base.join("Cirrio/CoreProfile/Downloads"));
+                }
+            }
             return self.commit(engine, next);
         }
         if let Some(id) = action.strip_prefix("cancel:").filter(|id| self.active(id)) {

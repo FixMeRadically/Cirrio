@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>@title</title>
 <style>
-:root{color-scheme:light;--text:#202b3b;--sub:#546175;--paper:#eef3f8dc;--glass:#ffffffa8;--edge:#fff;--line:#25365118;--on:#283951;--bg:#ced6e1;--halo:white;--active:#fff}
-.dark{color-scheme:dark;--text:#f1f5fb;--sub:#b0bfd1;--paper:#1d2737de;--glass:#364355bf;--edge:#ffffff26;--line:#ffffff1a;--on:#abcaff;--bg:#121925;--halo:#374457;--active:#17263d}
+@wall
+:root{--text:var(--ink);--sub:var(--soft);--line:#25365118;--on:var(--ink);--active:var(--inverted)}
+.dark{--line:#ffffff25}
 *{box-sizing:border-box}
-body{margin:0;color:var(--text);font:15px "Segoe UI",sans-serif;background:radial-gradient(ellipse at 32% 14%,var(--halo),transparent 62%),linear-gradient(48deg,var(--bg) 26%,var(--halo) 26.3%,var(--bg) 65%);background-attachment:fixed}
 main{width:min(820px,94%);margin:clamp(20px,7vh,76px) auto}
 header,section,.row,.actions{display:flex;align-items:center;gap:12px}
 header,.row{justify-content:space-between}
@@ -16,7 +16,11 @@ header,.actions{flex-wrap:wrap}
 header{margin:0 6px 18px}
 h1{font-size:clamp(27px,4vw,36px);letter-spacing:-.04em;margin:0;font-weight:600}
 small{font-size:13px;font-weight:650;letter-spacing:.04em}
-section{display:block;border:1px solid var(--edge);background:var(--paper);border-radius:26px;box-shadow:0 14px 40px #182f5015;padding:6px 24px;margin:12px 0}
+section{display:block;border-radius:26px;padding:6px 24px;margin:12px 0}
+output:not(:empty){position:fixed;bottom:15px;left:50%;transform:translateX(-50%);background:var(--sheet);border-radius:24px;padding:12px 20px;box-shadow:0 6px 32px #0001}
+button:disabled{opacity:.55;cursor:default}
+strong{font-weight:600}
+#origins{max-height:270px;overflow:auto}
 .row{padding:18px 0}
 .row+.row{border-top:1px solid var(--line)}
 .row>div{min-width:0;flex:1}
@@ -43,16 +47,16 @@ input{flex:1;min-width:160px}
 [hidden],[data-page=settings] #downloads,[data-page=downloads] #settings,[data-page=downloads] [data-action=update],[data-page=settings] header [data-action=folder]{display:none}
 @media(max-width:600px){section{padding:4px 14px}.row{flex-wrap:wrap}select{font-size:14px}}
 </style>
-<main>
+<div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div><main>
 <header><div><small id="version">Cirrio</small><h1>@title</h1></div><button data-action="folder" class="primary">Открыть папку загрузок</button><button class="primary" data-action="update">Проверить обновления</button></header>
 <div id="settings">
-<section>
+<section class="sheet">
 <div class="row"><div><b id="search">Поисковая система</b><p>Для запросов в адресной строке</p></div>
 <select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
 <div class="row"><div><b>Восстанавливать вкладки</b><p>Если отключить, при запуске откроется новая вкладка.</p></div><button role="switch" aria-label="Восстанавливать вкладки" data-action="restore"></button></div>
 <div class="row"><div><b>Тёмная тема</b><p>Для окна, вкладок и внутренних страниц</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
 </section>
-<section>
+<section class="sheet">
 <div class="row"><div><b>Разрешения сайтов</b><p>Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям. Решение сохраняется отдельно для источника и типа доступа.</p></div><button data-action="permissions-reset">Сбросить решения</button></div>
 <div id="permissions-list"></div>
 <div class="row"><div><b>Только HTTPS</b><p>Блокировать переходы на страницы без шифрования. Локальные сайты на этом компьютере доступны по HTTP.</p></div><button role="switch" aria-label="Только HTTPS" data-action="https"></button></div>
@@ -61,13 +65,22 @@ input{flex:1;min-width:160px}
 <div class="row"><div><b>Папка загрузок</b><p id="path"></p><button data-action="default-folder">По умолчанию</button></div><button data-action="pick-folder">Выбрать папку</button></div>
 <div class="row"><div><b>Спрашивать, куда сохранять</b><p>Выбирать имя и расположение перед каждой загрузкой</p></div><button role="switch" aria-label="Спрашивать, куда сохранять" data-action="ask"></button></div>
 </section>
+<section class="sheet">
+<div class="row"><div><b>Защита от опасных сайтов</b><p id="threats"></p><p>Cirrio проверяет адреса локально. Список HaGeZi TIF Medium загружается с GitHub при запуске, если прошло 8 часов. История не отправляется.</p></div><button data-action="update-threats">Обновить список</button></div>
+<div class="row"><div><b>Пароли</b><p id="vault">На сайте выбери в меню «Сохранить логин и пароль». Для заполнения используй Ctrl+Shift+L. Одна запись на HTTPS-источник, защита Windows DPAPI.</p></div></div>
+<div id="logins"></div></section>
+<section class="sheet">
+<div class="row"><div><b>Сохранять историю</b><p>Отключение остановит запись новых посещений. Открытые вкладки восстанавливаются отдельно.</p></div><button role="switch" aria-label="Сохранять историю" data-action="remember"></button></div>
+<div class="row"><div><b>Данные сайтов</b><p>Удаление cookie может завершить сеансы. Чтобы очистить также локальное хранилище и базы отдельного сайта, открой его и выбери «Удалить данные сайта» в меню.</p></div><button data-action="clear-cookies">Удалить все cookie</button></div>
+<div class="row"><div><b>Кеш страниц</b><p>Удаляет загруженные ресурсы из HTTP-кеша.</p></div><button data-action="clear-cache">Очистить кеш</button></div>
+</section>
 <button data-action="folder">Открыть папку загрузок</button>
 <button data-action="reset">Вернуть стандартные настройки</button>
 </div>
 <div id="downloads">
 <div class="actions"><input id="filter" type="search" placeholder="Поиск по имени или сайту" aria-label="Поиск по загрузкам"><button data-action="clear">Очистить историю</button></div>
 <div class="row"><p id="info"></p><button data-action="pick-folder">Выбрать папку</button></div>
-<section id="list"></section>
+<section class="sheet" id="list"></section>
 </div>
 <output role="status"></output>
 </main>
@@ -78,7 +91,9 @@ let items=[]
 function request(action){window.cirrioAction(action)}
 document.addEventListener('click',e=>{
     const action=e.target.closest('button')?.dataset.action
-    if(e.isTrusted && action) request(action)
+    if(!e.isTrusted||!action)return
+    if((action==='clear-cookies'||action.startsWith('forget-login:'))&&!confirm('Удалить эти данные без возможности отмены?'))return
+    request(action)
 })
 $('select').onchange=e=>{if(e.isTrusted) request(e.target.value)}
 function size(n){
@@ -144,9 +159,17 @@ window.syncCirrio=data=>{
         }else{
             $('select').value={DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
             $('#path').textContent=s.allow_downloads?'Сохранять в '+data.path:'Новые загрузки заблокированы'
-            for(const [key,value] of Object.entries({theme:s.dark_mode,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
+            for(const [key,value] of Object.entries({theme:s.dark_mode,remember:s.remember,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
             renderPermissions(data.permissions||[])
+            $('#threats').textContent=data.threats
+            for(const key of ['restore','ask','remember','update-threats'])$('[data-action="'+key+'"]').disabled=data.private
+            if(data.private)$('#vault').textContent='Сохранённые пароли недоступны в приватном окне.'
+            $('#logins').replaceChildren(...(data.logins||[]).map(origin=>{
+                const row=node('div',''),button=node('button','Удалить')
+                button.dataset.action='forget-login:'+origin;row.className='row'
+                row.append(node('b',origin),button);return row
+            }))
             $('#version').textContent='Cirrio '+data.version
             const check=$('[data-action="update"]')
             check.disabled=data.checking

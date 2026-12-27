@@ -140,6 +140,7 @@ pub(super) struct ChromiumEngine {
     tabs: BTreeMap<TabId, Tab>,
     queue: Shared<Queue>,
     active: Option<TabId>,
+    warm: Option<(TabId, std::time::Instant)>,
     bounds: Rect,
     cookies: Option<bool>,
 }
@@ -184,6 +185,7 @@ impl ChromiumEngine {
             parent,
             tabs: BTreeMap::new(),
             active: None,
+            warm: None,
             bounds: Rect {
                 x: 0,
                 y: BAR_HEIGHT,
@@ -273,6 +275,9 @@ impl ChromiumEngine {
         self.queue.open.get() == 0
     }
     pub(super) fn resize(&mut self, width: i32, height: i32) {
+        if self.bounds.width == width && self.bounds.height == height {
+            return;
+        }
         self.bounds.width = width.max(1);
         self.bounds.height = height.max(1);
         if let Some(hwnd) = self
@@ -293,6 +298,62 @@ impl ChromiumEngine {
             }
         }
     }
+    fn park(&self, id: TabId) {
+        if let Some(hwnd) = self.tabs.get(&id).and_then(Tab::hwnd) {
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+    pub fn clear_cache(&self) -> Result<()> {
+        request_context_get_global_context()
+            .ok_or(EngineError::Unavailable)?
+            .clear_http_cache(None);
+        Ok(())
+    }
+    pub fn clear_cookies(&self, url: Option<&str>) -> Result<()> {
+        let target = url.map(CefString::from);
+        let manager = cookie_manager_get_global_manager(None).ok_or(EngineError::Unavailable)?;
+        if manager.delete_cookies(target.as_ref(), None, None) == 0 {
+            return Err(EngineError::Unavailable);
+        }
+        Ok(())
+    }
+    pub fn clear_site(&self, id: TabId, origin: &str) -> Result<()> {
+        if self.current_site(id).is_none_or(|(now, _)| now != origin) {
+            return Err(EngineError::Unavailable);
+        }
+        let mut params = dictionary_value_create().ok_or(EngineError::Unavailable)?;
+        if params.set_string(Some(&"origin".into()), Some(&origin.into())) == 0
+            || params.set_string(
+                Some(&"storageTypes".into()),
+                Some(
+                    &"local_storage,indexeddb,cache_storage,service_workers,file_systems,websql"
+                        .into(),
+                ),
+            ) == 0
+            || self.host(id)?.execute_dev_tools_method(
+                0,
+                Some(&"Storage.clearDataForOrigin".into()),
+                Some(&mut params),
+            ) == 0
+        {
+            return Err(EngineError::Unavailable);
+        }
+        self.clear_cookies(Some(origin))
+    }
+    pub fn current_site(&self, id: TabId) -> Option<(String, Frame)> {
+        if self.active != Some(id) {
+            return None;
+        }
+        let b = self.browser(id).ok()?;
+        if b.is_loading() != 0 {
+            return None;
+        }
+        let f = b.main_frame()?;
+        let url = cirrio::web(&string(f.url()))?;
+        Some((url.origin().ascii_serialization(), f))
+    }
     fn browser(&self, id: TabId) -> Result<&Browser> {
         self.tabs
             .get(&id)
@@ -300,11 +361,26 @@ impl ChromiumEngine {
             .ok_or(EngineError::Unavailable)
     }
     pub(super) fn sync_profile(&mut self, id: TabId, panel: Option<Panel>, profile: &mut Profile) {
+        if self
+            .warm
+            .is_some_and(|(_, since)| since.elapsed().as_secs() >= 15)
+        {
+            if let Some((prev, _)) = self.warm.take() {
+                self.park(prev);
+            }
+        }
         profile.poll_update();
         for (tab, url) in self.queue.blocked.take() {
             let page = super::error_page(
                 &url,
-                "Сайт запрашивает HTTP без шифрования. Попробуй адрес с https://.",
+                if cirrio::web(&url)
+                    .as_ref()
+                    .is_some_and(super::protection::blocked)
+                {
+                    "Cirrio заблокировал этот домен по списку угроз. Не вводи здесь личные данные."
+                } else {
+                    "Сайт запрашивает HTTP без шифрования. Попробуй адрес с https://."
+                },
                 &profile.settings,
             );
             let _ = self.navigate(tab, &page);
@@ -386,7 +462,7 @@ impl EngineHost for ChromiumEngine {
         let mut info =
             WindowInfo::default().set_as_child(sys::HWND(self.parent.cast()), &self.bounds);
         info.runtime_style = RuntimeStyle::ALLOY;
-        info.style &= !WS_VISIBLE;
+        info.style = (info.style & !WS_VISIBLE) | WS_CLIPSIBLINGS;
         let refresh = Shared::new(Cell::new(true));
         let internal = Shared::new(InternalPages::default());
         internal.remember(url);
@@ -404,7 +480,14 @@ impl EngineHost for ChromiumEngine {
             Some(&info),
             Some(&mut client),
             Some(&url.as_str().into()),
-            Some(&BrowserSettings::default()),
+            Some(&BrowserSettings {
+                background_color: if self.queue.dark.get() {
+                    0xff202734
+                } else {
+                    0xffdce2eb
+                },
+                ..Default::default()
+            }),
             None,
             None,
         )
@@ -427,25 +510,34 @@ impl EngineHost for ChromiumEngine {
             .and_then(Tab::hwnd)
             .ok_or(EngineError::Unavailable)?;
         self.queue.current.set(Some(id));
+        // A windowed CEF view is composited by Windows. Bring it to the front
+        // in one operation. Keep only the last view warm for quick round trips.
         let old = self.active.replace(id);
-        self.resize(self.bounds.width, self.bounds.height);
         unsafe {
-            if let Some(host) = self.tabs.get(&id).and_then(|tab| tab.browser.host()) {
-                host.was_hidden(0);
-                host.set_focus(1);
-            }
-            ShowWindow(hwnd, SW_SHOWNA);
-            if let Some(previous_id) = old.filter(|p| *p != id) {
-                if let Some(prev) = self.tabs.get(&previous_id).and_then(Tab::hwnd) {
-                    if let Some(host) = self
-                        .tabs
-                        .get(&previous_id)
-                        .and_then(|tab| tab.browser.host())
-                    {
-                        host.was_hidden(1);
+            if old != Some(id) {
+                if let Some((cold, _)) = self.warm.take() {
+                    if cold != id {
+                        self.park(cold);
                     }
-                    ShowWindow(prev, SW_HIDE);
                 }
+                if let Some(prev) = old.filter(|p| self.tabs.contains_key(p)) {
+                    if let Ok(host) = self.host(prev) {
+                        host.set_focus(0)
+                    }
+                    self.warm = Some((prev, std::time::Instant::now()));
+                }
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    BAR_HEIGHT,
+                    self.bounds.width,
+                    self.bounds.height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            if let Ok(host) = self.host(id) {
+                host.set_focus(1);
             }
         }
         Ok(())

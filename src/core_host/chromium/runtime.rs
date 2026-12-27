@@ -75,6 +75,25 @@ wrap_completion_callback! {
 wrap_render_process_handler! {
     struct Renderer;
     impl RenderProcessHandler {
+        fn on_process_message_received(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,source:ProcessId,message:Option<&mut ProcessMessage>)->i32{
+            let (Some(frame),Some(msg))=(frame,message) else{return 0};
+            if source!=ProcessId::BROWSER || frame.is_main()==0 || string(msg.name())!="Cirrio.Fill"{return 0}
+            let Some(args)=msg.argument_list() else{return 0};
+            let Some(url)=cirrio::web(&string(frame.url())) else{return 0};
+            if url.scheme()!="https" || url.origin().ascii_serialization()!=string(args.string(0)){return 0}
+            let Some(context)=frame.v8_context() else{return 0};
+            if context.enter()==0{return 0}
+            let mut func=None;let mut error=None;
+            let source=include_str!("../fill.js");
+            if context.eval(Some(&source.into()),Some(&"cirrio://fill".into()),1,Some(&mut func),Some(&mut error))!=0 {
+                if let Some(func)=func.filter(|v|v.is_function()!=0){
+                    let values=[0,1,2].map(|i|v8_value_create_string(Some(&CefString::from(&args.string(i)))));
+                    if values.iter().all(Option::is_some){func.execute_function(None,Some(&values));}
+                }
+            }
+            context.exit();
+            1
+        }
         fn on_context_created(
             &self,
             _browser: Option<&mut Browser>,
@@ -145,6 +164,31 @@ fn fail(message: &str) -> i32 {
     1
 }
 
+// CEF can terminate the main process during shutdown, while files are still
+// locked. Only the launcher owns (and deletes) the directory it just created.
+fn launch_private() -> std::io::Result<i32> {
+    let id = std::process::id();
+    let base = local_app_data()
+        .map_err(std::io::Error::other)?
+        .join("Cirrio");
+    let path = base.join(format!("Private-{id}"));
+    std::fs::create_dir_all(&base)?;
+    std::fs::create_dir(&path)?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .arg("--private-session")
+        .env("CIRRIO_PRIVATE_OWNER", id.to_string())
+        .status();
+    for _ in 0..50 {
+        if std::fs::remove_dir_all(&path).is_ok() || !path.try_exists()? {
+            return result.map(|s| s.code().unwrap_or(1));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(std::io::Error::other(
+        "Не удалось удалить временный профиль",
+    ))
+}
+
 // Entry point of CEF's sandboxed Windows bootstrap. It loads the sibling
 // Cirrio.dll in both the browser process and each Chromium subprocess.
 #[no_mangle]
@@ -164,16 +208,34 @@ extern "C" fn RunWinMain(
     if sandbox.is_null() {
         return fail("CEF не передал данные песочницы Windows");
     }
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--private") {
+        return launch_private().unwrap_or_else(|e| fail(&e.to_string()));
+    }
     let Ok(data) = local_app_data() else {
         return fail("Нет каталога LOCALAPPDATA");
     };
-    let root = data.join("Cirrio/CoreProfile/CEF");
+    let private = super::super::private_window();
+    let Ok(profile) = super::super::profile_root() else {
+        return fail("Нет каталога для профиля");
+    };
+    // Refuse to reuse a directory left after an interrupted private process.
+    if private
+        && (std::fs::create_dir_all(data.join("Cirrio")).is_err()
+            || std::fs::create_dir(&profile).is_err())
+    {
+        return fail("Не удалось создать отдельный временный профиль");
+    }
+    let root = profile.join("CEF");
     if let Err(e) = std::fs::create_dir_all(&root) {
         return fail(&e.to_string());
     }
     let settings = Settings {
         root_cache_path: root.to_string_lossy().as_ref().into(),
-        cache_path: root.join("Default").to_string_lossy().as_ref().into(),
+        cache_path: if private {
+            CefString::default()
+        } else {
+            root.join("Default").to_string_lossy().as_ref().into()
+        },
         locale: "ru".into(),
         command_line_args_disabled: 1,
         log_file: root.join("cef.log").to_string_lossy().as_ref().into(),
@@ -185,5 +247,6 @@ extern "C" fn RunWinMain(
     run_message_loop();
     drop(app);
     shutdown();
+
     0
 }

@@ -138,6 +138,14 @@ function Start-Core([string]$Argument) {
     $psi.EnvironmentVariables['LOCALAPPDATA'] = $profile
     $psi.Arguments = if ([string]::IsNullOrWhiteSpace($Argument)) { '' } else { $Argument }
     $script:process = [Diagnostics.Process]::Start($psi)
+    if($Argument -eq '--private'){
+        $script:guard=$process
+        Wait-Until {
+            $child=Get-CimInstance Win32_Process -Filter "ParentProcessId = $($guard.Id)" | Where-Object { $_.ExecutablePath -eq $psi.FileName -and $_.CommandLine.Contains('--private-session') }| Select-Object -First 1
+            if ($child) { $script:process=Get-Process -Id $child.ProcessId; return $true }
+            return $false
+        } 'Private worker missing'
+    }
     $script:window = [IntPtr]::Zero
     Wait-Until {
         $process.Refresh()
@@ -169,6 +177,20 @@ function Save-Panel([string]$Name) {
     finally { $g.ReleaseHdc($dc); $g.Dispose() }
     try { $img.Save("$PSScriptRoot\..\dist\core-$Name.png",[Drawing.Imaging.ImageFormat]::Png) }
     finally { $img.Dispose() }
+}
+function Assert-SwitchFrame {
+    $bmp = [Drawing.Bitmap]::new(700,500)
+    $graphics=[Drawing.Graphics]::FromImage($bmp)
+    $dc=$graphics.GetHdc()
+    try { if (![CirrioVisualNative]::PrintWindow($window,$dc,3)) {throw 'Frame capture failed'} }
+    finally {$graphics.ReleaseHdc($dc);$graphics.Dispose()}
+    try {
+        $px=$bmp.GetPixel(530,380)
+        if($px.B -lt 135 -or $px.B-$px.R -lt 38){
+            $bmp.Save("$PSScriptRoot\..\dist\switch-failure.png")
+            throw "Tab frame missing: $px"
+        }
+    } finally { $bmp.Dispose() }
 }
 function Test-Toolbar {
     # Never sample the desktop. Capture only this process's native client area.
@@ -339,6 +361,24 @@ try {
     if (![CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,"$base/four").ToInt64()) { throw 'Cannot enter URL' }
     Invoke-Click 105
     Wait-Page four Fourth 201
+    Start-Sleep -Milliseconds 450
+    foreach($n in 1..4){
+        foreach($tab in 200,201){
+            Invoke-Click $tab
+            Assert-SwitchFrame
+            Start-Sleep -Milliseconds 18
+            Assert-SwitchFrame
+        }
+    }
+    Write-Output '16 switch frames sampled on two colored documents'
+    if ($Sites) {
+        Start-Sleep -Seconds 16
+        Invoke-Click 200
+        Assert-SwitchFrame
+        Start-Sleep -Milliseconds 25
+        Assert-SwitchFrame
+        Write-Output 'Restored background tab after idle'
+    }
     Invoke-Click 200
     [CirrioVisualNative]::ClickContent($window,240,150)
     Wait-Page three Third
@@ -481,8 +521,9 @@ try {
         foreach ($site in @('https://github.com/FixMeRadically/Cirrio','https://en.wikipedia.org/wiki/Web_browser','https://www.youtube.com/')) {
             [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,$site)
             Invoke-Click 105
+            $siteTitle = if ($site -match 'github') {'GitHub'} elseif ($site -match 'wikipedia') {'Wikipedia'} else {'YouTube'}
             Wait-Until {
-                (Read-Control 110) -like "$site*" -and (Read-Control 200) -match 'GitHub|Wikipedia|YouTube'
+                (Read-Control 110) -like "$site*" -and (Read-Control 200) -match $siteTitle
             } "Site did not load $site"
             Start-Sleep -Milliseconds 5000
             Write-Output "Site $site title $(Read-Control 200)"
@@ -504,6 +545,64 @@ try {
     Start-Sleep -Milliseconds 500
     if (@(Get-ChildItem $custom -File).Count -ne 1) {throw 'Cancelled save created a file'}
     Close-Core
+    if($Https){
+        Wait-Until { (Test-Path "$coreRoot/threats.txt") -and (Get-Item "$coreRoot/threats.txt").Length -gt 100000 } 'Threat database unavailable'
+        Write-Output 'Local threat database downloaded'
+    }
+    Start-Core "$base/storage?set"
+    Wait-Until {(Read-Control 200) -eq 'Clean'} 'Normal profile unexpectedly has test storage'
+    $edit = [CirrioVisualNative]::GetDlgItem($window,110)
+    [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,'')
+    foreach($key in 'g','i','t'){[void][CirrioVisualNative]::SendMessageW($edit,258,[IntPtr]([int][char]$key),[IntPtr]::Zero)}
+    if((Read-Control 110) -ne 'github.com/'){throw "Address completion failed $(Read-Control 110)"}
+    Invoke-Click 104
+    Wait-Internal new
+    $button=[CirrioVisualNative]::GetDlgItem($window,201)
+    [void][CirrioVisualNative]::SendMessageW($button,513,[IntPtr]1,[IntPtr]((16 -shl 16)+35))
+    [void][CirrioVisualNative]::SendMessageW($button,514,[IntPtr]::Zero,[IntPtr]((16 -shl 16)+65536-170))
+    Wait-Internal new 200
+    [void][CirrioVisualNative]::SendMessageW($window,273,[IntPtr]142,[IntPtr]1)
+    Wait-Until {(Read-Control 200) -eq 'Clean'} 'Pin failed'
+    Close-Core
+    $history = Get-Content "$coreRoot/history.json" -Raw | ConvertFrom-Json
+    if($history.url -notcontains "$base/storage?set"){throw "History persistence failed $($history.url -join ',')"}
+    $savedHistory=(Get-FileHash "$coreRoot/history.json").Hash
+    Start-Core '--private'
+    Wait-Internal new 200
+    $temporary="$profile/Cirrio/Private-$($guard.Id)"
+    if(!(Test-Path $temporary)){throw 'Missing private directory'}
+    Start-Sleep -Milliseconds 800
+    Save-Panel private
+    $edit=[CirrioVisualNative]::GetDlgItem($window,110)
+    [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,"$base/storage")
+    Invoke-Click 105
+    Wait-Until {(Read-Control 200) -eq 'Clean'} 'Private profile shared normal storage'
+    if(Test-Path "$temporary/Session/history.json"){throw 'Private history persisted'}
+    Close-Core
+    if(!$guard.WaitForExit(9000) -or $guard.ExitCode){throw 'Private launcher error'}
+    if((Test-Path $temporary) -or (Get-FileHash "$coreRoot/history.json").Hash -ne $savedHistory){throw 'Private cleanup failed'}
+    if(Test-Path "$coreRoot/threats.txt"){
+        [IO.File]::AppendAllText("$coreRoot/threats.txt",([Environment]::NewLine + "cirrio-protection-test.invalid" + [Environment]::NewLine))
+    }
+    Start-Core "$base/storage"
+    Wait-Until {(Read-Control 200) -eq 'Stored'} 'Normal profile lost site data'
+    Start-Sleep -Milliseconds 300
+    [void][CirrioVisualNative]::PostMessageW($window,273,[IntPtr]147,[IntPtr]::Zero)
+    Wait-Until { $script:confirm=[CirrioVisualNative]::Dialog($process.Id);$confirm -ne [IntPtr]::Zero } 'Missing site reset confirmation'
+    if(!([CirrioVisualNative]::Text([CirrioVisualNative]::GetDlgItem($confirm,65535))).Contains($base)){throw 'Unexpected confirmation'}
+    [void][CirrioVisualNative]::PostMessageW($confirm,0x111,[IntPtr]6,[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 900
+    Invoke-Click 103
+    Wait-Until {(Read-Control 200) -eq 'Clean'} 'Site data still present'
+    Write-Output 'Cleared cookie and local storage for fixture origin'
+    $edit=[CirrioVisualNative]::GetDlgItem($window,110)
+    [void][CirrioVisualNative]::Write($edit,12,[IntPtr]::Zero,'https://cirrio-protection-test.invalid/')
+    Invoke-Click 105
+    Wait-Internal error 200
+    Start-Sleep -Milliseconds 400
+    Save-Panel blocked
+    Close-Core
+    Write-Output 'Autocomplete, drag, pin, saved history, private cookie and DOM storage isolation and cleanup verified'
     Write-Output 'History, redirect, reload, SPA, independent tabs, address entry, restart and engine crash recovery passed'
 } catch {
     Write-Output $_.Exception.Message

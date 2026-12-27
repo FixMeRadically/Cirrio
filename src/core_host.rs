@@ -2,6 +2,28 @@
 
 mod chromium;
 mod profile;
+mod protection;
+mod vault;
+fn private_window() -> bool {
+    static PRIVATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PRIVATE.get_or_init(|| {
+        env::args_os()
+            .nth(1)
+            .is_some_and(|s| s == "--private-session")
+    })
+}
+fn profile_root() -> Result<PathBuf, String> {
+    let base = local_app_data()?.join("Cirrio");
+    if private_window() {
+        let id = env::var("CIRRIO_PRIVATE_OWNER")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or("Нет владельца приватного окна")?;
+        Ok(base.join(format!("Private-{id}")).join("Session"))
+    } else {
+        Ok(base.join("CoreProfile"))
+    }
+}
 use chromium::ChromiumEngine;
 use cirrio::core::{BrowserController, EngineError};
 use profile::{Panel, Profile, Settings};
@@ -65,6 +87,12 @@ const ID_PRINT: usize = 138;
 const ID_MUTE: usize = 139;
 const ID_STOP: usize = 140;
 const ID_COLLECTION: usize = 141;
+const ID_PIN: usize = 142;
+const ID_MOVE: usize = 143;
+const ID_PRIVATE: usize = 144;
+const ID_SAVE_LOGIN: usize = 145;
+const ID_FILL_LOGIN: usize = 146;
+const ID_CLEAR_SITE: usize = 147;
 const PICK_FOLDER: u32 = WM_APP + 10;
 
 unsafe fn pick_directory(owner: HWND) -> windows::core::Result<PathBuf> {
@@ -134,18 +162,18 @@ fn html_escape(value: &str) -> String {
 fn cirrio_page(title: &str, body: &str, dark_mode: bool) -> url::Url {
     let html = format!(
         r#"<!doctype html><html lang="ru" class="{}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><style>
-        :root{{color-scheme:light;--ink:#202b3b;--muted:#6d7888;--panel:rgba(255,255,255,.82);--line:#d8dfe8;--accent:#202b3b;--page:#e0e5ec;--field:#fff}}
-        :root.dark{{color-scheme:dark;--ink:#edf2f8;--muted:#aab5c4;--panel:rgba(29,36,48,.9);--line:#3d4859;--accent:#f0f4f8;--page:#151b24;--field:#252e3b}}
-        :root.dark body{{background:radial-gradient(circle at 75% 18%,#35445c,var(--page))}} :root.dark .card,:root.dark .hint{{background:var(--field)}} :root.dark main{{border-color:var(--line)}} :root.dark .mark{{background:#edf2f8;color:#202b3b}} :root.dark .pill{{background:#edf2f8;color:#202b3b}} :root.dark code{{background:#313b49}}
-        *{{box-sizing:border-box}} body{{margin:0;min-height:100vh;font:16px "Segoe UI",system-ui,sans-serif;color:var(--ink);background:radial-gradient(circle at 75% 18%,#fff 0,#eef2f7 42%,var(--page) 100%);display:flex;align-items:center;justify-content:center;padding:32px}}
-        main{{width:min(920px,100%);background:var(--panel);border:1px solid rgba(255,255,255,.9);border-radius:28px;padding:42px;box-shadow:0 24px 70px rgba(32,43,59,.16);backdrop-filter:blur(18px)}}
-        .brand{{display:flex;align-items:center;gap:14px;color:var(--ink);font-size:28px;font-weight:700;letter-spacing:-.03em}} .mark{{width:48px;height:48px;border-radius:16px;background:#202b3b;color:white;display:grid;place-items:center;font-size:30px;font-weight:700}}
-        h1{{font-size:34px;margin:28px 0 10px;letter-spacing:-.04em}} p{{color:var(--muted);line-height:1.55;margin:8px 0}} .hint{{margin-top:22px;padding:18px 20px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.66)}}
-        .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-top:26px}} .card{{padding:20px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.68)}} .card b{{display:block;margin-bottom:7px}} .pill{{display:inline-block;margin-top:20px;padding:12px 17px;border-radius:14px;background:var(--accent);color:white;text-decoration:none}}
-        code{{font-family:ui-monospace,Consolas,monospace;background:#edf1f5;border-radius:8px;padding:3px 6px;word-break:break-word}} .card a{{margin-right:8px;margin-bottom:8px}} .status{{color:var(--muted);font-size:14px}}
-        </style></head><body><main><div class="brand"><div class="mark">C</div><span>Cirrio</span></div>{}</main></body></html>"#,
+        {}
+        *{{box-sizing:border-box}}
+        body{{min-height:100vh;display:grid;place-items:center;padding:32px}}
+        main{{width:min(760px,100%);border-radius:26px;padding:36px}}
+        .brand{{display:flex;align-items:center;gap:12px;font-size:23px;font-weight:600}}
+        .mark{{display:grid;place-items:center;background:var(--ink);color:var(--inverted);width:38px;height:38px;border-radius:14px}}
+        h1{{font-size:30px;font-weight:600;letter-spacing:-.03em}}p{{color:var(--soft)}}
+        .hint{{padding:16px;border-radius:18px;background:var(--button);overflow-wrap:anywhere;max-height:30vh;overflow:auto}}
+        </style></head><body><div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div><main class="glass"><div class="brand"><div class="mark">C</div><span>Cirrio</span></div>{}</main></body></html>"#,
         if dark_mode { "dark" } else { "" },
         title,
+        include_str!("core_host/wall.css"),
         body
     );
     let encoded = url::form_urlencoded::byte_serialize(html.as_bytes())
@@ -178,14 +206,16 @@ fn restore_url(value: &str, settings: &Settings) -> Option<url::Url> {
     }
 }
 fn persist_url(url: &url::Url) -> url::Url {
-    cirrio::web(url.as_str()).unwrap_or_else(blank)
+    cirrio::web(url.as_str())
+        .filter(protection::persistable)
+        .unwrap_or_else(blank)
 }
-fn read_saved_tabs(path: &Path, settings: &Settings) -> (Vec<url::Url>, usize) {
+fn read_saved_tabs(path: &Path, settings: &Settings) -> (Vec<url::Url>, usize, usize) {
     let Ok(data) = fs::read(path) else {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, 0);
     };
     let Ok(value) = serde_json::from_slice::<Value>(&data) else {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, 0);
     };
     let tabs = value["tabs"]
         .as_array()
@@ -196,15 +226,17 @@ fn read_saved_tabs(path: &Path, settings: &Settings) -> (Vec<url::Url>, usize) {
         .collect::<Vec<_>>();
     let active = value["active"].as_u64().unwrap_or(0) as usize;
     let active = active.min(tabs.len().saturating_sub(1));
-    (tabs, active)
+    let pins = (value["pinned"].as_u64().unwrap_or_default() as usize).min(tabs.len());
+    (tabs, active, pins)
 }
 
 fn write_saved_tabs(state: &CoreState) {
-    if !state.profile.settings.restore {
+    if private_window() || !state.profile.settings.restore {
         return;
     }
     let snapshot = state.controller.snapshot();
     let value = json!({
+        "pinned":state.controller.pinned(),
         "active": snapshot.tabs.iter().position(|tab| tab.id == snapshot.active).unwrap_or(0),
         "tabs": snapshot.tabs.iter().map(|tab| json!({
             "url": persist_url(&tab.url).as_str(),
@@ -270,7 +302,7 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
     let h = item.hwndItem;
     let parent = GetParent(h);
     let night = dark(parent);
-    let active = id >= ID_TAB_BASE && GetWindowLongPtrW(h, GWLP_USERDATA) == 1;
+    let active = id >= ID_TAB_BASE && GetWindowLongPtrW(h, GWLP_USERDATA) & 1 != 0;
     let pressed = item.itemState & 1 != 0;
     let disabled = item.itemState & 4 != 0;
     let upper = id >= ID_TAB_BASE
@@ -399,7 +431,7 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
     );
     let old = SelectObject(dc, SendMessageW(h, WM_GETFONT, 0, 0) as _);
     let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-    if id == ID_BRAND {
+    if id == ID_BRAND && !private_window() {
         let icon = GetClassLongPtrW(parent, GCLP_HICON);
         if icon != 0 {
             DrawIconEx(
@@ -431,7 +463,9 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
             symbol.right = 35;
             DrawTextW(
                 dc,
-                wide(if label == "Новая вкладка" {
+                wide(if GetWindowLongPtrW(h, GWLP_USERDATA) & 2 != 0 {
+                    "\u{e718}"
+                } else if label == "Новая вкладка" {
                     "\u{e80a}"
                 } else {
                     "\u{e774}"
@@ -657,7 +691,12 @@ unsafe fn sync_tabs(hwnd: HWND, state: &mut CoreState, force: bool) {
     }
     for (index, &button) in state.tab_buttons.iter().enumerate() {
         if let Some(tab) = snapshot.tabs.get(index) {
-            let selected = (tab.id == snapshot.active) as isize;
+            let selected = (tab.id == snapshot.active) as isize
+                | (if index < state.controller.pinned() {
+                    2
+                } else {
+                    0
+                });
             let changed = SetWindowLongPtrW(button, GWLP_USERDATA, selected) != selected;
             if changed || text(button) != tab.title {
                 set_text(button, &tab.title);
@@ -779,15 +818,44 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
+        WM_COMMAND if wparam == ID_PRIVATE => {
+            if env::current_exe()
+                .and_then(|exe| std::process::Command::new(exe).arg("--private").spawn())
+                .is_err()
+            {
+                MessageBoxW(
+                    hwnd,
+                    wide("Не удалось создать приватное окно").as_ptr(),
+                    wide("Cirrio").as_ptr(),
+                    MB_ICONERROR,
+                );
+            }
+            return 0;
+        }
+        WM_COMMAND if matches!(wparam, ID_SAVE_LOGIN | ID_FILL_LOGIN | ID_CLEAR_SITE) => {
+            if let Err(e) = vault::command(hwnd, wparam) {
+                MessageBoxW(
+                    hwnd,
+                    wide(e).as_ptr(),
+                    wide("Cirrio").as_ptr(),
+                    MB_ICONWARNING,
+                );
+            }
+            return 0;
+        }
         WM_COMMAND if wparam == ID_MENU => {
             let menu = CreatePopupMenu();
             if menu.is_null() {
                 return 0;
             }
             for (id, label) in [
+                (ID_PRIVATE, "Приватное окно\tCtrl+Shift+N"),
+                (ID_SAVE_LOGIN, "Сохранить логин и пароль…"),
+                (ID_FILL_LOGIN, "Заполнить логин и пароль…\tCtrl+Shift+L"),
+                (ID_CLEAR_SITE, "Удалить данные сайта…"),
                 (ID_BOOKMARK, "Закладка\tCtrl+D"),
                 (ID_COLLECTION, "Все закладки\tCtrl+Shift+O"),
-                (ID_HISTORY, "История сеанса\tCtrl+H"),
+                (ID_HISTORY, "История\tCtrl+H"),
                 (ID_FIND, "Найти на странице\tCtrl+F"),
                 (ID_PRINT, "Печать\tCtrl+P"),
                 (ID_ZOOM_IN, "Увеличить\tCtrl++"),
@@ -876,6 +944,10 @@ unsafe extern "system" fn window_proc(
                     layout(hwnd, state);
                 }
                 let result = match id {
+                    ID_PIN => state.controller.toggle_pin(lparam as usize),
+                    ID_MOVE => state
+                        .controller
+                        .move_tab((lparam as usize) >> 16, lparam as usize & 65535),
                     ID_FIND => {
                         ShowWindow(state.address, SW_HIDE);
                         ShowWindow(state.query, SW_SHOWNA);
@@ -1141,6 +1213,8 @@ pub(super) fn shortcut(key: usize, ctrl: bool, shift: bool, alt: bool) -> Option
     }
     Some(match (ctrl, key) {
         (true, 0x4f) if shift => ID_COLLECTION,
+        (true, 0x4e) if shift => ID_PRIVATE,
+        (true, 0x4c) if shift => ID_FILL_LOGIN,
         (true, 0x44) => ID_BOOKMARK,
         (true, 0x46) | (false, 0x72) => ID_FIND,
         (true, 0x48) => ID_HISTORY,
@@ -1195,6 +1269,14 @@ unsafe fn tab_menu(button: HWND, point: LPARAM) {
         for (id, label) in [
             (ID_NEW_TAB, "Новая вкладка\tCtrl+T"),
             (ID_DUPLICATE_AT, "Дублировать вкладку"),
+            (
+                ID_PIN,
+                if GetWindowLongPtrW(button, GWLP_USERDATA) & 2 != 0 {
+                    "Открепить вкладку"
+                } else {
+                    "Закрепить вкладку"
+                },
+            ),
             (ID_REOPEN, "Вернуть закрытую страницу\tCtrl+Shift+T"),
             (ID_CLOSE_AT, "Закрыть вкладку"),
         ] {
@@ -1322,13 +1404,46 @@ unsafe extern "system" fn button_proc(
                 }
                 return 0;
             }
+            if !middle && !RemovePropW(h, wide("Drag").as_ptr()).is_null() {
+                ReleaseCapture();
+                let parent = GetParent(h);
+                let from = GetDlgCtrlID(h) as usize - ID_TAB_BASE;
+                let mut p = windows_sys::Win32::Foundation::POINT { x, y };
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut p);
+                windows_sys::Win32::Graphics::Gdi::ScreenToClient(parent, &mut p);
+                let dest = ChildWindowFromPointEx(parent, p, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+                let to = GetDlgCtrlID(dest);
+                if to >= ID_TAB_BASE as i32 && dest != h {
+                    SendMessageW(
+                        parent,
+                        WM_COMMAND,
+                        ID_MOVE,
+                        ((from << 16) | (to as usize - ID_TAB_BASE)) as isize,
+                    );
+                } else if dest == h {
+                    SendMessageW(parent, WM_COMMAND, ID_TAB_BASE + from, 0);
+                }
+                return 0;
+            }
         } else if middle || close {
             SetPropW(h, wide("CirrioClose").as_ptr(), (1 + middle as usize) as _);
             windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(h);
             return 0;
         }
     }
+    if tab != 0 && matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+        SetPropW(h, wide("Drag").as_ptr(), 1usize as _);
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(h);
+        return 0;
+    }
+    if msg == WM_MOUSEMOVE
+        && !GetPropW(h, wide("Drag").as_ptr()).is_null()
+        && ((l as i16 as i32) < 0 || l as i16 > 60)
+    {
+        SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE));
+    }
     if msg == WM_CAPTURECHANGED {
+        RemovePropW(h, wide("Drag").as_ptr());
         RemovePropW(h, wide("CirrioClose").as_ptr());
     }
     DefSubclassProc(h, msg, w, l)
@@ -1362,12 +1477,30 @@ unsafe extern "system" fn edit_proc(
     if msg == WM_CHAR && matches!(w, 13 | 27) {
         return 0;
     }
+    if _data == 0 && msg == WM_CHAR && w >= 32 && GetKeyState(0x11) >= 0 {
+        let result = DefSubclassProc(h, msg, w, l);
+        let prefix = text(h);
+        let len = prefix.encode_utf16().count();
+        let selection = SendMessageW(h, 0xb0, 0, 0) as usize;
+        if (2..=256).contains(&len) && selection == (len | (len << 16)) {
+            let parent = GetParent(h);
+            let suggestion = (GetWindowLongPtrW(parent, GWLP_USERDATA) as *const CoreState)
+                .as_ref()
+                .and_then(|s| s.profile.suggest(&prefix));
+            if let Some(value) = suggestion {
+                set_text(h, &value);
+                SendMessageW(h, 0xb1, len, -1);
+            }
+        }
+        return result;
+    }
     DefSubclassProc(h, msg, w, l)
 }
 
 fn start(initial: Option<&str>) -> Result<(), String> {
-    let profile = local_app_data()?.join("Cirrio").join("CoreProfile");
+    let profile = profile_root()?;
     let prefs = Profile::open(&profile).map_err(|e| e.to_string())?;
+    protection::initialize();
     let settings = &prefs.settings;
     unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
@@ -1396,7 +1529,12 @@ fn start(initial: Option<&str>) -> Result<(), String> {
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             class.as_ptr(),
-            wide("Cirrio").as_ptr(),
+            wide(if private_window() {
+                "Cirrio · Приватное окно"
+            } else {
+                "Cirrio"
+            })
+            .as_ptr(),
             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
             34,
             34,
@@ -1412,10 +1550,10 @@ fn start(initial: Option<&str>) -> Result<(), String> {
         }
         let adapter = ChromiumEngine::new(hwnd, &prefs)?;
         let tabs_path = profile.join("tabs.json");
-        let (saved_tabs, saved_active) = if settings.restore {
+        let (saved_tabs, saved_active, pins) = if settings.restore && !private_window() {
             read_saved_tabs(&tabs_path, settings)
         } else {
-            (vec![], 0)
+            (vec![], 0, 0)
         };
         let external = initial.and_then(cirrio::web);
         let home = saved_tabs
@@ -1433,6 +1571,9 @@ fn start(initial: Option<&str>) -> Result<(), String> {
         if !saved_tabs.is_empty() {
             for url in saved_tabs.into_iter().skip(1) {
                 let _ = controller.new_tab(url);
+            }
+            for pos in 0..pins {
+                let _ = controller.toggle_pin(pos);
             }
             if let Some(url) = external {
                 let _ = controller.new_tab(url);
@@ -1489,7 +1630,14 @@ fn start(initial: Option<&str>) -> Result<(), String> {
             ("Настройки", ID_SETTINGS),
             ("Загрузки", ID_DOWNLOADS),
             ("Перейти", ID_GO),
-            ("Cirrio", ID_BRAND),
+            (
+                if private_window() {
+                    "Приватно"
+                } else {
+                    "Cirrio"
+                },
+                ID_BRAND,
+            ),
             ("−", ID_MINIMIZE),
             ("□", ID_MAXIMIZE),
             ("×", ID_CLOSE_WINDOW),

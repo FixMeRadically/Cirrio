@@ -124,7 +124,7 @@ wrap_client! {
             }
             if let Some(args) = msg.argument_list() {
                 let action = string(args.string(0));
-                if action.len() <= 131072 && (action.len()<=512 || matches!(panel,Panel::Home|Panel::History)) {
+                if action.len() <= 131072 && (action.len()<=512 || matches!(panel,Panel::Home|Panel::Bookmarks|Panel::History)) {
                     self.ctx
                         .queue
                         .actions
@@ -206,7 +206,7 @@ wrap_life_span_handler! {
             _extra: Option<&mut Option<DictionaryValue>>,
             _access: Option<&mut i32>,
         ) -> i32 {
-            if gesture != 0 {
+            if gesture != 0 && self.ctx.queue.current.get()==Some(self.ctx.id) {
                 if let Some(url) = url.and_then(|s| cirrio::web(&s.to_string())) {
                     self.ctx
                         .queue
@@ -259,11 +259,25 @@ wrap_permission_handler! {
         }
     }
 }
+// CEF invokes this filter on the IO thread. Never touch the UI queue here.
+wrap_resource_request_handler! {
+    struct DenyResource;
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self,_b: Option<&mut Browser>,_f:Option<&mut Frame>,_r:Option<&mut Request>,_cb:Option<&mut Callback>)->ReturnValue {
+            ReturnValue::CANCEL
+        }
+    }
+}
 wrap_request_handler! {
     struct Navigation { ctx: Context, }
     impl RequestHandler {
+        fn resource_request_handler(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,request:Option<&mut Request>,_nav:i32,_download:i32,_initiator:Option<&CefString>,_disable:Option<&mut i32>)->Option<ResourceRequestHandler>{
+            let raw=string(request?.url());
+            if !raw.starts_with("https://") && !raw.starts_with("http://"){return None}
+            super::super::protection::blocked(&Url::parse(&raw).ok()?).then(DenyResource::new)
+        }
         fn on_open_urlfrom_tab(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,url:Option<&CefString>,_disposition:WindowOpenDisposition,gesture:i32)->i32{
-            if gesture!=0 {
+            if gesture!=0 && self.ctx.queue.current.get()==Some(self.ctx.id) {
                 if let Some(target)=url.and_then(|s|cirrio::web(&s.to_string())){
                     self.ctx.queue.views.borrow_mut().push(EngineEvent::Opened(target));
                 }
@@ -278,12 +292,16 @@ wrap_request_handler! {
             _gesture: i32,
             _redirect: i32,
         ) -> i32 {
-            if !frame.is_some_and(|f| f.is_main() != 0) {
-                return 0;
-            }
+            let main=frame.is_some_and(|f| f.is_main()!=0);
             let Some(request) = request else { return 1 };
             let url = string(request.url());
-            if self.ctx.queue.https_only.get() && cirrio::web(&url).is_some_and(|url| !trusted_transport(&url)){
+            let web=cirrio::web(&url);
+            if web.as_ref().is_some_and(super::super::protection::blocked){
+                if main{self.ctx.queue.blocked.borrow_mut().push((self.ctx.id,url));}
+                return 1
+            }
+            if !main{return 0}
+            if self.ctx.queue.https_only.get() && web.is_some_and(|url| !trusted_transport(&url)){
                 self.ctx.queue.blocked.borrow_mut().push((self.ctx.id,url));
                 return 1
             }
@@ -338,7 +356,7 @@ wrap_load_handler! {
             if let (Some(b), Some(f)) = (browser, frame) {
                 if f.is_main() != 0 {
                     self.ctx.refresh.set(true);
-                    if (200..400).contains(&_status) && self.ctx.queue.current.get()==Some(self.ctx.id){
+                    if (200..400).contains(&_status) && !super::super::private_window(){
                         self.ctx.queue.recent.borrow_mut().push((string(f.url()),self.ctx.title.borrow().clone()));
                     }
                     self.ctx.update(b)
@@ -487,6 +505,42 @@ fn risky(path: &Path) -> bool {
             | "zip"
             | "7z"
             | "rar"
+            | "xll"
+            | "xlsb"
+            | "xlam"
+            | "pptm"
+            | "sct"
+            | "msp"
+            | "msixbundle"
+            | "appxbundle"
+            | "appinstaller"
+            | "psm1"
+            | "psd1"
+            | "ws"
+            | "msc"
+            | "wsh"
+            | "vb"
+            | "inf"
+            | "ins"
+            | "isp"
+            | "hlp"
+            | "gadget"
+            | "cab"
+            | "vhd"
+            | "vhdx"
+            | "website"
+            | "search-ms"
+            | "library-ms"
+            | "xhtml"
+            | "mht"
+            | "mhtml"
+            | "py"
+            | "pyw"
+            | "sh"
+            | "tar"
+            | "gz"
+            | "xz"
+            | "bz2"
     )
 }
 fn guid(id: u32) -> String {
@@ -508,7 +562,7 @@ wrap_download_handler! {
             _url: Option<&CefString>,
             _method: Option<&CefString>,
         ) -> i32 {
-            i32::from(self.ctx.queue.allow.get())
+            i32::from(self.ctx.queue.allow.get() && self.ctx.queue.current.get()==Some(self.ctx.id))
         }
         fn on_before_download(
             &self,
@@ -521,7 +575,7 @@ wrap_download_handler! {
             let (Some(item), Some(name), Some(cb)) = (item, name, callback) else {
                 return 0;
             };
-            if !q.allow.get() {
+            if !q.allow.get() || q.current.get()!=Some(self.ctx.id) {
                 return 0;
             }
             let Some(path) = destination(q, &name.to_string()) else {
@@ -529,7 +583,7 @@ wrap_download_handler! {
             };
             let raw=string(item.url());
             let Some(url)=cirrio::web(&raw).or_else(||raw.strip_prefix("blob:").and_then(cirrio::web)) else{return 0};
-            if !trusted_transport(&url) {return 0}
+            if !trusted_transport(&url)||super::super::protection::blocked(&url) {return 0}
             if risky(&path) {
                 let question=format!("Источник  {}\nФайл  {}\n\nФайл может содержать код. Скачивай его только из проверенного источника. Продолжить?",url.origin().ascii_serialization(),name);
                 if unsafe{ MessageBoxW(self.ctx.window,wide(&question).as_ptr(),wide("Подтверди загрузку").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING) }!=IDYES{return 0}

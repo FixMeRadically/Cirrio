@@ -8,6 +8,13 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
   if (url.pathname === '/broken') return req.socket.destroy()
+  if (url.pathname === '/storage') {
+    res.setHeader('Content-Type','text/html')
+    return res.end(`<body style="background:#365892"><script>
+      document.title=document.cookie.includes('cirrio=test')||localStorage.getItem('test')?'Stored':'Clean'
+      if(location.search){document.cookie='cirrio=test; Max-Age=3600; SameSite=Lax';localStorage.setItem('test','1')}
+    </script>`)
+  }
   if (url.pathname === '/clip') {
     res.setHeader('Content-Type','video/webm')
     return res.end(fs.readFileSync(path.join(root,'clip.webm')))
@@ -44,7 +51,7 @@ const server = http.createServer((req, res) => {
   const title = {'/one':'First', '/two':'Second', '/three':'Third', '/four':'Fourth'}[url.pathname]
   if (!title) { res.writeHead(404); return res.end() }
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
-  res.end(`<!doctype html><title>${title}</title><h1>${title}</h1>
+  res.end(`<!doctype html><style>body{background:#668ab6}</style><title>${title}</title><h1>${title}</h1>
     <a href="/redirect" style="position:fixed;left:0;top:0;width:120px;height:60px;">Next</a> <input aria-label="Draft">
     <a href="/archive" download style="position:fixed;left:0;top:80px;width:120px;height:60px;">Archive</a>
     <script>
