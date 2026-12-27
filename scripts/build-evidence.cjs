@@ -49,5 +49,13 @@ metadata.dirty=Boolean(run('git','status','--porcelain','--untracked-files=no'))
 if(process.env.GITHUB_SHA && (metadata.dirty||process.env.GITHUB_SHA!==metadata.commit))throw Error('Wrong commit or modified build tree')
 const write=(k,v)=>fs.writeFileSync('dist/'+k,JSON.stringify(v,null,2)+'\n')
 write('build-metadata.json',metadata)
-write('cirrio-sbom.cdx.json',{bomFormat:'CycloneDX',specVersion:'1.5',version:1,metadata:{component:{type:'application',name:'Cirrio',version}},components})
+write('cirrio-sbom.cdx.json',{
+  bomFormat:'CycloneDX',specVersion:'1.5',serialNumber:'urn:uuid:'+crypto.randomUUID(),
+  version:1,metadata:{component:{type:'application',name:'Cirrio',version}},components
+})
+// Require the identification fields used by actions/attest before uploading any artifacts.
+const sbom=JSON.parse(fs.readFileSync('dist/cirrio-sbom.cdx.json','utf8'))
+if(sbom.bomFormat!=='CycloneDX'||sbom.specVersion!=='1.5'||
+   !/^urn:uuid:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(sbom.serialNumber))
+  throw Error('Invalid CycloneDX identification')
 console.log(metadata.commit,metadata.sha256,components.length+' components')
