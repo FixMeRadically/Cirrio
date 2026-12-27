@@ -630,13 +630,10 @@ impl Profile {
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
-        let target = parent.join(format!("Cirrio-profile-backup-{stamp}"));
-        fs::create_dir(&target).map_err(|_| "Не удалось создать папку резервной копии")?;
-        for (name, data) in self.export_records() {
-            save(&target.join(name), &data).map_err(|_| "Не удалось скопировать профиль")?;
-        }
-        Ok(())
+            .as_millis();
+        self.publish_backup(parent, stamp).map_err(|_| {
+            "Не удалось сохранить полную копию. Проверь свободное место и права на папку."
+        })
     }
     pub fn choose_folder(&mut self, engine: &mut ChromiumEngine, folder: PathBuf) {
         if !local_directory(&folder) {
