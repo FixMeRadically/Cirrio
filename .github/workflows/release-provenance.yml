@@ -1,0 +1,72 @@
+name: Build signed provenance inputs
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install NSIS
+        shell: powershell
+        run: choco install nsis --no-progress --yes
+      - name: Install dependencies
+        shell: powershell
+        run: npm.cmd ci
+      - name: Build offline installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/build.ps1 -Installer -Offline
+          if ($LASTEXITCODE) { throw 'Cirrio build failed' }
+      - name: Write build metadata
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $cef = [regex]::Match((Get-Content scripts/build.ps1 -Raw), 'cef_binary_([^_]+)_windows64_minimal').Groups[1].Value
+          $metadata = [ordered]@{
+            repository = '${{ github.repository }}'
+            commit = '${{ github.sha }}'
+            tag = '${{ github.ref_name }}'
+            cirrio = $package.version
+            rust = (rustc --version)
+            node = (node --version)
+            cef = $cef
+            installer_sha256 = (Get-FileHash "dist/Cirrio-$($package.version)-offline.exe").Hash.ToLowerInvariant()
+          }
+          $metadata | ConvertTo-Json | Set-Content dist/build-metadata.json
+      - uses: anchore/sbom-action@v0
+        with:
+          path: dist/Core
+          format: cyclonedx-json
+          output-file: dist/cirrio-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cirrio-${{ github.ref_name }}-unsigned
+          path: |
+            dist/Cirrio-*-offline.exe
+            dist/cirrio.json
+            dist/build-metadata.json
+            dist/cirrio-sbom.cdx.json
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/Cirrio-*-offline.exe

@@ -1,0 +1,28 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [core]
+  pull_request:
+    branches: [core]
+  schedule:
+    - cron: '41 4 * * 2'
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  analyze:
+    name: CodeQL JavaScript
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: javascript
+          build-mode: none
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:javascript
