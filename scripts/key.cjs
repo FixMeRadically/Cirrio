@@ -1,4 +1,5 @@
 const fs = require('node:fs')
+const path = require('node:path')
 const crypto = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 function protect(action, data) {
@@ -8,7 +9,7 @@ function protect(action, data) {
     '($b,$null,"CurrentUser"))'
   return Buffer.from(
     execFileSync(
-      'powershell.exe',
+      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-Command', cmd],
       {
         input: data.toString('base64') + '\n',
@@ -19,34 +20,53 @@ function protect(action, data) {
     'base64',
   )
 }
-const file = '.local/release.key'
+const configured = process.env.CIRRIO_SIGNING_KEY_FILE
+const file = configured ?? '.local/release.key'
+if (configured !== undefined) {
+  if (!/^[a-z]:[\\/]/i.test(file) || !fs.lstatSync(file).isFile())
+    throw Error('Expected an existing local absolute path to the protected key')
+  const resolved = fs.realpathSync.native(file)
+  const relative = path.relative(fs.realpathSync.native(path.join(__dirname, '..')), resolved)
+  if (!path.isAbsolute(relative) && !relative.startsWith('..' + path.sep))
+    throw Error('The configured key must be outside the checkout')
+}
+function signingKey() {
+  const der = protect('Unprotect', fs.readFileSync(file))
+  try {
+    const key = crypto.createPrivateKey({ key: der, type: 'pkcs8', format: 'der' })
+    const expected = crypto.createPublicKey(fs.readFileSync('public.pem'))
+    if (key.asymmetricKeyType !== 'ed25519' || !expected.equals(crypto.createPublicKey(key)))
+      throw Error('Unexpected signing identity')
+    return key
+  } finally {
+    der.fill(0)
+  }
+}
 if (process.argv[2] === 'init') {
+  if (configured !== undefined) throw Error('External signing path configured')
   if (fs.existsSync('public.pem') || fs.existsSync(file))
     throw Error('Key exists')
   fs.mkdirSync('.local', { recursive: true })
   const pair = crypto.generateKeyPairSync('ed25519')
-  fs.writeFileSync(
-    file,
-    protect(
-      'Protect',
-      pair.privateKey.export({ type: 'pkcs8', format: 'der' }),
-    ),
-    { flag: 'wx' },
-  )
+  const der = pair.privateKey.export({ type: 'pkcs8', format: 'der' })
+  try {
+    fs.writeFileSync(file, protect('Protect', der), { flag: 'wx' })
+  } finally {
+    der.fill(0)
+  }
   fs.writeFileSync(
     'public.pem',
     pair.publicKey.export({ type: 'spki', format: 'pem' }),
     { flag: 'wx' },
   )
-} else {
+} else if (process.argv[2] === 'check') {
+  signingKey()
+  console.log('Protected signing key matches public.pem')
+} else if (process.argv.length === 2) {
   const { version } = require('../package.json')
   const exe = fs.readFileSync('dist/Cirrio-' + version + '-offline.exe')
   const digest = crypto.createHash('sha256').update(exe).digest('hex')
-  const key = crypto.createPrivateKey({
-    key: protect('Unprotect', fs.readFileSync(file)),
-    format: 'der',
-    type: 'pkcs8',
-  })
+  const key = signingKey()
   const signature = crypto
     .sign(null, Buffer.from(version + ':' + digest), key)
     .toString('base64')
@@ -61,4 +81,6 @@ if (process.argv[2] === 'init') {
   )
     throw Error('Invalid signature')
   fs.writeFileSync('dist/cirrio.json', JSON.stringify(manifest))
+} else {
+  throw Error('Usage: node scripts/key.cjs [init|check]')
 }

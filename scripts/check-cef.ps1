@@ -1,30 +1,31 @@
-param([switch]$AllowOlder)
+param([switch]$CompareChrome)
 $ErrorActionPreference = 'Stop'
-Set-Location "$PSScriptRoot/.."
-$build = Get-Content scripts/build.ps1 -Raw
+. "$PSScriptRoot/engine-policy.ps1"
+$build = Get-Content "$PSScriptRoot/build.ps1" -Raw
 $match = [regex]::Match($build, 'cef_binary_([^_]+)_windows64_minimal')
 if (!$match.Success) { throw 'CEF archive pin is missing from scripts/build.ps1' }
 $pinned = $match.Groups[1].Value
 $parts = $pinned -split '\+chromium-'
 if ($parts.Count -ne 2) { throw "Invalid CEF pin $pinned" }
 $pinnedChromium = [version]$parts[1]
-$index = Invoke-RestMethod 'https://cef-builds.spotifycdn.com/index.json'
-$stable = @($index.windows64.versions | Where-Object channel -eq 'stable' | ForEach-Object {
-    [pscustomobject]@{
-        CEF = $_.cef_version
-        Chromium = [version]$_.chromium_version
-        Archive = ($_.files | Where-Object { $_.type -eq 'minimal' } | Select-Object -First 1).name
-        Sha1 = ($_.files | Where-Object { $_.type -eq 'minimal' } | Select-Object -First 1).sha1
+$index = Invoke-RestMethod 'https://cef-builds.spotifycdn.com/index.json' -TimeoutSec 90
+$latest = Get-CirrioStableEngine $index
+$report = @("Pinned CEF $pinned","Latest stable CEF $($latest.CEF)")
+$report
+if ($CompareChrome) {
+    $result = Invoke-RestMethod 'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?pageSize=1&order_by=version%20desc' -TimeoutSec 35
+    $value = $result.versions[0].version
+    if ($value -notmatch '^\d+\.\d+\.\d+\.\d+$') {throw 'Invalid Chrome version data'}
+    $message = "Chrome stable for Windows x64: $value. Embedded Chromium: $pinnedChromium."
+    $message
+    if ([version]$value -gt $pinnedChromium) {
+        $message += ' Chrome is ahead. Review upstream fixes even if the CEF pin is current.'
+        if ($env:GITHUB_ACTIONS) { Write-Output "::warning::$message" }
+        else { Write-Warning $message }
     }
-} | Sort-Object Chromium -Descending)
-if (!$stable) { throw 'Official CEF index returned no stable Windows x64 builds' }
-$latest = $stable[0]
-"Pinned CEF $pinned, Chromium $pinnedChromium"
-"Latest stable CEF $($latest.CEF), Chromium $($latest.Chromium)"
-if ($latest.Chromium -gt $pinnedChromium -and !$AllowOlder) {
-    throw "Pinned CEF is behind stable. Update scripts/build.ps1 and verify Rust bindings before release."
+    if ($env:GITHUB_STEP_SUMMARY) {
+        @($report + $message) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+    }
 }
-if ($latest.Chromium -eq $pinnedChromium -and $latest.CEF -ne $pinned) {
-    Write-Warning "Another stable CEF patch is available for the same Chromium branch: $($latest.CEF)"
-}
-if ($latest.Chromium -le $pinnedChromium) { 'CEF pin is not behind the official stable Windows x64 index.' }
+Test-CirrioEnginePin $pinned $latest
+'Exact stable Windows x64 CEF pin confirmed.'

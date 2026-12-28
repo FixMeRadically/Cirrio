@@ -37,6 +37,9 @@ jobs:
           cargo clippy --locked --release --all-targets -- -D warnings
           if ($LASTEXITCODE) { throw 'Clippy' }
           ./tests/core-install.ps1 -PackageOnly
+          if ($LASTEXITCODE) { throw 'Package validation' }
+          node --test tests/signing-storage.test.cjs
+          if ($LASTEXITCODE) { throw 'Signing storage tests' }
           node scripts/build-evidence.cjs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
