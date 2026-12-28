@@ -1,0 +1,48 @@
+name: Prepare native Chromium update
+on:
+  schedule:
+    - cron: '11 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  prepare:
+    runs-on: [self-hosted, windows, cirrio-chromium]
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+          persist-credentials: true
+      - name: Prepare stable Chromium pin
+        id: pin
+        shell: pwsh
+        run: |
+          $before = (Get-Content engine/chromium.json -Raw | ConvertFrom-Json).version
+          ./scripts/update-chromium-native.ps1
+          $after = (Get-Content engine/chromium.json -Raw | ConvertFrom-Json).version
+          "changed=$($before -ne $after)" | Out-File $env:GITHUB_OUTPUT -Append
+          "version=$after" | Out-File $env:GITHUB_OUTPUT -Append
+      - name: Build updated proof
+        if: steps.pin.outputs.changed == 'true'
+        shell: pwsh
+        env:
+          vs2026_install: C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools
+        run: ./scripts/build-chromium-native.ps1
+      - name: Create auto-merge PR
+        if: steps.pin.outputs.changed == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = '${{ steps.pin.outputs.version }}'
+          $branch = "automation/chromium-$version"
+          git config user.name "Cirrio engine updater"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c $branch
+          git add engine/chromium.json
+          git commit -m "Pin Chromium $version for native engine proof"
+          git push --set-upstream origin $branch
+          $pr = gh pr create --base core --head $branch --title "Automated Chromium $version proof pin" --body "Generated from the broad stable Chrome rollout. Native content_shell build passed on the isolated Cirrio runner. Cirrio still uses CEF until the native engine acceptance gates are complete."
+          gh pr merge $pr --auto --squash
