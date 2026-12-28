@@ -1,4 +1,4 @@
-param([string]$Executable = "$PSScriptRoot\..\dist\Core\Cirrio.exe")
+param([string]$Executable = "$PSScriptRoot\..\dist\Core\Cirrio.exe",[switch]$TokenHelperOnly)
 $ErrorActionPreference='Stop'
 Add-Type @"
 using System;
@@ -29,6 +29,7 @@ public static class CirrioToken {
  }
 }
 "@
+if ($TokenHelperOnly) { return }
 $profile=Join-Path $PWD (".local\cef-sandbox-"+[guid]::NewGuid())
 New-Item $profile -ItemType Directory | Out-Null
 $psi=[Diagnostics.ProcessStartInfo]::new()

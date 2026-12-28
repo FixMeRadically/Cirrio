@@ -1,20 +1,63 @@
-param([string]$Root = 'D:\CirrioEngine',[string]$Out = 'out\CirrioNative')
+param(
+    [string]$Root = 'D:\CirrioEngine',
+    [ValidateRange(1,64)][int]$Jobs = 10,
+    [switch]$Sync
+)
 $ErrorActionPreference = 'Stop'
-$manifest = Get-Content "$PSScriptRoot\..\engine\chromium.json" -Raw | ConvertFrom-Json
-$src = Join-Path $Root 'checkout\src'
+. "$PSScriptRoot/native-pin.ps1"
+$pin = Read-CirrioPin "$PSScriptRoot/../engine/chromium.json"
 $depot = Join-Path $Root 'depot_tools'
-if (!(Test-Path "$src\content\shell\BUILD.gn")) { throw 'Chromium checkout is incomplete' }
-if ((git -C $src rev-parse HEAD) -ne $manifest.commit) { throw 'Chromium checkout does not match engine/chromium.json' }
-$env:PATH = "$depot;$env:PATH"; $env:DEPOT_TOOLS_UPDATE = '0'; $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
-$env:vs2026_install = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools'
-Set-Location $src
-$outDir = Join-Path $src $Out
-New-Item $outDir -ItemType Directory -Force | Out-Null
-@('is_debug = false','is_component_build = false','symbol_level = 1','use_jumbo_build = true','blink_symbol_level = 0','enable_nacl = false','target_cpu = "x64"','is_official_build = false') | Set-Content (Join-Path $outDir 'args.gn') -Encoding utf8
-& "$depot\gn.bat" gen $Out
-if ($LASTEXITCODE) { throw 'GN generation failed' }
-& "$depot\autoninja.bat" -C $Out content_shell
-if ($LASTEXITCODE) { throw 'Chromium content_shell build failed' }
-$binary = Join-Path $outDir 'content_shell.exe'
-if (!(Test-Path $binary)) { throw 'content_shell.exe missing after build' }
-Get-FileHash $binary
+$src = Join-Path $Root 'checkout\src'
+if ((git -C $depot rev-parse HEAD) -cne 'f16280dcfa3b87960a46ddd57f019f0f6a66c683') {
+    throw 'Unexpected depot_tools revision'
+}
+if ((git -C $src remote get-url origin) -cne $pin.source) { throw 'Unexpected Chromium remote' }
+$env:PATH = "$depot;$env:PATH"
+$env:DEPOT_TOOLS_UPDATE = '0'
+$env:DEPOT_TOOLS_METRICS = '0'
+$env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
+$env:GIT_CONFIG_COUNT = '2'
+$env:GIT_CONFIG_KEY_0 = 'core.autocrlf'
+$env:GIT_CONFIG_VALUE_0 = 'false'
+$env:GIT_CONFIG_KEY_1 = 'core.longpaths'
+$env:GIT_CONFIG_VALUE_1 = 'true'
+$env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules"
+if (!$env:vs2026_install) { $env:vs2026_install = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools' }
+Push-Location $src
+try {
+    if ($Sync) {
+        if ((Get-CirrioTag $pin.version) -cne $pin.commit) { throw 'Official tag mismatch' }
+        & "$depot\gclient.bat" sync --revision "src@$($pin.commit)" --no-history --nohooks --jobs=8
+        if ($LASTEXITCODE) { throw 'Chromium sync failed' }
+        & "$depot\gclient.bat" runhooks
+        if ($LASTEXITCODE) { throw 'Chromium hooks failed' }
+    }
+    if ((git rev-parse HEAD) -cne $pin.commit) { throw 'Chromium checkout does not match manifest' }
+    if (!(Test-Path cirrio)) {
+        New-Item cirrio -ItemType Directory | Out-Null
+        New-Item cirrio\.cirrio-source -ItemType File | Out-Null
+    }
+    if (!(Test-Path cirrio\.cirrio-source -PathType Leaf)) { throw 'Foreign cirrio directory' }
+    foreach ($file in 'main.cc','window.cc','window.h','BUILD.gn') {
+        $path = "$PSScriptRoot/../engine/native/$file"
+        if (!(Test-Path "cirrio/$file") -or (Get-FileHash $path).Hash -ne (Get-FileHash "cirrio/$file").Hash) {
+            Copy-Item -LiteralPath $path -Destination cirrio -Force
+        }
+    }
+    $out = 'out\CirrioNative'
+    New-Item $out -ItemType Directory -Force | Out-Null
+    $gnArgs = @('is_debug = false','is_component_build = false','symbol_level = 0','use_jumbo_build = true',
+        'blink_symbol_level = 0','target_cpu = "x64"','is_official_build = false',
+        'root_extra_deps = [ "//cirrio:cirrio_native" ]') -join [Environment]::NewLine
+    $argsPath = "$src\$out\args.gn"
+    if (!(Test-Path $argsPath) -or [IO.File]::ReadAllText($argsPath).Trim() -cne $gnArgs) {
+        [IO.File]::WriteAllText($argsPath, $gnArgs)
+    }
+    if (!(Test-Path "$out\build.ninja")) {
+        & "$depot\gn.bat" gen $out
+        if ($LASTEXITCODE) { throw 'GN generation failed' }
+    }
+    & "$depot\autoninja.bat" -C $out cirrio_native -j $Jobs
+    if ($LASTEXITCODE) { throw 'Chromium native build failed' }
+    Get-FileHash "$out\cirrio_native.exe","$out\cirrio_native.pak","$out\args.gn"
+} finally { Pop-Location }

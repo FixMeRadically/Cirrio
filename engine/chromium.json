@@ -3,7 +3,7 @@
   "version": "159.0.8154.113",
   "source": "https://chromium.googlesource.com/chromium/src.git",
   "commit": "d5259508ce2741a8a95a777bc5322901f84ffbf2",
-  "target": "content_shell",
+  "target": "cirrio_native",
   "platform": "windows-x64",
   "status": "proof-only"
 }

@@ -36,4 +36,6 @@ jobs:
         run: node scripts/security-policy.cjs
       - name: Test engine release policy offline
         shell: pwsh
-        run: ./tests/engine-policy.ps1
+        run: |
+          ./tests/engine-policy.ps1
+          ./tests/chromium-native-policy.ps1
