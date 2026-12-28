@@ -477,6 +477,57 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires tests/core-low-space.ps1 on a disposable Windows runner"]
+    fn full_volume_recovery() {
+        assert_eq!(env::var("CIRRIO_RUNNER").as_deref(), Ok("github-hosted"));
+        let root = PathBuf::from(env::var_os("CIRRIO_TEST_LOW_SPACE").unwrap());
+        let id = root.file_name().unwrap().to_str().unwrap();
+        assert!(id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(root.join("reserve").is_file());
+        let live = root.join("profile");
+        let mut profile = Profile::open(&live).unwrap();
+        let mut original = b"[]".to_vec();
+        original.resize(8 * 1024 * 1024, b' ');
+        let file = live.join(FILES[0]);
+        fs::write(&file, &original).unwrap();
+        let large = json!({"title":"a".repeat(original.len()), "url":"https://unit.invalid/"});
+        profile.links.push(large);
+        let full = |e: io::Error| {
+            assert!(matches!(e.raw_os_error(), Some(39 | 112)), "{e}");
+        };
+        let backups = root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        full(profile.publish_backup(&backups, 1).unwrap_err());
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 0);
+        let next = Transfer {
+            settings: profile.settings.clone(),
+            links: profile.links.clone(),
+            recent: vec![],
+            items: vec![],
+        };
+        assert_eq!(profile.install_transfer(next).unwrap_err(), WRITE_ERROR);
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert!(!live.join("restore.preparing").exists());
+        let pending = live.join("restore.pending");
+        fs::create_dir(&pending).unwrap();
+        fs::write(pending.join("journal"), MARKER).unwrap();
+        for name in &FILES[1..] {
+            fs::write(pending.join(name), b"[]").unwrap();
+        }
+        let saved = pending.join("favorites.json.old");
+        fs::rename(&file, &saved).unwrap();
+        fs::write(&file, b"[{}]").unwrap();
+        full(recover(&live).unwrap_err());
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        assert_eq!(fs::read(&file).unwrap(), b"[{}]");
+        fs::remove_file(root.join("reserve")).unwrap();
+        recover(&live).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert!(!pending.exists());
+        fs::write(root.join("verified"), b"ok").unwrap();
+    }
+
+    #[test]
     fn backup_collision_preserves_existing_copy_and_cleans_stage() {
         let root = env::temp_dir().join(format!(
             "cirrio-backup-test-{}-{}",

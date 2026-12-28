@@ -41,6 +41,11 @@ jobs:
           node --test tests/signing-storage.test.cjs
           if ($LASTEXITCODE) { throw 'Signing storage tests' }
           node scripts/build-evidence.cjs
+      - name: Verify recovery on a full disposable Windows volume
+        shell: pwsh
+        env:
+          CIRRIO_RUNNER: ${{ runner.environment }}
+        run: ./tests/core-low-space.ps1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Cirrio-${{ github.sha }}
