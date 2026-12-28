@@ -4,7 +4,7 @@ on:
     branches: [core]
   pull_request:
   schedule:
-    - cron: '17 3 * * 1'
+    - cron: '17 3 * * *'
 permissions:
   contents: read
 jobs:

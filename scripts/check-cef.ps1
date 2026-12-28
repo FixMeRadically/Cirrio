@@ -13,12 +13,13 @@ $latest = Get-CirrioStableEngine $index
 $report = @("Pinned CEF $pinned","Latest stable CEF $($latest.CEF)")
 $report
 if ($CompareChrome) {
-    $result = Invoke-RestMethod 'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?pageSize=1&order_by=version%20desc' -TimeoutSec 35
-    $value = $result.versions[0].version
-    if ($value -notmatch '^\d+\.\d+\.\d+\.\d+$') {throw 'Invalid Chrome version data'}
-    $message = "Chrome stable for Windows x64: $value. Embedded Chromium: $pinnedChromium."
+    $result = Invoke-RestMethod 'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions/all/releases?filter=endtime%3Dnone&order_by=version%20desc&pageSize=100' -TimeoutSec 35
+    if ($result.nextPageToken) {throw 'Unexpected partial Chrome rollout data'}
+    $rollout = Get-CirrioChromeRollout $result.releases
+    $wide = if ($rollout.Wide) {$rollout.Wide.Version} else {'no rollout at or above 50%'}
+    $message = "Chrome stable Windows x64, broad rollout: $wide. Newest active rollout: $($rollout.Latest.Version). Embedded Chromium: $pinnedChromium."
     $message
-    if ([version]$value -gt $pinnedChromium) {
+    if ($rollout.Latest.Version -gt $pinnedChromium) {
         $message += ' Chrome is ahead. Review upstream fixes even if the CEF pin is current.'
         if ($env:GITHUB_ACTIONS) { Write-Output "::warning::$message" }
         else { Write-Warning $message }
