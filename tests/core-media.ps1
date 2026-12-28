@@ -1,3 +1,4 @@
+param([switch]$LocalMicrophone)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 $tools="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake"
@@ -16,18 +17,23 @@ try {
     $data="$profile/Cirrio/CoreProfile"
     New-Item $data -ItemType Directory -Force | Out-Null
     [IO.File]::WriteAllText("$data/settings.json",'{"restore":false,"ask_each_time":false}')
-    foreach($kind in 'audio','video'){
+    $env:CIRRIO_TEST_LOCAL_MIC_ONCE=$null
+    $kinds=if($LocalMicrophone){'audio'}else{'audio','video'}
+    foreach($kind in $kinds){
         $mask=if($kind -eq 'audio'){1}else{2}
         foreach($allowed in $true,$false){
             $permissions=@{}
             $permissions["https://login-a.test|v2-media|$mask"]=$allowed
             [IO.File]::WriteAllText("$data/permissions.json",($permissions|ConvertTo-Json))
-            Start-Core "https://login-a.test/$kind"
+            if($LocalMicrophone -and $allowed){$env:CIRRIO_TEST_LOCAL_MIC_ONCE='1'}
+            try { Start-Core "https://login-a.test/$kind" }
+            finally { $env:CIRRIO_TEST_LOCAL_MIC_ONCE=$null }
             if($process.MainWindowTitle -notlike '*VaultFixture*'){throw 'Not a fixture'}
             Wait-Until { (Read-Control 200) -match '^(TrackStopped|InvalidTrack|\w+Error)$' } "Media $kind did not finish in foreground"
             $expected=if($allowed){'TrackStopped'}else{'NotAllowedError'}
             if ((Read-Control 200) -ne $expected){throw "Unexpected $kind outcome: $(Read-Control 200)"}
-            Write-Output "Virtual $kind $expected"
+            $source=if($LocalMicrophone -and $allowed){'Local device'}else{'Virtual'}
+            Write-Output "$source $kind $expected"
             Close-Core
         }
     }

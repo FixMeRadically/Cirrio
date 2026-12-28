@@ -21,16 +21,18 @@ function protect(action, data) {
   )
 }
 const configured = process.env.CIRRIO_SIGNING_KEY_FILE
-const file = configured ?? '.local/release.key'
-if (configured !== undefined) {
-  if (!/^[a-z]:[\\/]/i.test(file) || !fs.lstatSync(file).isFile())
-    throw Error('Expected an existing local absolute path to the protected key')
-  const resolved = fs.realpathSync.native(file)
+const local = process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'CirrioSigning')
+const file = configured ?? (local && path.join(local, 'release.key'))
+if (!file || !/^[a-z]:[\\/]/i.test(file)) throw Error('Expected a local absolute path to the protected key')
+function requireOutsideCheckout(target) {
+  const resolved = fs.realpathSync.native(target)
   const relative = path.relative(fs.realpathSync.native(path.join(__dirname, '..')), resolved)
-  if (!path.isAbsolute(relative) && !relative.startsWith('..' + path.sep))
+  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))
     throw Error('The configured key must be outside the checkout')
 }
 function signingKey() {
+  if (!fs.lstatSync(file).isFile()) throw Error('Expected a regular protected key file')
+  requireOutsideCheckout(file)
   const der = protect('Unprotect', fs.readFileSync(file))
   try {
     const key = crypto.createPrivateKey({ key: der, type: 'pkcs8', format: 'der' })
@@ -44,9 +46,10 @@ function signingKey() {
 }
 if (process.argv[2] === 'init') {
   if (configured !== undefined) throw Error('External signing path configured')
-  if (fs.existsSync('public.pem') || fs.existsSync(file))
+  if (fs.existsSync('public.pem') || fs.existsSync(file) || fs.existsSync('.local/release.key'))
     throw Error('Key exists')
-  fs.mkdirSync('.local', { recursive: true })
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  requireOutsideCheckout(path.dirname(file))
   const pair = crypto.generateKeyPairSync('ed25519')
   const der = pair.privateKey.export({ type: 'pkcs8', format: 'der' })
   try {

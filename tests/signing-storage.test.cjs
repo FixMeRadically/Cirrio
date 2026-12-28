@@ -22,7 +22,7 @@ test('Windows DPAPI, external signing and wrong-key refusal', {
   const external = path.join(tmp, 'synthetic.key')
   const original = path.join(tmp, 'a')
   function run(cwd, args, file, ok = true) {
-    const env = { ...process.env }
+    const env = { ...process.env, LOCALAPPDATA: cwd + '-account' }
     delete env.CIRRIO_SIGNING_KEY_FILE
     if (file) env.CIRRIO_SIGNING_KEY_FILE = file
     const r = spawnSync(process.execPath, ['scripts/key.cjs', ...args], { cwd, env, encoding:'utf8' })
@@ -36,10 +36,13 @@ test('Windows DPAPI, external signing and wrong-key refusal', {
     }
     run(original, ['check'])
     run(original, ['check'], external, false)
-    fs.copyFileSync(path.join(tmp, 'b/.local/release.key'), external)
+    fs.copyFileSync(path.join(tmp, 'b-account/CirrioSigning/release.key'), external)
     run(original, ['check'], external, false)
-    fs.renameSync(path.join(original, '.local/release.key'), path.join(tmp, 'own.key'))
+    fs.renameSync(path.join(tmp, 'a-account/CirrioSigning/release.key'), path.join(tmp, 'own.key'))
     const own = path.join(tmp, 'own.key')
+    fs.mkdirSync(path.join(original, '.local'))
+    fs.copyFileSync(own, path.join(original, '.local/release.key'))
+    run(original, ['check'], undefined, false)
     run(original, ['check'], own)
     fs.writeFileSync(path.join(original, 'package.json'), '{"version":"1.0.0"}')
     fs.mkdirSync(path.join(original, 'dist'))

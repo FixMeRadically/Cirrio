@@ -9,7 +9,7 @@ if(!$encryption -or $encryption.VolumeStatus -ne 'FullyEncrypted' -or $encryptio
     throw 'Expected an unlocked and fully encrypted BitLocker volume with protection on'
 }
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$source=Join-Path $root '.local/release.key'
+$source=Join-Path $env:LOCALAPPDATA 'CirrioSigning\release.key'
 $destination="$($drive):\Cirrio-release.key"
 $prior=$env:CIRRIO_SIGNING_KEY_FILE
 Push-Location $root

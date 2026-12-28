@@ -5,8 +5,12 @@ const fs = require('node:fs')
 const home = 'chrome-extension://doidfhhojjfphbjglecbgonpmcajgeob/'
 const local = path.resolve(process.env.CIRRIO_TEST_ROOT || '.local')
 const server = http.createServer((req, res) => {
-  res.setHeader('content-type', 'text/html')
-  res.end('<title>Page ' + req.url + '</title><a href="/two">Next</a>')
+  res.setHeader('content-type', 'text/html; charset=utf-8')
+  res.setHeader('Content-Security-Policy', "default-src 'none'; base-uri 'none'; form-action 'none'")
+  if (req.url === '/one') return res.end('<title>Page /one</title><a href="/two">Next</a>')
+  if (req.url === '/two') return res.end('<title>Page /two</title><a href="/two">Next</a>')
+  res.writeHead(404)
+  res.end('Not found')
 })
 async function run() {
   const puppeteer = await import('puppeteer-core')

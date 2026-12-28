@@ -2,7 +2,7 @@
 //! network listeners, real accounts, form submission or password logging.
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
-pub(super) fn handles(raw: &str) -> bool {
+pub(in crate::core_host::chromium) fn handles(raw: &str) -> bool {
     matches!(
         raw,
         "https://login-a.test/"
