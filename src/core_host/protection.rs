@@ -1,35 +1,69 @@
 use std::{
     collections::HashSet,
-    io::Read,
+    io::{Read, Write},
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         OnceLock, RwLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
 const SOURCE:&str="https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt";
 const MAX: u64 = 12 * 1024 * 1024;
-static FEED: OnceLock<RwLock<HashSet<Box<str>>>> = OnceLock::new();
+const INTERVAL: u64 = 8 * 3600;
+const RETRY: u64 = 15 * 60;
+#[derive(Default)]
+struct Database {
+    version: [u32; 4],
+    domains: HashSet<Box<str>>,
+}
+static FEED: OnceLock<RwLock<Database>> = OnceLock::new();
+static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
-fn parse(text: &str) -> Option<HashSet<Box<str>>> {
-    if text.len() > MAX as usize || !text.starts_with("# Title: HaGeZi") {
+fn parse(text: &str) -> Option<Database> {
+    if text.len() > MAX as usize
+        || !text.starts_with("# Title: HaGeZi's Threat Intelligence Feeds - medium")
+    {
         return None;
     }
-    let list: HashSet<Box<str>> = text
+    let field = |key: &str| text.lines().take(24).find_map(|s| s.strip_prefix(key));
+    let count = field("# Number of entries: ")?.parse::<usize>().ok()?;
+    let raw = field("# Version: ")?;
+    if !(10000..=500000).contains(&count) || raw.len() > 32 {
+        return None;
+    }
+    let version: [u32; 4] = raw
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .try_into()
+        .ok()?;
+    let mut domains = HashSet::with_capacity(count);
+    for domain in text
         .lines()
         .map(str::trim)
-        .filter(|s| {
-            s.len() <= 253
-                && s.contains('.')
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
-        })
-        .map(|s| s.to_ascii_lowercase().into_boxed_str())
-        .collect();
-    (list.len() >= 10000).then_some(list)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+    {
+        if domain.len() > 253
+            || !domain.contains('.')
+            || domains.len() >= count
+            || !domain.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+            || !domains.insert(domain.to_ascii_lowercase().into_boxed_str())
+        {
+            return None;
+        }
+    }
+    (domains.len() == count).then_some(Database { version, domains })
 }
 fn matches(host: &str, set: &HashSet<Box<str>>) -> bool {
     let mut name = host.trim_end_matches('.');
@@ -94,7 +128,7 @@ pub fn blocked(url: &Url) -> bool {
     };
     FEED.get()
         .and_then(|f| f.read().ok())
-        .is_some_and(|s| matches(host, &s))
+        .is_some_and(|s| matches(host, &s.domains))
 }
 fn location() -> Option<std::path::PathBuf> {
     Some(
@@ -103,7 +137,7 @@ fn location() -> Option<std::path::PathBuf> {
             .join("Cirrio/CoreProfile/threats.txt"),
     )
 }
-fn update(path: &Path) -> Option<HashSet<Box<str>>> {
+fn update(path: &Path) -> Option<Database> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
@@ -122,10 +156,43 @@ fn update(path: &Path) -> Option<HashSet<Box<str>>> {
         .read_to_string(&mut text)
         .ok()?;
     let list = parse(&text)?;
-    let temp = path.with_extension("part");
-    std::fs::write(&temp, &text).ok()?;
-    std::fs::rename(temp, path).ok()?;
+    if let Some(lock) = FEED.get() {
+        let current = lock.read().ok()?;
+        if !acceptable(&current, &list) {
+            return None;
+        }
+    }
+    replace(path, text.as_bytes()).ok()?;
     Some(list)
+}
+fn acceptable(old: &Database, next: &Database) -> bool {
+    next.version > old.version || (next.version == old.version && next.domains == old.domains)
+}
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = path.with_extension(format!("{}.{}.part", std::process::id(), now()));
+    let mut file = std::fs::File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
+}
+fn now() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs()
+}
+fn delay(cache_age: Option<Duration>) -> u64 {
+    INTERVAL.saturating_sub(cache_age.map_or(INTERVAL, |age| age.as_secs()))
+}
+pub fn poll() {
+    if now() >= DEADLINE.load(Ordering::Acquire) {
+        refresh()
+    }
 }
 pub fn initialize() {
     let Some(path) = location() else { return };
@@ -140,38 +207,55 @@ pub fn initialize() {
             let _ = FEED.set(RwLock::new(list));
         }
     }
-    if !valid
-        || meta
-            .and_then(|m| m.modified().ok()?.elapsed().ok())
-            .is_none_or(|age| age.as_secs() > 28800)
-    {
-        refresh()
+    if !super::private_window() {
+        let age = meta
+            .filter(|_| valid)
+            .and_then(|m| m.modified().ok()?.elapsed().ok());
+        DEADLINE.store(now() + delay(age), Ordering::Release);
+        poll()
     }
 }
 pub fn refresh() {
     if super::private_window() || BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
-    std::thread::spawn(|| {
-        let list = location().and_then(|path| update(&path));
-        FAILED.store(list.is_none(), Ordering::Release);
-        if let Some(list) = list {
-            if let Ok(mut old) = FEED.get_or_init(Default::default).write() {
-                *old = list;
+    DEADLINE.store(u64::MAX, Ordering::Release);
+    if std::thread::Builder::new()
+        .name("cirrio-domains".into())
+        .spawn(|| {
+            let list = location().and_then(|path| update(&path));
+            let mut ok = false;
+            if let Some(list) = list {
+                if let Ok(mut old) = FEED.get_or_init(Default::default).write() {
+                    let previous = std::mem::replace(&mut *old, list);
+                    drop(old);
+                    drop(previous);
+                    ok = true;
+                }
             }
-        }
-        BUSY.store(false, Ordering::Release);
-    });
+            finish(ok)
+        })
+        .is_err()
+    {
+        finish(false);
+    }
+}
+fn finish(ok: bool) {
+    FAILED.store(!ok, Ordering::Release);
+    DEADLINE.store(now() + if ok { INTERVAL } else { RETRY }, Ordering::Release);
+    BUSY.store(false, Ordering::Release);
 }
 pub fn status() -> String {
     let n = FEED
         .get()
         .and_then(|f| f.read().ok())
-        .map_or(0, |s| s.len());
+        .map_or(0, |s| s.domains.len());
     let state = if BUSY.load(Ordering::Acquire) {
         "Обновление…"
+    } else if FAILED.load(Ordering::Acquire) && n > 0 {
+        "Работает сохранённая база. Повтор через 15 мин"
     } else if FAILED.load(Ordering::Acquire) {
-        "Обновить список не удалось"
+        "База недоступна. Повтор через 15 мин"
     } else if n == 0 {
         "Список недоступен"
     } else {
@@ -181,6 +265,62 @@ pub fn status() -> String {
 }
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_schedule_and_feed_integrity() {
+        assert_eq!(delay(None), 0);
+        assert_eq!(delay(Some(Duration::ZERO)), INTERVAL);
+        assert_eq!(delay(Some(Duration::from_secs(INTERVAL - 1))), 1);
+        assert_eq!(delay(Some(Duration::from_secs(INTERVAL + 1))), 0);
+        let mut text = String::from("# Title: HaGeZi's Threat Intelligence Feeds - medium version\n# Number of entries: 10000\n# Version: 2026.1228.0746.12\n");
+        for n in 0..10000 {
+            text.push_str(&format!("host{n}.invalid\n"));
+        }
+        let old = parse(&text).unwrap();
+        assert!(parse(text.trim_end_matches("host9999.invalid\n")).is_none());
+        assert!(parse(&text.replace("host5.invalid", "host6.invalid")).is_none());
+        assert!(parse(&text.replace("host5.invalid", "host..invalid")).is_none());
+        assert!(parse(&text.replace("host5.invalid", "<html>")).is_none());
+        assert!(parse(&text.replace("host5.invalid", "com")).is_none());
+        let mut next = parse(&text).unwrap();
+        assert!(acceptable(&old, &next));
+        next.domains.remove("host5.invalid");
+        assert!(!acceptable(&old, &next));
+        next.version[3] -= 1;
+        assert!(!acceptable(&old, &next));
+        next.version[3] += 2;
+        assert!(acceptable(&old, &next));
+    }
+
+    #[test]
+    fn locked_cache_survives_failed_replacement() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "cirrio-list-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("threats.txt");
+        replace(&path, b"verified").unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(replace(&path, b"next").is_err());
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), b"verified");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        replace(&path, b"next").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"next");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn exclude_secrets() {
         for value in [

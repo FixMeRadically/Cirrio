@@ -1,3 +1,20 @@
+function Get-CirrioChromeRollout {
+    param([Parameter(Mandatory)]$Releases)
+    $live = foreach ($release in $Releases) {
+        if ($release.version -notmatch '^\d+\.\d+\.\d+\.\d+$' -or
+            $null -eq $release.fraction -or [double]$release.fraction -lt 0 -or [double]$release.fraction -gt 1) {
+            throw 'Invalid Chrome rollout data'
+        }
+        if (!$release.serving.endTime -and $release.fraction -gt 0) {
+            [pscustomobject]@{Version=[version]$release.version; Fraction=[double]$release.fraction}
+        }
+    }
+    $wide = $live | Where-Object Fraction -ge 0.5 | Sort-Object Version -Descending | Select-Object -First 1
+    $early = $live | Sort-Object Version -Descending | Select-Object -First 1
+    if (!$early) {throw 'No active Chrome rollout'}
+    [pscustomobject]@{Wide=$wide; Latest=$early}
+}
+
 function Get-CirrioStableEngine {
     param([Parameter(Mandatory)]$Index)
     $builds = foreach ($build in $Index.windows64.versions) {

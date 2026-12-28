@@ -779,6 +779,7 @@ impl Profile {
         data
     }
     pub fn poll_update(&mut self) {
+        super::protection::poll();
         if self.threats != super::protection::status() {
             self.threats = super::protection::status();
             self.revision += 1;

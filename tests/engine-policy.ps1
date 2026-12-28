@@ -29,3 +29,14 @@ $current.chromium_version='invalid'
 Assert-Rejection {Get-CirrioStableEngine $index} 'Unexpected stable'
 Assert-Rejection {Get-CirrioStableEngine @{}} 'No matching minimal archive'
 Write-Output 'Stable channel, version order, CEF patch, build identity and invalid index checks passed.'
+$rows = @(
+    @{version='160.0.8195.45';fraction=0}
+    @{version='160.0.8195.44';fraction=0.01}
+    @{version='159.0.8154.113';fraction=0.99}
+    @{version='161.0.1.1';fraction=1;serving=@{endTime='2026-12-01T00:00:00Z'}}
+)
+$r=Get-CirrioChromeRollout $rows
+if ($r.Wide.Version.ToString() -ne '159.0.8154.113' -or $r.Latest.Version.ToString() -ne '160.0.8195.44'){throw 'Rollout classification failed'}
+Assert-Rejection {Get-CirrioChromeRollout @($rows[0])} 'No active'
+Assert-Rejection {Get-CirrioChromeRollout @(@{version='160.0.0.0';fraction=2})} 'Invalid Chrome'
+'Chrome rollout checks passed.'

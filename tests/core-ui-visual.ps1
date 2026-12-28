@@ -671,7 +671,11 @@ try {
     if((Test-Path $temporary) -or (Get-FileHash "$coreRoot/history.json").Hash -ne $savedHistory){throw 'Private crash cleanup failed'}
     Write-Output 'Private worker crash cleanup verified'
     if(Test-Path "$coreRoot/threats.txt"){
-        [IO.File]::AppendAllText("$coreRoot/threats.txt",([Environment]::NewLine + "cirrio-protection-test.invalid" + [Environment]::NewLine))
+        $rows=[IO.File]::ReadAllLines("$coreRoot/threats.txt")
+        for($i=0;$i -lt $rows.Length;$i++){
+            if($rows[$i] -match '^[a-z0-9-]+\.'){ $rows[$i]='cirrio-protection-test.invalid'; break }
+        }
+        [IO.File]::WriteAllLines("$coreRoot/threats.txt",$rows)
     }
     Start-Core "$base/storage"
     Wait-Until {(Read-Control 200) -eq 'Stored'} 'Normal profile lost site data'
