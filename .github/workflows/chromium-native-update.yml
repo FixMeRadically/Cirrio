@@ -32,7 +32,7 @@ jobs:
           "version=$after" >> $env:GITHUB_OUTPUT
           "digest=$((Get-Content engine/chromium.json -Raw | ConvertFrom-Json).commit)" >> $env:GITHUB_OUTPUT
           "Chromium on core $before / selected $after" >> $env:GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-pin
           path: engine/chromium.json
@@ -65,7 +65,7 @@ jobs:
           Copy-Item engine/chromium.json,"$out\args.gn" .local/native-proof/
           Get-FileHash "$out\cirrio_native.exe","$out\cirrio_native.pak" |
             ConvertTo-Json | Set-Content .local/native-proof/hashes.json
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-proof
           path: .local/native-proof
