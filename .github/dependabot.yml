@@ -17,19 +17,19 @@ updates:
     open-pull-requests-limit: 5
   - package-ecosystem: cargo
     directory: "/"
-    target-branch: core
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
   - package-ecosystem: npm
     directory: "/"
-    target-branch: core
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: "/"
-    target-branch: core
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
