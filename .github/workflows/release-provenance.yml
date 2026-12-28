@@ -31,6 +31,10 @@ jobs:
       - name: Build and verify Windows installer
         shell: pwsh
         run: |
+          cargo test --manifest-path engine/controller/Cargo.toml --release --locked
+          if ($LASTEXITCODE) { throw 'Native Core tests' }
+          cargo clippy --manifest-path engine/controller/Cargo.toml --release --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'Native Core clippy' }
           ./scripts/build.ps1 -Installer -Offline
           cargo test --release --locked
           if ($LASTEXITCODE) { throw 'Tests' }

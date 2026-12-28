@@ -1,4 +1,5 @@
-param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_native.exe')
+param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_native.exe',
+      [switch]$Extended)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 & "$PSScriptRoot\core-sandbox.ps1" -TokenHelperOnly
@@ -55,8 +56,8 @@ try {
     $err = $proc.StandardError.ReadToEndAsync()
     Wait-Native { $proc.Refresh(); $proc.MainWindowTitle -eq 'Cirrio Native' } 'window'
     $ui = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-    Wait-Native { @(Get-Controls Edit).Count -eq 1 } 'address bar'
-    $address = (Get-Controls Edit | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
+    $address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     Open-Page one
     Wait-Page First one
     Open-Page redirect
@@ -81,6 +82,54 @@ try {
     Invoke-Control 'Закрыть'
     Wait-Page Second two
     if ((Get-Controls Button).Current.Name -contains 'Denied') { throw 'Closed tab still present' }
+    Invoke-Control 'Вернуть'
+    Wait-Page Denied native-permissions
+    Invoke-Control 'Закрыть'
+    Wait-Page Second two
+    if ($proc.Modules.ModuleName -notcontains 'cirrio_controller.dll') { throw 'Rust Core bridge not loaded' }
+    Open-Page native-access
+    Wait-Page denied native-access
+    Invoke-Control 'Доступ'
+    Invoke-Control 'Разрешить геолокацию'
+    Wait-Page granted native-access
+    Invoke-Control 'Доступ'
+    Invoke-Control 'Отозвать'
+    Wait-Page denied native-access
+    Invoke-Control 'Доступ'
+    Invoke-Control 'Разрешить геолокацию'
+    Wait-Page granted native-access
+    Invoke-Control '+  Вкладка'
+    Invoke-Control 'Закрыть'
+    Wait-Page denied native-access
+    if ($Extended) {
+        Open-Page one
+        Wait-Page First one
+        Set-Content "$dir\action" 'download'
+        Wait-Native { (Get-Controls Button).Current.Name -contains 'Сохранить' } 'download approval'
+        Invoke-Control 'Отмена'
+        Open-Page two
+        Wait-Page Second two
+        Set-Content "$dir\action" 'download'
+        Wait-Native { (Get-Controls Button).Current.Name -contains 'Сохранить' } 'second download approval'
+        $caption = (Get-Controls Text).Current.Name | Where-Object { $_ -match ' · Загрузки / Cirrio-' } | Select-Object -First 1
+        if ($caption -notmatch ' / (Cirrio-[a-f0-9-]{36}\.txt)$') { throw 'Unexpected download name' }
+        $name = $Matches[1]
+        $folder = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
+        $file = Join-Path $folder $name
+        if (Test-Path -LiteralPath $file) { throw 'Download written before confirmation' }
+        Invoke-Control 'Сохранить'
+        Wait-Native { Test-Path -LiteralPath $file } 'confirmed download'
+        if ((Get-Content -Raw -LiteralPath $file) -cne 'Cirrio download check') { throw 'Wrong download content' }
+        Remove-Item -LiteralPath $file
+        Invoke-Control 'Загрузки'
+        Wait-Native { (Get-Controls Text).Current.Name -like "Сохранено*$name" } 'download status'
+        Invoke-Control 'Отмена'
+        'Confirmed download and status passed'
+        & ffmpeg.exe -loglevel error -f lavfi -i 'testsrc2=size=160x90:rate=12' -t 2 -an -c:v libvpx-vp9 "$dir/clip.webm"
+        if ($LASTEXITCODE) { throw 'Local VP9 fixture failed' }
+        Open-Page video
+        Wait-Page Decoded video
+    }
     $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)")
     if ($children.CommandLine -match '--(no-sandbox|disable-gpu-sandbox|disable-web-security|disable-site-isolation-trials|ignore-certificate-errors|remote-debugging-(port|pipe)|single-process)(\s|=|$)') { throw 'Unsafe flags' }
     if ($proc.Modules.ModuleName -contains 'libcef.dll') { throw 'Unexpected CEF runtime' }
@@ -107,6 +156,6 @@ try {
     }
     if ($err -and $err.Wait(1500)) { $err.Result -split "\n" | Select-Object -First 6 | Write-Host }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
-    foreach ($name in 'events','port') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    foreach ($name in 'events','port','action','clip.webm') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $dir.Delete()
 }

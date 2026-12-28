@@ -7,6 +7,23 @@ let number = 0
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/native-access') {
+    res.setHeader('Content-Type','text/html')
+    return res.end(`<!doctype html><title>Checking</title><script>
+      navigator.permissions.query({name:'geolocation'}).then(p=>{
+        window.geoStatus=p
+        const report=()=>document.title=p.state
+        p.onchange=report
+        report()
+        setInterval(async ()=>{
+          const current=(await navigator.permissions.query({name:'geolocation'})).state
+          if(current!==p.state || document.title!==current) {
+            document.title=current+'-'+p.state
+          }
+        },350)
+      })
+    </script>`)
+  }
   if (url.pathname === '/native-permissions') {
     res.setHeader('Content-Type','text/html')
     return res.end(`<!doctype html><title>Checking</title><script>

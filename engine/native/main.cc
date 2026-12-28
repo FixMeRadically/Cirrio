@@ -1,3 +1,4 @@
+#include <shlobj.h>
 #include <windows.h>
 #include "base/command_line.h"
 #include "base/files/scoped_temp_dir.h"
@@ -6,6 +7,7 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/uuid.h"
 #include "base/win/win_util.h"
 #include "cirrio/window.h"
 #include "content/public/app/content_main.h"
@@ -14,6 +16,8 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_main_parts.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager_delegate.h"
 #include "content/public/browser/permission_controller_delegate.h"
 #include "content/public/browser/permission_request_description.h"
 #include "content/public/browser/zoom_level_delegate.h"
@@ -28,19 +32,70 @@
 #include "ui/views/widget/desktop_aura/desktop_screen.h"
 #include "ui/wm/core/wm_state.h"
 
+#include "content/public/browser/permission_status_subscription.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
 namespace cirrio {
-class Permissions final : public content::PermissionControllerDelegate {
+class Permissions final : public content::PermissionControllerDelegate,
+                          public Access {
   using Result = content::PermissionResult;
   using Descriptor = blink::mojom::PermissionDescriptorPtr;
   using Status = blink::mojom::PermissionStatus;
 
+  content::WeakDocumentPtr grant_;
+  static bool Geo(const Descriptor& d) {
+    return d &&
+           (d->name == blink::mojom::PermissionName::GEOLOCATION ||
+            d->name == blink::mojom::PermissionName::GEOLOCATION_APPROXIMATE);
+  }
+  static Result GeoResult(bool allowed) {
+    if (!allowed)
+      return Result(Status::DENIED);
+    return Result(Status::GRANTED, content::PermissionStatusSource::UNSPECIFIED,
+                  GeolocationSetting{PermissionOption::kAllowed,
+                                     PermissionOption::kAllowed});
+  }
+
  public:
+  bool IsGranted(content::RenderFrameHost* frame) const override {
+    return frame && frame == grant_.AsRenderFrameHostIfValid() &&
+           frame->IsInPrimaryMainFrame() && !frame->IsErrorDocument() &&
+           content::WebContents::FromRenderFrameHost(frame)->GetVisibility() ==
+               content::Visibility::VISIBLE;
+  }
+  void SetGrant(content::RenderFrameHost* frame) override {
+    auto* previous = grant_.AsRenderFrameHostIfValid();
+    if (frame == previous)
+      return;
+    grant_ = frame ? frame->GetWeakDocumentPtr() : content::WeakDocumentPtr();
+    if (!subscriptions())
+      return;
+    std::vector<base::OnceClosure> changes;
+    for (content::PermissionController::SubscriptionsMap::iterator it(
+             subscriptions());
+         !it.IsAtEnd(); it.Advance()) {
+      auto* sub = it.GetCurrentValue();
+      if (!sub || !Geo(sub->permission_descriptor))
+        continue;
+      auto* owner = content::RenderFrameHost::FromID(sub->render_process_id,
+                                                     sub->render_frame_id);
+      if (!owner || (owner != frame && owner != previous))
+        continue;
+      auto result = GeoResult(IsGranted(owner));
+      sub->permission_result = result;
+      changes.push_back(base::BindOnce(sub->callback, result, false));
+    }
+    for (auto& change : changes)
+      std::move(change).Run();
+  }
   void RequestPermissionsFromCurrentDocument(
-      content::RenderFrameHost*,
+      content::RenderFrameHost* frame,
       const content::PermissionRequestDescription& request,
       base::OnceCallback<void(const std::vector<Result>&)> reply) override {
-    std::move(reply).Run(std::vector<Result>(request.permissions.size(),
-                                             Result(Status::DENIED)));
+    std::vector<Result> results;
+    for (const auto& d : request.permissions)
+      results.push_back(GeoResult(Geo(d) && IsGranted(frame)));
+    std::move(reply).Run(results);
   }
   Status GetPermissionStatus(const Descriptor&,
                              const GURL&,
@@ -53,10 +108,10 @@ class Permissions final : public content::PermissionControllerDelegate {
       const url::Origin&) override {
     return Result(Status::DENIED);
   }
-  Result GetPermissionResultForCurrentDocument(const Descriptor&,
-                                               content::RenderFrameHost*,
+  Result GetPermissionResultForCurrentDocument(const Descriptor& d,
+                                               content::RenderFrameHost* frame,
                                                bool) override {
-    return Result(Status::DENIED);
+    return GeoResult(Geo(d) && IsGranted(frame));
   }
   Result GetPermissionResultForWorker(const Descriptor&,
                                       content::RenderProcessHost*,
@@ -65,7 +120,72 @@ class Permissions final : public content::PermissionControllerDelegate {
   }
   void ResetPermission(blink::PermissionType,
                        const GURL&,
-                       const GURL&) override {}
+                       const GURL&) override {
+    SetGrant(nullptr);
+  }
+};
+
+// The target name is local and unique. Never use a server-supplied path,
+// executable extension, or forced download location.
+class Downloads final : public content::DownloadManagerDelegate {
+ public:
+  Downloads() {
+    PWSTR known = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_DEFAULT,
+                                       nullptr, &known)))
+      folder_ = base::FilePath(known);
+    CoTaskMemFree(known);
+  }
+  void GetNextId(content::DownloadIdCallback callback) override {
+    std::move(callback).Run(next_++);
+  }
+  bool DetermineDownloadTarget(
+      download::DownloadItem* item,
+      download::DownloadTargetCallback* callback) override {
+    auto* page = content::DownloadItemUtils::GetWebContents(item);
+    const auto& url = item->GetURL();
+    const auto mime = item->GetMimeType();
+    std::string ext;
+    if (mime == "text/plain")
+      ext = "txt";
+    if (mime == "image/png")
+      ext = "png";
+    if (mime == "image/jpeg")
+      ext = "jpg";
+    if (mime == "video/webm")
+      ext = "webm";
+    if (!window || !page || ext.empty() || folder_.empty() ||
+        !item->GetForcedFilePath().empty() || item->GetTotalBytes() <= 0 ||
+        item->GetTotalBytes() > 100 * 1024 * 1024 ||
+        item->GetOriginalUrl() != url ||
+        !page->GetPrimaryMainFrame()->GetLastCommittedOrigin().IsSameOriginWith(
+            url)) {
+      std::move(*callback).Run(download::DownloadTargetInfo());
+      return true;
+    }
+    auto path = folder_.AppendASCII(
+        "Cirrio-" + base::Uuid::GenerateRandomV4().AsLowercaseString() + "." +
+        ext);
+    window->AskDownload(page, url, path,
+                        base::BindOnce(
+                            [](download::DownloadTargetCallback done,
+                               base::FilePath file, bool accepted) {
+                              download::DownloadTargetInfo result;
+                              if (accepted) {
+                                result.target_path = file;
+                                result.intermediate_path =
+                                    file.AddExtension(L"crdownload");
+                              }
+                              std::move(done).Run(std::move(result));
+                            },
+                            std::move(*callback), path));
+    return true;
+  }
+  raw_ptr<Window> window = nullptr;
+
+ private:
+  base::FilePath folder_;
+  uint32_t next_ = download::DownloadItem::kInvalidId + 1;
 };
 
 // A separate in-memory context. Never reuse the installed browser's profile.
@@ -81,14 +201,16 @@ class Context final : public content::BrowserContext {
     return nullptr;
   }
   base::FilePath GetPath() const override { return root_; }
+  Access* access() { return &permissions_; }
   bool IsOffTheRecord() override { return true; }
   content::PermissionControllerDelegate* GetPermissionControllerDelegate()
       override {
     return &permissions_;
   }
   content::DownloadManagerDelegate* GetDownloadManagerDelegate() override {
-    return nullptr;
+    return &downloads;
   }
+  Downloads downloads;
   content::BrowserPluginGuestManager* GetGuestManager() override {
     return nullptr;
   }
@@ -158,8 +280,9 @@ class Parts final : public content::BrowserMainParts {
     context_ = std::make_unique<Context>(profile_.GetPath());
     // Create the first HWND before the main loop forbids loading system DLLs.
     window_ = std::make_unique<Window>(
-        context_.get(),
+        context_.get(), context_->access(),
         base::BindRepeating(&Parts::Quit, base::Unretained(this)));
+    context_->downloads.window = window_.get();
     return 0;
   }
   void WillRunMainMessageLoop(std::unique_ptr<base::RunLoop>& loop) override {
@@ -168,6 +291,7 @@ class Parts final : public content::BrowserMainParts {
       Quit();
   }
   void PostMainMessageLoopRun() override {
+    context_->downloads.window = nullptr;
     window_.reset();
     context_.reset();
   }

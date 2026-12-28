@@ -6,6 +6,9 @@ param(
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/native-pin.ps1"
 $pin = Read-CirrioPin "$PSScriptRoot/../engine/chromium.json"
+$controller = Join-Path $PSScriptRoot '../engine/controller'
+& cargo build --manifest-path "$controller/Cargo.toml" --target-dir "$controller/target" --release --locked
+if ($LASTEXITCODE) { throw 'Rust Core bridge build failed' }
 $depot = Join-Path $Root 'depot_tools'
 $src = Join-Path $Root 'checkout\src'
 if ((git -C $depot rev-parse HEAD) -cne 'f16280dcfa3b87960a46ddd57f019f0f6a66c683') {
@@ -38,7 +41,7 @@ try {
         New-Item cirrio\.cirrio-source -ItemType File | Out-Null
     }
     if (!(Test-Path cirrio\.cirrio-source -PathType Leaf)) { throw 'Foreign cirrio directory' }
-    foreach ($file in 'main.cc','window.cc','window.h','BUILD.gn') {
+    foreach ($file in 'main.cc','window.cc','window.h','BUILD.gn','home.html') {
         $path = "$PSScriptRoot/../engine/native/$file"
         if (!(Test-Path "cirrio/$file") -or (Get-FileHash $path).Hash -ne (Get-FileHash "cirrio/$file").Hash) {
             Copy-Item -LiteralPath $path -Destination cirrio -Force
@@ -47,17 +50,24 @@ try {
     $out = 'out\CirrioNative'
     New-Item $out -ItemType Directory -Force | Out-Null
     $gnArgs = @('is_debug = false','is_component_build = false','symbol_level = 0','use_jumbo_build = true',
-        'blink_symbol_level = 0','target_cpu = "x64"','is_official_build = false',
+        'blink_symbol_level = 0','target_cpu = "x64"','is_official_build = false','use_siso = false',
         'root_extra_deps = [ "//cirrio:cirrio_native" ]') -join [Environment]::NewLine
     $argsPath = "$src\$out\args.gn"
-    if (!(Test-Path $argsPath) -or [IO.File]::ReadAllText($argsPath).Trim() -cne $gnArgs) {
+    $argsChanged = !(Test-Path $argsPath) -or [IO.File]::ReadAllText($argsPath).Trim() -cne $gnArgs
+    if ($argsChanged) {
         [IO.File]::WriteAllText($argsPath, $gnArgs)
     }
-    if (!(Test-Path "$out\build.ninja")) {
+    if ($argsChanged -or !(Test-Path "$out\build.ninja")) {
         & "$depot\gn.bat" gen $out
         if ($LASTEXITCODE) { throw 'GN generation failed' }
     }
-    & "$depot\autoninja.bat" -C $out cirrio_native -j $Jobs
+    $ninja = Join-Path $src 'third_party\ninja\ninja.exe'
+    if (!(Test-Path -LiteralPath $ninja)) { throw "Ninja not found: $ninja" }
+    & $ninja -C "$src\$out" cirrio_native -j $Jobs
     if ($LASTEXITCODE) { throw 'Chromium native build failed' }
-    Get-FileHash "$out\cirrio_native.exe","$out\cirrio_native.pak","$out\args.gn"
+    Copy-Item -LiteralPath "$controller/target/release/cirrio_controller.dll" -Destination $out -Force
+    $home = Join-Path $repo 'engine\native\home.html'
+    if (!(Test-Path -LiteralPath $home)) { throw "Native home page missing: $home" }
+    Copy-Item -LiteralPath $home -Destination "$out\cirrio_home.html" -Force
+    Get-FileHash "$out\cirrio_native.exe","$out\cirrio_controller.dll","$out\cirrio_home.html","$out\cirrio_native.pak","$out\args.gn"
 } finally { Pop-Location }

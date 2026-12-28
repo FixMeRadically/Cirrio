@@ -1,0 +1,239 @@
+//! The browser UI thread owns one controller. Never call Chromium while
+//! borrowing it: return the next operation to Views, then accept page events.
+#[path = "../../../src/address.rs"]
+mod address;
+#[path = "../../../src/core/mod.rs"]
+pub mod core;
+#[cfg(windows)]
+mod profile;
+#[cfg(windows)]
+#[path = "../../../src/windows_vault.rs"]
+mod windows_vault;
+use crate::core::{BrowserController, EngineError, EngineEvent, EngineHost, TabId, TabView};
+pub use address::{address, search, web};
+use std::cell::RefCell;
+use url::Url;
+
+const LIMIT: usize = 12;
+const MAX: usize = 8192;
+const OPEN: u32 = 1;
+const SELECT: u32 = 2;
+const CLOSE: u32 = 3;
+const GO: u32 = 4;
+const BACK: u32 = 5;
+const FORWARD: u32 = 6;
+const RELOAD: u32 = 7;
+
+#[repr(C)]
+pub struct Message {
+    id: u64,
+    op: u32,
+    flags: u32,
+    size: u32,
+    text: [u8; MAX],
+}
+
+#[derive(Default)]
+struct Native {
+    operation: u32,
+    url: Option<Url>,
+    events: Vec<EngineEvent>,
+}
+
+fn allowed(url: &Url) -> bool {
+    url.as_str().len() <= MAX
+        && (url.as_str() == "about:blank"
+            || (url.username().is_empty()
+                && url.password().is_none()
+                && url.host().is_some()
+                && (url.scheme() == "https"
+                    || (url.scheme() == "http" && url.host_str() == Some("127.0.0.1")))))
+}
+
+impl EngineHost for Native {
+    fn open(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError> {
+        self.navigate(tab, url)?;
+        self.operation = OPEN;
+        Ok(())
+    }
+    fn activate(&mut self, _: TabId) -> Result<(), EngineError> {
+        // Closing the active tab also selects its successor.
+        if self.operation != CLOSE {
+            self.operation = SELECT;
+        }
+        Ok(())
+    }
+    fn navigate(&mut self, _: TabId, url: &Url) -> Result<(), EngineError> {
+        if !allowed(url) {
+            return Err(EngineError::Unavailable);
+        }
+        self.url = Some(url.clone());
+        self.operation = GO;
+        Ok(())
+    }
+    fn traverse(&mut self, _: TabId, forward: bool) -> Result<(), EngineError> {
+        self.operation = if forward { FORWARD } else { BACK };
+        Ok(())
+    }
+    fn reload(&mut self, _: TabId) -> Result<(), EngineError> {
+        self.operation = RELOAD;
+        Ok(())
+    }
+    fn close(&mut self, _: TabId) -> Result<(), EngineError> {
+        self.operation = CLOSE;
+        Ok(())
+    }
+    fn events(&mut self) -> Vec<EngineEvent> {
+        std::mem::take(&mut self.events)
+    }
+}
+
+type Controller = BrowserController<Native>;
+thread_local! {
+    static CONTROLLER: RefCell<Option<Controller>> = const { RefCell::new(None) };
+}
+
+fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
+    let text = std::str::from_utf8(msg.text.get(..msg.size as usize)?).ok()?;
+    let blank = || Url::parse("about:blank").ok();
+    if msg.op == 0 {
+        if state.is_some() {
+            return None;
+        }
+        *state = Some(Controller::new(Native::default(), blank()?).ok()?);
+    } else {
+        let c = state.as_mut()?;
+        let active = c.active();
+        let find = |c: &Controller| c.snapshot().tabs.into_iter().find(|t| t.id.key() == msg.id);
+        match msg.op {
+            OPEN | 10 if c.snapshot().tabs.len() >= LIMIT => return None,
+            OPEN => {
+                c.new_tab(blank()?).ok()?;
+            }
+            SELECT => c.select_tab(find(c)?.id).ok()?,
+            CLOSE => {
+                c.close_tab(active).ok()?;
+            }
+            GO => {
+                if text.contains('\\')
+                    || text.chars().any(char::is_control)
+                    || text.contains('@') && !text.contains("://")
+                {
+                    return None;
+                }
+                let url = Url::parse(&address(text, "DuckDuckGo")?).ok()?;
+                c.navigate(active, url).ok()?;
+            }
+            BACK => c.back(active).ok()?,
+            FORWARD => c.forward(active).ok()?,
+            RELOAD => c.reload(active).ok()?,
+            8 | 9 => c.cycle(msg.op == 9).ok()?,
+            10 => c.reopen().ok()?,
+            11 => {
+                let old = find(c)?;
+                // Invalid/internal URLs must not leave the previous address
+                // eligible for reopening when this tab closes.
+                let url = web(text).filter(allowed).or_else(blank)?;
+                c.engine_mut().events.push(EngineEvent::Page(TabView {
+                    url,
+                    loading: msg.flags & 1 != 0,
+                    can_back: msg.flags & 2 != 0,
+                    can_forward: msg.flags & 4 != 0,
+                    ..old
+                }));
+                c.poll();
+                return Some(());
+            }
+            12 => {
+                c.shutdown();
+                *state = None;
+                return Some(());
+            }
+            _ => return None,
+        }
+    }
+    let c = state.as_mut()?;
+    msg.id = c.active().key();
+    let engine = c.engine_mut();
+    msg.op = std::mem::take(&mut engine.operation);
+    msg.size = 0;
+    if let Some(url) = engine.url.take() {
+        let bytes = url.as_str().as_bytes();
+        msg.text.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        msg.size = bytes.len() as u32;
+    }
+    Some(())
+}
+
+/// # Safety
+/// Caller provides a unique, initialized Message for this synchronous call.
+/// No pointers cross the call boundary after return.
+#[no_mangle]
+pub unsafe extern "C" fn cirrio_dispatch_v1(message: *mut Message) -> bool {
+    let Some(msg) = message.as_mut() else {
+        return false;
+    };
+    CONTROLLER.with_borrow_mut(|s| dispatch(s, msg).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn message(op: u32, id: u64, text: &str) -> Message {
+        let mut m = Message {
+            id,
+            op,
+            flags: 0,
+            size: text.len() as u32,
+            text: [0; MAX],
+        };
+        m.text[..text.len()].copy_from_slice(text.as_bytes());
+        m
+    }
+    #[test]
+    fn commits_and_reopen() {
+        let mut state = None;
+        for mut m in [
+            message(0, 0, ""),
+            message(11, 1, "https://a.test/final"),
+            message(1, 0, ""),
+            message(2, 1, ""),
+            message(3, 0, ""),
+        ] {
+            dispatch(&mut state, &mut m).unwrap();
+        }
+        let mut m = message(10, 0, "");
+        dispatch(&mut state, &mut m).unwrap();
+        assert_eq!((m.op, m.id), (OPEN, 3));
+        assert_eq!(&m.text[..m.size as usize], b"https://a.test/final");
+        assert!(dispatch(&mut state, &mut message(2, 1, "")).is_none());
+    }
+    #[test]
+    fn boundary() {
+        assert_eq!(std::mem::size_of::<Message>(), 8216);
+        let mut state = None;
+        dispatch(&mut state, &mut message(0, 0, "")).unwrap();
+        for bad in [
+            "file:///etc",
+            "https://a:b@host.test",
+            "http://host.test",
+            "a@b.test",
+            "javascript:alert(1)",
+        ] {
+            assert!(dispatch(&mut state, &mut message(GO, 0, bad)).is_none());
+        }
+        let mut query = message(GO, 0, "rust language");
+        dispatch(&mut state, &mut query).unwrap();
+        assert_eq!(
+            &query.text[..query.size as usize],
+            b"https://duckduckgo.com/?q=rust+language"
+        );
+        query.size = u32::MAX;
+        assert!(dispatch(&mut state, &mut query).is_none());
+        for _ in 1..LIMIT {
+            dispatch(&mut state, &mut message(OPEN, 0, "")).unwrap();
+        }
+        assert!(dispatch(&mut state, &mut message(OPEN, 0, "")).is_none());
+        assert!(dispatch(&mut state, &mut message(10, 0, "")).is_none());
+    }
+}

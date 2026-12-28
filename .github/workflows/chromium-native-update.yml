@@ -56,14 +56,14 @@ jobs:
           ./scripts/build-chromium-native.ps1 -Sync
       - name: Test native tabs, navigation, permissions and process tokens
         shell: pwsh
-        run: ./tests/chromium-native-smoke.ps1
+        run: ./tests/chromium-native-smoke.ps1 -Extended
       - name: Record proof
         shell: pwsh
         run: |
           $out = 'D:\CirrioEngine\checkout\src\out\CirrioNative'
           New-Item -ItemType Directory -Force .local/native-proof | Out-Null
           Copy-Item engine/chromium.json,"$out\args.gn" .local/native-proof/
-          Get-FileHash "$out\cirrio_native.exe","$out\cirrio_native.pak" |
+          Get-FileHash "$out\cirrio_native.exe","$out\cirrio_controller.dll","$out\cirrio_native.pak" |
             ConvertTo-Json | Set-Content .local/native-proof/hashes.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

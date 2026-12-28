@@ -1,27 +1,49 @@
 #pragma once
 #include "base/functional/callback.h"
+#include "base/scoped_native_library.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/widget/widget_delegate.h"
 
 namespace views {
+class Label;
 class WebView;
 class LabelButton;
 class BoxLayoutView;
 }  // namespace views
 
 namespace cirrio {
+class Access {
+ public:
+  virtual bool IsGranted(content::RenderFrameHost*) const = 0;
+  virtual void SetGrant(content::RenderFrameHost*) = 0;
+
+ protected:
+  virtual ~Access() = default;
+};
+struct Message;
 class Window final : public views::TextfieldController,
                      public content::WebContentsDelegate,
                      public ui::AcceleratorTarget {
  public:
-  Window(content::BrowserContext* context, base::RepeatingClosure close);
+  Window(content::BrowserContext* context,
+         Access* access,
+         base::RepeatingClosure close);
   ~Window() override;
+  void AskDownload(content::WebContents* page,
+                   const GURL& url,
+                   const base::FilePath& path,
+                   base::OnceCallback<void(bool)> reply);
 
  private:
   void NewBlank();
-  void NewTab(const GURL& url);
+  void Command(uint32_t op, uint64_t id = 0, std::string_view text = {});
+  void Pick(uint64_t id);
+  void Reopen();
+  void NewTab(const GURL& url, uint64_t id);
+  GURL ReadHomePage() const;
   void Select(content::WebContents* page);
   void CloseTab();
   void Go();
@@ -30,6 +52,19 @@ class Window final : public views::TextfieldController,
   void Reload();
   void Sync();
   void Closing();
+  void ShowAccess();
+  bool grant_intent_ = false;
+  void ShowProfile();
+  void ProfileAction(uint32_t op);
+  raw_ptr<views::BoxLayoutView> profile_row_ = nullptr;
+  raw_ptr<views::Label> site_ = nullptr;
+  raw_ptr<views::LabelButton> bookmark_ = nullptr;
+  raw_ptr<views::LabelButton> password_ = nullptr;
+  raw_ptr<views::LabelButton> forget_ = nullptr;
+  bool (*profile_)(Message*) = nullptr;
+  void Downloads();
+  void Approve();
+  void Dismiss();
   bool AcceleratorPressed(const ui::Accelerator&) override;
   bool CanHandleAccelerators() const override;
   bool HandleKeyEvent(views::Textfield*, const ui::KeyEvent&) override;
@@ -40,10 +75,20 @@ class Window final : public views::TextfieldController,
                    base::OnceCallback<void(bool)>) override;
 
   struct Tab {
+    uint64_t id;
     std::unique_ptr<content::WebContents> page;
     raw_ptr<views::LabelButton> label;
   };
+  base::ScopedNativeLibrary library_;
+  bool (*dispatch_)(Message*) = nullptr;
   raw_ptr<content::BrowserContext> context_;
+  raw_ptr<Access> access_;
+  content::WeakDocumentPtr shown_;
+  content::WeakDocumentPtr granted_;
+  raw_ptr<views::BoxLayoutView> prompt_ = nullptr;
+  raw_ptr<views::Label> prompt_text_ = nullptr;
+  raw_ptr<views::LabelButton> approve_ = nullptr;
+  base::OnceCallback<void(bool)> download_;
   base::RepeatingClosure close_;
   views::WidgetDelegate delegate_;
   std::unique_ptr<views::Widget> widget_;
@@ -54,5 +99,6 @@ class Window final : public views::TextfieldController,
   raw_ptr<views::WebView> web_ = nullptr;
   raw_ptr<content::WebContents> active_ = nullptr;
   std::vector<Tab> tabs_;
+  GURL home_url_;
 };
 }  // namespace cirrio

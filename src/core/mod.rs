@@ -4,6 +4,12 @@ use url::Url;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TabId(u64);
 
+impl TabId {
+    pub fn key(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabView {
     pub id: TabId,
