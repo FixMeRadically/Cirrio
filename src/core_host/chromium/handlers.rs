@@ -350,7 +350,7 @@ wrap_permission_handler! {
 }
 #[cfg(feature = "vault-fixture")]
 #[path = "../../../tests/fixtures/vault_fixture.rs"]
-mod vault_fixture;
+pub(super) mod vault_fixture;
 // CEF invokes this filter on the IO thread. Never touch the UI queue here.
 wrap_resource_request_handler! {
     struct DenyResource;

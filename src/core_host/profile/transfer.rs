@@ -107,6 +107,8 @@ pub(super) fn recover(root: &Path) -> io::Result<()> {
         } else {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        #[cfg(test)]
+        tests::interrupt("rollback", file);
     }
     fs::rename(pending, &stage)?;
     discard(&stage)
@@ -352,9 +354,14 @@ impl Profile {
             fs::rename(&stage, &pending)?;
             for file in FILES {
                 fs::rename(pending.join(file), self.root.join(file))?;
+                #[cfg(test)]
+                tests::interrupt("replace", file);
             }
             // Single directory rename is the commit point.
-            fs::rename(&pending, &stage)
+            fs::rename(&pending, &stage)?;
+            #[cfg(test)]
+            tests::interrupt("commit", "");
+            Ok(())
         })();
         if result.is_err() {
             recover(&self.root).map_err(|_| {
@@ -379,6 +386,147 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    thread_local! {
+        static STOP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+
+    pub(super) fn interrupt(phase: &str, file: &str) {
+        if STOP.with(|s| *s.borrow() == format!("{phase}/{file}")) {
+            // End the child without unwinding, dropping a transaction, or running cleanup.
+            std::process::exit(86);
+        }
+    }
+
+    #[test]
+    fn interrupted_writer_and_rollback() {
+        const MODE: &str = "CIRRIO_TEST_TRANSFER_STOP";
+        const PREFIX: &str = "cirrio-journal-child-";
+        if let Ok(mode) = env::var(MODE) {
+            let id: u128 = env::var("CIRRIO_TEST_TRANSFER_ID")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let dir = env::temp_dir().join(format!("{PREFIX}{id}"));
+            STOP.with(|s| *s.borrow_mut() = mode.clone());
+            if mode.starts_with("rollback/") {
+                assert_eq!(fs::read(dir.join("fixture")).unwrap(), b"test-only");
+                recover(&dir).unwrap();
+            } else {
+                fs::create_dir(&dir).unwrap();
+                fs::write(dir.join("fixture"), b"test-only").unwrap();
+                fs::write(dir.join("favorites.json"), b"[]").unwrap();
+                fs::write(dir.join("settings.json"), br#"{"dark_mode":false}"#).unwrap();
+                let mut profile = Profile::open(&dir).unwrap();
+                let mut settings = profile.settings.clone();
+                settings.dark_mode = true;
+                profile
+                    .install_transfer(Transfer {
+                        settings,
+                        links: vec![json!({"url":"https://unit.invalid/","title":"Test"})],
+                        recent: vec![],
+                        items: vec![],
+                    })
+                    .unwrap();
+            }
+            panic!("Child missed its interruption point");
+        }
+        let run = |id: u128, mode: &str| {
+            let output = std::process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "core_host::profile::transfer::tests::interrupted_writer_and_rollback",
+                ])
+                .env(MODE, mode)
+                .env("CIRRIO_TEST_TRANSFER_ID", id.to_string())
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(86),
+                "{mode}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        };
+        for mode in FILES
+            .map(|name| format!("replace/{name}"))
+            .into_iter()
+            .chain(["commit/".to_owned()])
+        {
+            let id = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = env::temp_dir().join(format!("{PREFIX}{id}"));
+            run(id, &mode);
+            if mode == "replace/settings.json" {
+                for file in FILES.into_iter().rev() {
+                    run(id, &format!("rollback/{file}"));
+                }
+            }
+            let profile = Profile::open(&dir).unwrap();
+            let committed = mode == "commit/";
+            assert_eq!(profile.settings.dark_mode, committed);
+            assert_eq!(profile.links.len(), usize::from(committed));
+            for name in ["history.json", "downloads.json"] {
+                assert_eq!(dir.join(name).exists(), committed);
+            }
+            assert!(!dir.join("restore.pending").exists());
+            assert!(!dir.join("restore.preparing").exists());
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires tests/core-low-space.ps1 on a disposable Windows runner"]
+    fn full_volume_recovery() {
+        assert_eq!(env::var("CIRRIO_RUNNER").as_deref(), Ok("github-hosted"));
+        let root = PathBuf::from(env::var_os("CIRRIO_TEST_LOW_SPACE").unwrap());
+        let id = root.file_name().unwrap().to_str().unwrap();
+        assert!(id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(root.join("reserve").is_file());
+        let live = root.join("profile");
+        let mut profile = Profile::open(&live).unwrap();
+        let mut original = b"[]".to_vec();
+        original.resize(8 * 1024 * 1024, b' ');
+        let file = live.join(FILES[0]);
+        fs::write(&file, &original).unwrap();
+        let large = json!({"title":"a".repeat(original.len()), "url":"https://unit.invalid/"});
+        profile.links.push(large);
+        let full = |e: io::Error| {
+            assert!(matches!(e.raw_os_error(), Some(39 | 112)), "{e}");
+        };
+        let backups = root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        full(profile.publish_backup(&backups, 1).unwrap_err());
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 0);
+        let next = Transfer {
+            settings: profile.settings.clone(),
+            links: profile.links.clone(),
+            recent: vec![],
+            items: vec![],
+        };
+        assert_eq!(profile.install_transfer(next).unwrap_err(), WRITE_ERROR);
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert!(!live.join("restore.preparing").exists());
+        let pending = live.join("restore.pending");
+        fs::create_dir(&pending).unwrap();
+        fs::write(pending.join("journal"), MARKER).unwrap();
+        for name in &FILES[1..] {
+            fs::write(pending.join(name), b"[]").unwrap();
+        }
+        let saved = pending.join("favorites.json.old");
+        fs::rename(&file, &saved).unwrap();
+        fs::write(&file, b"[{}]").unwrap();
+        full(recover(&live).unwrap_err());
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        assert_eq!(fs::read(&file).unwrap(), b"[{}]");
+        fs::remove_file(root.join("reserve")).unwrap();
+        recover(&live).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert!(!pending.exists());
+        fs::write(root.join("verified"), b"ok").unwrap();
+    }
+
     #[test]
     fn backup_collision_preserves_existing_copy_and_cleans_stage() {
         let root = env::temp_dir().join(format!(

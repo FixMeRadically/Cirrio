@@ -39,7 +39,7 @@ foreach ($name in $runtime) {Copy-Item "$dir\$name" $stage -Force}
 Copy-Item "$dir\locales" $stage -Recurse -Force
 Copy-Item "$dir\bootstrap.exe" "$stage\Cirrio.exe" -Force
 Copy-Item target/release/cirrio.dll "$stage\Cirrio.dll" -Force
-if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage\Cirrio.dll")) -match 'VaultFixture|WebAuthn\.addVirtualAuthenticator|use-fake-device-for-media-stream') {throw 'Test-only login fixture in production build'}
+if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage\Cirrio.dll")) -match 'VaultFixture|WebAuthn\.addVirtualAuthenticator|use-fake-device-for-media-stream|CIRRIO_TEST_LOCAL_MIC_ONCE') {throw 'Test-only login fixture in production build'}
 Copy-Item target/release/CirrioUpdate.exe "$stage\CirrioUpdate.exe" -Force
 Copy-Item scripts/LICENSE.cef.txt $stage -Force
 Copy-Item ui/icon.ico $stage -Force

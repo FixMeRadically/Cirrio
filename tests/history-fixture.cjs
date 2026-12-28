@@ -7,6 +7,36 @@ let number = 0
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/gpu') {
+    res.setHeader('Content-Type','text/html')
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'")
+    return res.end(`<!doctype html><title>Rendering</title><canvas width="16" height="16"></canvas>
+      <script>
+        const mode=location.search==='?low'?'low-power':'high-performance'
+        const gl=document.querySelector('canvas').getContext('webgl2',{powerPreference:mode})
+        if(!gl)document.title='NoWebGL'
+        else {
+          const ext=gl.getExtension('WEBGL_debug_renderer_info')
+          const gpu=ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):''
+          const family=/swiftshader|basic render|llvmpipe/i.test(gpu)?'software':
+            /NVIDIA/i.test(gpu)?'NVIDIA':/Radeon|AMD/i.test(gpu)?'AMD':/Intel/i.test(gpu)?'Intel':'unknown'
+          let n=0
+          const pixel=new Uint8Array(4)
+          function frame(){
+            const red=n%2
+            gl.clearColor(red,1-red,0,1)
+            gl.clear(gl.COLOR_BUFFER_BIT)
+            gl.readPixels(8,8,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
+            if(gl.isContextLost()||gl.getError()!==gl.NO_ERROR||pixel[0]!==255*red||
+               pixel[1]!==255*(1-red)||pixel[2]!==0||pixel[3]!==255){
+              document.title='PixelMismatch'
+            } else if(++n<60) requestAnimationFrame(frame)
+            else document.title='Drawn-'+family
+          }
+          requestAnimationFrame(frame)
+        }
+      </script>`)
+  }
   if (url.pathname === '/broken') return req.socket.destroy()
   if (url.pathname === '/cut' || url.pathname === '/oversize') {
     const huge = url.pathname === '/oversize'

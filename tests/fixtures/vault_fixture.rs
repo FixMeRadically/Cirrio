@@ -2,13 +2,15 @@
 //! network listeners, real accounts, form submission or password logging.
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
-pub(super) fn handles(raw: &str) -> bool {
+pub(in crate::core_host::chromium) fn handles(raw: &str) -> bool {
     matches!(
         raw,
         "https://login-a.test/"
             | "https://login-b.test/"
             | "https://login-a.test/steps"
             | "https://login-a.test/checks"
+            | "https://login-a.test/audio"
+            | "https://login-a.test/video"
             | KEY_PAGE
     )
 }
@@ -83,6 +85,23 @@ if(location.pathname==='/passkey'){
       document.title=assertion.id===key.id && assertion.response.signature.byteLength?'VirtualOK':'VirtualMismatch'
     }catch(error){document.title='VirtualError-'+(error.name==='Error'?error.message:error.name)}
   }
+}else if(location.pathname==='/audio'||location.pathname==='/video'){
+  form.remove()
+  document.title='WaitingForFocus'
+  const run=async()=>{
+    const kind=location.pathname.slice(1)
+    let stream
+    try {
+      stream=await navigator.mediaDevices.getUserMedia({[kind]:true})
+      const tracks=stream.getTracks()
+      const valid=tracks.length===1 && tracks[0].kind===kind && tracks[0].readyState==='live'
+      tracks.forEach(t=>t.stop())
+      document.title=valid && tracks[0].readyState==='ended'?'TrackStopped':'InvalidTrack'
+    }catch(error){document.title=error.name}
+    finally{stream?.getTracks().forEach(t=>t.stop())}
+  }
+  if(document.hasFocus())run()
+  else window.addEventListener('focus',run,{once:true})
 }else if(location.pathname==='/checks'){
   form.remove()
   document.title='Checking'

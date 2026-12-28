@@ -27,7 +27,10 @@ wrap_app! {
             }
             #[cfg(feature="vault-fixture")]
             if let Some(cmd) = command.as_deref() {
-                cmd.append_switch(Some(&"use-fake-device-for-media-stream".into()));
+                if std::env::var("CIRRIO_TEST_LOCAL_MIC_ONCE").as_deref() != Ok("1")
+                    || !initial_url().is_some_and(|url| url.path()=="/audio" && handlers::vault_fixture::handles(url.as_str())) {
+                    cmd.append_switch(Some(&"use-fake-device-for-media-stream".into()));
+                }
             }
             if let (Some(cmd), Some(url)) = (command, initial_url()) {
                 cmd.append_argument(Some(&url.as_str().into()));
