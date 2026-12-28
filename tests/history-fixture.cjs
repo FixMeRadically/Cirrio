@@ -7,6 +7,18 @@ let number = 0
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/native-permissions') {
+    res.setHeader('Content-Type','text/html')
+    return res.end(`<!doctype html><title>Checking</title><script>
+      (async () => {
+        const states = await Promise.all(['geolocation','notifications','camera','microphone']
+          .map(async name => (await navigator.permissions.query({name})).state))
+        const geo = await new Promise(resolve => navigator.geolocation.getCurrentPosition(
+          () => resolve(false), error => resolve(error.code === 1), {timeout:3000}))
+        document.title = states.every(state => state === 'denied') && geo ? 'Denied' : 'Unexpected'
+      })().catch(() => document.title = 'Error')
+    </script>`)
+  }
   if (url.pathname === '/gpu') {
     res.setHeader('Content-Type','text/html')
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'")
