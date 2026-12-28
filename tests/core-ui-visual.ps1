@@ -5,7 +5,8 @@ param(
     [switch]$WindowHelpersOnly,
     [switch]$AfterParking,
     [switch]$Https,
-    [switch]$Sites
+    [switch]$Sites,
+    [string]$PreviousExecutable
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -274,10 +275,32 @@ try {
         ('"' + $PSScriptRoot + '\history-fixture.cjs"'),('"' + $profile + '"'))
     Wait-Until { Test-Path "$profile/port" } 'Fixture server failed'
     $base = 'http://127.0.0.1:' + (Get-Content "$profile/port" -Raw)
+    $candidate = $Executable
+    if ($PreviousExecutable) { $Executable = $PreviousExecutable }
     Start-Core "$base/one"
     Wait-Page one First
     Invoke-Click 126
     Wait-Until { (Test-Path "$profile/Cirrio/CoreProfile/favorites.json") -and (Get-Content "$profile/Cirrio/CoreProfile/favorites.json" -Raw | ConvertFrom-Json)[0].url -eq "$base/one" } 'Bookmark missing'
+    if ($PreviousExecutable) {
+        if ($process.Path -ne (Resolve-Path $PreviousExecutable).Path) {throw 'Wrong source browser'}
+        [CirrioVisualNative]::ClickContent($window,36,32)
+        Wait-Page two Second
+        Invoke-Click 101
+        Wait-Page one First
+        Close-Core
+        $Executable = $candidate
+        $oldDocument = Get-Document
+        Start-Core ''
+        Wait-Until { (Get-Document) -ne $oldDocument } 'No new document after upgrade'
+        Wait-Page one First
+        if ($process.Path -ne (Resolve-Path $candidate).Path) {throw 'Wrong upgraded browser'}
+        $data = "$profile/Cirrio/CoreProfile"
+        if ((Get-Content "$data/favorites.json" -Raw | ConvertFrom-Json)[0].url -ne "$base/one" -or
+            (Get-Content "$data/history.json" -Raw | ConvertFrom-Json).url -notcontains "$base/two") {
+            throw 'Lost bookmark or history after upgrade'
+        }
+        Write-Output 'Previous profile retained the active tab, bookmark and independent history entry'
+    }
     Invoke-Page rename
     Wait-Page one Updated
     Invoke-Page download

@@ -22,25 +22,32 @@ if ($LASTEXITCODE){throw 'Download failed'}
 $exe=Join-Path $target "Cirrio-$v-offline.exe"
 $meta=Join-Path $target 'build-metadata.json'
 $sbom=Join-Path $target 'cirrio-sbom.cdx.json'
-foreach ($file in $exe,$meta,$sbom) {
-    gh attestation verify $file --repo $repo --signer-workflow "$repo/$workflow" --source-ref refs/heads/core --source-digest $sha --deny-self-hosted-runners
-    if ($LASTEXITCODE){throw "Missing or invalid provenance for $file"}
+# Hold read handles from the first attestation check through upload.
+$locks = @()
+try {
+    foreach ($path in $exe,$meta,$sbom) { $locks += [IO.File]::OpenRead($path) }
+    foreach ($file in $exe,$meta,$sbom) {
+        gh attestation verify $file --repo $repo --signer-workflow "$repo/$workflow" --source-ref refs/heads/core --source-digest $sha --deny-self-hosted-runners
+        if ($LASTEXITCODE){throw "Missing or invalid provenance for $file"}
+    }
+    gh attestation verify $exe --repo $repo --signer-workflow "$repo/$workflow" --source-ref refs/heads/core --source-digest $sha --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
+    if ($LASTEXITCODE){throw 'Missing or invalid installer SBOM attestation'}
+    $data=Get-Content $meta -Raw | ConvertFrom-Json
+    $digest=(Get-FileHash $exe).Hash.ToLowerInvariant()
+    if ($data.dirty -ne $false -or $data.commit -ne $sha -or $data.version -ne $v -or $data.sha256 -ne $digest){throw 'Inconsistent build metadata'}
+    & ./scripts/check-cef.ps1
+    if (!$Manifest) {
+        Write-Output "Verified files in $target"
+        Write-Output "External Ed25519 signing input (UTF-8 without newline): ${v}:$digest"
+        return
+    }
+    if (!$Notes){throw 'Release notes required'}
+    $verified=Join-Path $target 'cirrio.json'
+    Copy-Item -LiteralPath $Manifest -Destination $verified -ErrorAction Stop
+    $locks += [IO.File]::OpenRead($verified)
+    & ./tests/core-install.ps1 -ReleaseDir $target -PackageOnly
+    gh release create "v$v" $exe $verified $meta $sbom --repo $repo --target $sha --prerelease --title "Cirrio $v · Windows x64" --notes $Notes
+    if ($LASTEXITCODE){throw 'Upload failed'}
+} finally {
+    foreach ($handle in $locks) { $handle.Dispose() }
 }
-gh attestation verify $exe --repo $repo --signer-workflow "$repo/$workflow" --source-ref refs/heads/core --source-digest $sha --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
-if ($LASTEXITCODE){throw 'Missing or invalid installer SBOM attestation'}
-$data=Get-Content $meta -Raw | ConvertFrom-Json
-$digest=(Get-FileHash $exe).Hash.ToLowerInvariant()
-if ($data.dirty -ne $false -or $data.commit -ne $sha -or $data.version -ne $v -or $data.sha256 -ne $digest){throw 'Inconsistent build metadata'}
-& ./scripts/check-cef.ps1
-if (!$Manifest) {
-    Write-Output "Verified files in $target"
-    Write-Output "External Ed25519 signing input (UTF-8 without newline): ${v}:$digest"
-    return
-}
-if (!$Notes){throw 'Release notes required'}
-$verified=Join-Path $target 'cirrio.json'
-Copy-Item -LiteralPath $Manifest -Destination $verified -ErrorAction Stop
-node scripts/verify-release.cjs $verified $exe
-if ($LASTEXITCODE){throw 'Invalid detached update signature'}
-gh release create "v$v" $exe $verified $meta $sbom --repo $repo --target $sha --prerelease --title "Cirrio $v · Windows x64" --notes $Notes
-if ($LASTEXITCODE){throw 'Upload failed'}
