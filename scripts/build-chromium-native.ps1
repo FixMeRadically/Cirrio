@@ -47,6 +47,12 @@ try {
             Copy-Item -LiteralPath $path -Destination cirrio -Force
         }
     }
+    # Copy-Item preserves source timestamps. A checkout prepared during a
+    # long engine build can predate the *old* shell objects. Always rebuild
+    # the two Cirrio units, including when recovering from a stale build.
+    foreach ($unit in 'main.cc','window.cc') {
+        [IO.File]::SetLastWriteTimeUtc("$src\cirrio\$unit", [DateTime]::UtcNow)
+    }
     $out = 'out\CirrioNative'
     New-Item $out -ItemType Directory -Force | Out-Null
     $gnArgs = @('is_debug = false','is_component_build = false','symbol_level = 0',
