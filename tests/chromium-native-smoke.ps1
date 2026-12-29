@@ -1,5 +1,6 @@
 param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_native.exe',
       [switch]$Extended,
+      [switch]$SecurityOnly,
       [switch]$PrivateSession,
       [ValidateRange(0,100)][int]$Switches = 0,
       [ValidateRange(0,100)][int]$HomeSwitches = 0)
@@ -111,7 +112,36 @@ function Wait-Page([string]$title, [string]$path) {
     } "$path / $title"
     "Active tab: $title"
 }
+function Start-PreviewSession {
+    $script:proc = [Diagnostics.Process]::Start($start)
+    $script:err = $proc.StandardError.ReadToEndAsync()
+    Wait-Native { [CirrioTestWindow]::Find($proc.Id) -ne [IntPtr]::Zero } 'window'
+    $script:hwnd = [CirrioTestWindow]::Find($proc.Id)
+    if (![CirrioTestWindow]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x13)) { throw 'Cannot show test browser' }
+    $script:ui = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
+    $script:address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+}
+function Stop-PreviewSession {
+    Invoke-Control 'Закрыть'
+    if (!$proc.WaitForExit(8000) -or $proc.ExitCode -or !$err.Wait(3000)) { throw 'Unclean shutdown' }
+}
+function Assert-ProfileRefused {
+    $second = [Diagnostics.Process]::Start($start)
+    $stderr = $second.StandardError.ReadToEndAsync()
+    if (!$second.WaitForExit(8000)) { $second.Kill(); $second.WaitForExit(); throw 'Profile unexpectedly opened' }
+    if ($second.ExitCode -ne 1) { throw "Expected profile refusal, got $($second.ExitCode)" }
+}
 try {
+    if ($SecurityOnly) {
+        $rsa = [Security.Cryptography.RSA]::Create(2048)
+        $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+            'CN=localhost', $rsa, 'SHA256', [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-1),[DateTimeOffset]::UtcNow.AddHours(1))
+        [IO.File]::WriteAllBytes("$dir\loopback.pfx",$cert.Export('Pfx','fixture'))
+        $cert.Dispose()
+        $rsa.Dispose()
+    }
     $server = Start-Process -FilePath (Get-Command node.exe).Source -WindowStyle Hidden -PassThru -ArgumentList @(
         ('"' + $PSScriptRoot + '\history-fixture.cjs"'),('"' + $dir.FullName + '"'))
     Wait-Native { Test-Path "$dir\port" } 'loopback fixture'
@@ -127,17 +157,43 @@ try {
     $proc = [Diagnostics.Process]::Start($start)
     if (!$proc.WaitForExit(5000) -or $proc.ExitCode -ne 2) { throw 'Unexpected switch accepted' }
     $start.Arguments = if ($PrivateSession) { '--private-session' } else { '' }
-    $proc = [Diagnostics.Process]::Start($start)
-    $err = $proc.StandardError.ReadToEndAsync()
-    Wait-Native { [CirrioTestWindow]::Find($proc.Id) -ne [IntPtr]::Zero } 'window'
-    $hwnd = [CirrioTestWindow]::Find($proc.Id)
-    # Keep only our disposable test window visible. Occluded tabs have different
-    # media and permission behaviour, and may not receive accessibility invokes.
-    if (![CirrioTestWindow]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x13)) { throw 'Cannot show test browser' }
-    $ui = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-    Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
-    $address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($SecurityOnly) {
+        $profileRoot = "$dir\CirrioNative\Preview\Chromium"
+        $key = "$profileRoot\ProtectedKey"
+        Assert-ProfileRefused
+        Open-Page cookie-set
+        Wait-Page Stored cookie-set
+        Stop-PreviewSession
+        $db = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$profileRoot\Network\Cookies"))
+        if (!$db.Contains('cirrio_probe') -or $db.Contains('opaque_marker_94bf727f')) { throw 'Cookie persistence or encryption failed' }
+        $start.Arguments = '--private-session'
+        Start-PreviewSession
+        Open-Page cookie-read
+        Wait-Page Empty cookie-read
+        Stop-PreviewSession
+        $start.Arguments = ''
+        Start-PreviewSession
+        Open-Page cookie-read
+        Wait-Page Restored cookie-read
+        Open-Page auth-deny
+        Wait-Native { (Get-Controls Button).Current.Name -cmatch '^●  (NotAllowedError|SecurityError)$' } 'WebAuthn denied on HTTP'
+        'HTTP WebAuthn refused'
+        $origin = 'https://127.0.0.1:' + [int](Get-Content "$dir\tls-port" -Raw)
+        Open-Page untrusted
+        Wait-Page 'Ошибка TLS' untrusted
+        Stop-PreviewSession
+        if (Test-Path "$dir\unexpected-request") { throw 'Untrusted TLS accepted' }
+        [IO.File]::WriteAllText($key, 'damaged')
+        Assert-ProfileRefused
+        if ([IO.File]::ReadAllText($key) -cne 'damaged') { throw 'Replaced damaged key' }
+        Remove-Item -LiteralPath $key
+        Assert-ProfileRefused
+        if (Test-Path $key) { throw 'Replaced lost key' }
+        'Security scenarios passed'
+        return
+    }
     if ($PrivateSession) {
         Wait-Native { (Get-Controls Button).Current.Name -match 'YouTube' } 'private home'
         Invoke-Control 'Сменить тему'
@@ -329,9 +385,16 @@ try {
     }
     if ($err -and $err.Wait(1500)) { $err.Result -split "\n" | Select-Object -First 6 | Write-Host }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
-    foreach ($name in 'events','port','action','pending','clip.webm') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','tls-port','unexpected-request') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
     if (Test-Path -LiteralPath $preview) {
+        $chromium = Join-Path $preview 'Chromium'
+        if (Test-Path -LiteralPath $chromium) {
+            $resolved = (Resolve-Path -LiteralPath $chromium).Path
+            if ($resolved -ne "$($dir.FullName)\CirrioNative\Preview\Chromium" -or
+                $dir.Name -notmatch '^cirrio-native-[0-9a-f-]{36}$') { throw 'Unexpected test profile path' }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
         foreach ($name in 'layout.lock','layout-v1.json','settings.json','history.json','favorites.json','downloads.json','tabs.json','Cirrio\CoreProfile\threats.txt') {
             Remove-Item -LiteralPath (Join-Path $preview $name) -Force -ErrorAction SilentlyContinue
         }

@@ -16,7 +16,7 @@ SetCompressor zlib
 !define MUI_BGCOLOR "F4F7FC"
 !define MUI_TEXTCOLOR "1B263B"
 !define MUI_WELCOMEPAGE_TITLE "Cirrio Native Preview"
-!define MUI_WELCOMEPAGE_TEXT "Отдельная сборка для проверки Chromium и Rust Core. Установщик сохранит основную версию Cirrio.$\r$\n$\r$\nНе вводи реальные пароли. Данные сайтов временные. Избранное и записи хранилища остаются в отдельном профиле."
+!define MUI_WELCOMEPAGE_TEXT "Отдельная сборка для проверки Chromium и Rust Core. Установщик сохранит основную версию Cirrio.$\r$\n$\r$\nНе вводи реальные пароли. Обычное окно сохраняет данные сайтов в отдельном профиле. Приватное окно использует временный профиль."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\cirrio_native.exe"

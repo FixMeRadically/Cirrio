@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "base/command_line.h"
 #include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/logging.h"
 #include "base/logging/logging_settings.h"
@@ -30,7 +31,17 @@
 #include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/os_crypt/async/browser/os_crypt_win.h"
 #include "components/os_crypt/async/common/encryptor.h"
-#include "components/prefs/json_pref_store.h"
+#include "components/prefs/in_memory_pref_store.h"
+#include "content/public/browser/authenticator_request_client_delegate.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/ssl_status.h"
+#include "content/public/browser/web_authentication_delegate.h"
+#include "content/public/renderer/content_renderer_client.h"
+#include "device/fido/fido_authenticator.h"
+#include "device/fido/win/webauthn_api.h"
+#include "net/base/net_errors.h"
+#include "net/cert/cert_status_flags.h"
+#include "third_party/blink/public/platform/web_url_error.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/pref_service_factory.h"
@@ -48,6 +59,7 @@
 
 #include "content/public/browser/permission_status_subscription.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 namespace cirrio {
 class Permissions final : public content::PermissionControllerDelegate,
@@ -280,7 +292,7 @@ class Views final : public views::ViewsDelegate {
 class Parts final : public content::BrowserMainParts {
  public:
   using EncryptionInitializer =
-      base::RepeatingCallback<void(const base::FilePath&)>;
+      base::RepeatingCallback<bool(const base::FilePath&)>;
   explicit Parts(EncryptionInitializer initialize_encryption)
       : initialize_encryption_(std::move(initialize_encryption)) {
     private_ = base::CommandLine::ForCurrentProcess()->HasSwitch(
@@ -298,7 +310,14 @@ class Parts final : public content::BrowserMainParts {
                         .Append(L"CirrioNative")
                         .Append(L"Preview")
                         .Append(L"Chromium");
-    return base::CreateDirectory(context_path_) ? 0 : 1;
+    if (!context_path_.IsAbsolute() || context_path_.IsNetwork() ||
+        context_path_.ReferencesParent() || !base::CreateDirectory(context_path_))
+      return 1;
+    lock_.Initialize(context_path_.Append(L"Profile.lock"),
+                     base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_READ |
+                         base::File::FLAG_WRITE | base::File::FLAG_WIN_EXCLUSIVE_READ |
+                         base::File::FLAG_WIN_EXCLUSIVE_WRITE);
+    return lock_.IsValid() ? 0 : 1;
   }
   int PreMainMessageLoopRun() override {
     if (private_ &&
@@ -307,8 +326,8 @@ class Parts final : public content::BrowserMainParts {
       return 1;
     if (private_)
       context_path_ = profile_.GetPath();
-    else
-      initialize_encryption_.Run(context_path_);
+    else if (!initialize_encryption_.Run(context_path_))
+      return 1;
     wm_ = std::make_unique<wm::WMState>();
     if (!display::Screen::HasScreen())
       screen_ = views::CreateDesktopScreen();
@@ -328,6 +347,8 @@ class Parts final : public content::BrowserMainParts {
       Quit();
   }
   void PostMainMessageLoopRun() override {
+    if (!context_)
+      return;
     context_->downloads.window = nullptr;
     window_.reset();
     context_.reset();
@@ -343,6 +364,7 @@ class Parts final : public content::BrowserMainParts {
   EncryptionInitializer initialize_encryption_;
   bool private_ = false;
   base::FilePath context_path_;
+  base::File lock_;
   base::RepeatingClosure quit_;
   base::ScopedTempDir profile_;
   std::unique_ptr<wm::WMState> wm_;
@@ -373,20 +395,56 @@ class NavigationPolicy final : public content::NavigationThrottle {
                : BLOCK_REQUEST;
   }
 };
+class WindowsAuthentication final : public content::WebAuthenticationDelegate {
+ public:
+  bool IsFocused(content::WebContents* page) override {
+    return page && page->GetVisibility() == content::Visibility::VISIBLE &&
+           page->GetRenderWidgetHostView() && page->GetRenderWidgetHostView()->HasFocus();
+  }
+  bool SupportsResidentKeys(content::RenderFrameHost* frame) override {
+    auto* api = device::WinWebAuthnApi::GetDefault();
+    return api && api->IsAvailable() && frame && frame->IsInPrimaryMainFrame();
+  }
+};
+
+class WindowsRequest final : public content::AuthenticatorRequestClientDelegate {
+ public:
+  // Only Windows provides the consent and account selection UI in Preview.
+  bool EmbedderControlsAuthenticatorDispatch(
+      const device::FidoAuthenticator& authenticator) override {
+    return authenticator.GetType() != device::AuthenticatorType::kWinNative;
+  }
+};
+
 class Browser final : public content::ContentBrowserClient {
  public:
-  void InitializeEncryption(const base::FilePath& root) {
+  bool InitializeEncryption(const base::FilePath& root) {
     auto registry = base::MakeRefCounted<PrefRegistrySimple>();
     os_crypt_async::RegisterLocalPrefs(registry.get());
     PrefServiceFactory factory;
-    factory.set_user_prefs(
-        base::MakeRefCounted<JsonPrefStore>(root.Append(L"Local State")));
+    factory.set_user_prefs(base::MakeRefCounted<InMemoryPrefStore>());
     local_state_ = factory.Create(registry);
-    if (!local_state_ || !os_crypt_async::Init(local_state_.get())) {
-      LOG(ERROR) << "Cirrio could not initialize Windows DPAPI profile key";
-      local_state_.reset();
-      return;
+    const auto key_file = root.Append(L"ProtectedKey");
+    constexpr char pref[] = "os_crypt.encrypted_key";
+    if (base::PathExists(key_file)) {
+      std::string wrapped;
+      if (!base::ReadFileToStringWithMaxSize(key_file, &wrapped, 16384))
+        return false;
+      local_state_->SetString(pref, wrapped);
+      local_state_->SetBoolean("os_crypt.audit_enabled", true);
+    } else {
+      // Never replace a lost key for an existing profile.
+      if (base::PathExists(root.Append(L"Network")) ||
+          base::PathExists(root.Append(L"Local State")) ||
+          !os_crypt_async::Init(local_state_.get()) ||
+          !base::ImportantFileWriter::WriteFileAtomically(
+              key_file, local_state_->GetString(pref)))
+        return false;
     }
+    if (os_crypt_async::InitWithExistingKey(local_state_.get()) !=
+        os_crypt_async::InitResult::kSuccess)
+      return false;
+    profile_root_ = root;
     std::vector<std::pair<os_crypt_async::OSCryptAsync::Precedence,
                           std::unique_ptr<os_crypt_async::KeyProvider>>>
         providers;
@@ -397,16 +455,27 @@ class Browser final : public content::ContentBrowserClient {
         std::move(providers));
     cookie_encryption_provider_ =
         std::make_unique<CookieEncryptionProviderImpl>(os_crypt_.get());
+    return true;
+  }
+
+  std::vector<base::FilePath> GetNetworkContextsParentDirectory() override {
+    if (profile_root_.empty())
+      return {};
+    return {profile_root_};
   }
 
   void ConfigureNetworkContextParams(
       content::BrowserContext* context,
       bool in_memory,
-      const base::FilePath&,
+      const base::FilePath& partition,
       network::mojom::NetworkContextParams* params,
       cert_verifier::mojom::CertVerifierCreationParams*) override {
-    if (cookie_encryption_provider_ && !in_memory &&
-        !context->IsOffTheRecord()) {
+    if (!in_memory && !context->IsOffTheRecord() && partition.empty()) {
+      CHECK(cookie_encryption_provider_);
+      CHECK(context->GetPath() == profile_root_);
+      params->file_paths = network::mojom::NetworkContextFilePaths::New();
+      params->file_paths->data_directory = profile_root_.Append(L"Network");
+      params->file_paths->cookie_database_name = base::FilePath(L"Cookies");
       params->enable_encrypted_cookies = true;
       params->cookie_encryption_provider =
           cookie_encryption_provider_->BindNewRemote();
@@ -417,12 +486,32 @@ class Browser final : public content::ContentBrowserClient {
     }
   }
 
+  content::WebAuthenticationDelegate* GetWebAuthenticationDelegate() override {
+    return &authentication_;
+  }
+  std::unique_ptr<content::AuthenticatorRequestClientDelegate>
+  GetWebAuthenticationRequestDelegate(content::RenderFrameHost* frame) override {
+    if (!authentication_.SupportsResidentKeys(frame) ||
+        !IsSecurityLevelAcceptableForWebAuthn(frame, frame->GetLastCommittedOrigin()))
+      return nullptr;
+    return std::make_unique<WindowsRequest>();
+  }
   bool IsSecurityLevelAcceptableForWebAuthn(
       content::RenderFrameHost* rfh,
       const url::Origin& caller_origin) override {
-    return rfh && rfh->IsInPrimaryMainFrame() && !caller_origin.opaque() &&
-           caller_origin.scheme() == "https" &&
-           rfh->GetLastCommittedURL().SchemeIs("https");
+    if (!rfh || !rfh->IsInPrimaryMainFrame() || caller_origin.opaque() ||
+        caller_origin.scheme() != "https" || rfh->GetLastCommittedOrigin() != caller_origin ||
+        !rfh->GetLastCommittedURL().SchemeIs("https"))
+      return false;
+    auto* page = content::WebContents::FromRenderFrameHost(rfh);
+    if (!authentication_.IsFocused(page) || page->GetController().GetPendingEntry())
+      return false;
+    auto* entry = page->GetController().GetLastCommittedEntry();
+    if (!entry || entry->GetPageType() != content::PAGE_TYPE_NORMAL)
+      return false;
+    const auto& ssl = entry->GetSSL();
+    return ssl.certificate && !net::IsCertStatusError(ssl.cert_status) &&
+           ssl.content_status == content::SSLStatus::NORMAL_CONTENT;
   }
 
   void CreateThrottlesForNavigation(
@@ -436,6 +525,8 @@ class Browser final : public content::ContentBrowserClient {
   }
 
  private:
+  WindowsAuthentication authentication_;
+  base::FilePath profile_root_;
   std::unique_ptr<PrefService> local_state_;
   std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
   std::unique_ptr<CookieEncryptionProviderImpl> cookie_encryption_provider_;
@@ -462,6 +553,26 @@ class Resources final : public content::ContentClient {
   }
 };
 
+class Renderer final : public content::ContentRendererClient {
+ public:
+  void PrepareErrorPage(content::RenderFrame*, const blink::WebURLError& error,
+                        const std::string&,
+                        content::mojom::AlternativeErrorPageOverrideInfoPtr,
+                        std::string* html) override {
+    if (!html)
+      return;
+    const bool tls = net::IsCertificateError(error.reason()) ||
+                     net::IsClientCertificateError(error.reason()) ||
+                     error.reason() == net::ERR_SSL_PROTOCOL_ERROR ||
+                     error.reason() == net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH;
+    *html = R"(<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>body{color-scheme:light dark;margin:0;font:17px/1.6 Segoe UI,sans-serif;display:grid;place-items:center;min-height:100vh}main{max-width:34em;margin:2em;padding:2em;border:1px solid #8886;border-radius:26px}b{letter-spacing:.1em}h1{font-size:1.55em}</style><main><b>Cirrio</b>)";
+    *html += tls ? "<title>Ошибка TLS</title><h1>Соединение заблокировано</h1><p>Не удалось проверить сертификат или установить защищённое соединение. Проверь адрес и часы Windows. Не вводи пароль.</p>"
+                 : "<title>Ошибка сети</title><h1>Страница недоступна</h1><p>Проверь адрес и подключение к сети.</p>";
+    *html += "<code>" + net::ErrorToString(error.reason()) + "</code></main>";
+  }
+};
+
 class Main final : public content::ContentMainDelegate {
  public:
   std::optional<int> BasicStartupComplete() override {
@@ -477,6 +588,9 @@ class Main final : public content::ContentMainDelegate {
         assets.Append(L"cirrio_native.pak"));
   }
   content::ContentClient* CreateContentClient() override { return &resources_; }
+  content::ContentRendererClient* CreateContentRendererClient() override {
+    return new Renderer();
+  }
   content::ContentBrowserClient* CreateContentBrowserClient() override {
     return &browser_;
   }

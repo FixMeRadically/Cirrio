@@ -4,9 +4,36 @@ const fs = require('node:fs')
 const path = require('node:path')
 const root = process.argv[2]
 let number = 0
+const pfx = path.join(root, 'loopback.pfx')
+if (fs.existsSync(pfx)) {
+  const tls = require('node:https').createServer({pfx:fs.readFileSync(pfx), passphrase:'fixture'}, (_, res) => {
+    fs.writeFileSync(path.join(root, 'unexpected-request'), 'TLS accepted')
+    res.end('unexpected')
+  })
+  tls.listen(0, '127.0.0.1', () =>
+    fs.writeFileSync(path.join(root, 'tls-port'), String(tls.address().port)))
+}
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/cookie-set') {
+    res.setHeader('Set-Cookie', [
+      'cirrio_probe=opaque_marker_94bf727f; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800',
+      'temporary_probe=temporary; HttpOnly; SameSite=Strict; Path=/'
+    ])
+    return res.end('<title>Stored</title>')
+  }
+  if (url.pathname === '/cookie-read') {
+    const cookie = req.headers.cookie || ''
+    return res.end('<title>' + (cookie === 'cirrio_probe=opaque_marker_94bf727f' ?
+      'Restored' : cookie ? 'Unexpected' : 'Empty') + '</title>')
+  }
+  if (url.pathname === '/auth-deny') {
+    return res.end(`<!doctype html><title>Pending</title><script>
+      navigator.credentials.get({publicKey:{challenge:crypto.getRandomValues(new Uint8Array(32)),
+        timeout:30000}}).then(()=>document.title='Unexpected', e=>document.title=e.name)
+    </script>`)
+  }
   if (url.pathname === '/native-access') {
     res.setHeader('Content-Type','text/html')
     return res.end(`<!doctype html><title>Checking</title><script>

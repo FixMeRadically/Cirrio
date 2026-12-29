@@ -37,10 +37,17 @@ try {
         }
     }
     "Verified $($expected.Count) files. Installed bytes: $(($payload | Measure-Object Length -Sum).Sum)"
-    & "$PSScriptRoot/chromium-native-smoke.ps1" -Extended -Browser "$target\cirrio_native.exe"
+    foreach ($scenario in '-SecurityOnly','-PrivateSession','-Extended') {
+        & pwsh -NoLogo -NoProfile -File "$PSScriptRoot/chromium-native-smoke.ps1" $scenario -Browser "$target\cirrio_native.exe"
+        if ($LASTEXITCODE) { throw "Native test failed $scenario" }
+    }
 } finally {
     if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+        $sentinel = Join-Path $target 'keep.txt'
+        [IO.File]::WriteAllText($sentinel, 'preserve')
         Invoke-Setup $uninstaller "/S _?=$target" 0
+        if ([IO.File]::ReadAllText($sentinel) -cne 'preserve') { throw 'Uninstaller changed unrelated files' }
+        Remove-Item -LiteralPath $sentinel
         # NSIS cannot delete its own running executable with _?=.
         if (Test-Path -LiteralPath $uninstaller) { Remove-Item -LiteralPath $uninstaller }
     }

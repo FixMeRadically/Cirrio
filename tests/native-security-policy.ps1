@@ -7,14 +7,20 @@ foreach ($needle in @(
     'os_crypt_async::DPAPIKeyProvider',
     'params->enable_encrypted_cookies = true',
     'bool IsOffTheRecord() override { return off_the_record_; }',
-    'caller_origin.scheme() == "https"')) {
+    'os_crypt_async::InitWithExistingKey',
+    'FLAG_WIN_EXCLUSIVE_WRITE',
+    'file_paths->cookie_database_name',
+    'caller_origin.scheme() != "https"',
+    'rfh->GetLastCommittedOrigin() != caller_origin',
+    'device::AuthenticatorType::kWinNative',
+    '!net::IsCertStatusError(ssl.cert_status)')) {
     if (!$main.Contains($needle)) { throw "Missing Native security contract: $needle" }
 }
 foreach ($needle in @(
-    'net::IsCertificateError(error_code)',
-    'NavigateFrameToErrorPage',
-    'Данные не отправлялись')) {
-    if (!$window.Contains($needle)) { throw "Missing Cirrio TLS error contract: $needle" }
+    'net::IsCertificateError(error.reason())',
+    'PrepareErrorPage',
+    "form-action 'none'")) {
+    if (!$main.Contains($needle)) { throw "Missing Cirrio TLS error contract: $needle" }
 }
 foreach ($source in $main, $window) {
     if ($source -match '--(no-sandbox|disable-gpu-sandbox|ignore-certificate-errors)') {

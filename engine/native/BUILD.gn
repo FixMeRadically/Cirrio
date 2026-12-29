@@ -52,6 +52,8 @@ executable("cirrio_native") {
     "//components/os_crypt/async/browser:dpapi_key_provider",
     "//components/os_crypt/async/common",
     "//components/prefs",
+    "//device/fido",
+    "//net",
     "//sandbox",
     "//services/network/public/cpp:cpp",
     "//services/network:network_service",
