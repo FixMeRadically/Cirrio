@@ -8,6 +8,7 @@ pub mod core;
 mod core_host;
 use core_host::pages;
 #[path = "../../../src/core_host/preferences.rs"]
+mod plain_preferences;
 mod preferences;
 #[cfg(windows)]
 mod profile;

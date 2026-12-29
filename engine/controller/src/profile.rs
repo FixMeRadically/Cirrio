@@ -8,7 +8,6 @@ use crate::{
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Write},
     path::Path,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -55,13 +54,8 @@ fn origin(input: &str) -> Option<String> {
     (u.scheme() == "https" && u.origin().ascii_serialization() == input).then(|| input.to_owned())
 }
 fn load(path: &Path) -> Option<Sites> {
-    match File::open(path) {
-        Ok(f) => {
-            let mut bytes = Vec::new();
-            f.take(4_194_305).read_to_end(&mut bytes).ok()?;
-            if bytes.len() > 4_194_304 {
-                return None;
-            }
+    match crate::preferences::read_limited(path, 4_194_304) {
+        Ok(bytes) => {
             let sites: Sites = serde_json::from_slice(&bytes).ok()?;
             sites
                 .iter()
@@ -77,15 +71,7 @@ fn store(path: &Path, sites: &Sites) -> Option<()> {
     if bytes.len() > 4_194_304 {
         return None;
     }
-    let tmp = path.with_extension(format!("{}.part", std::process::id()));
-    let mut f = File::create_new(&tmp).ok()?;
-    let result = f.write_all(&bytes).and_then(|_| f.sync_all());
-    drop(f);
-    if result.and_then(|_| fs::rename(&tmp, path)).is_err() {
-        let _ = fs::remove_file(tmp);
-        return None;
-    }
-    Some(())
+    crate::preferences::write_sealed(path, &bytes).ok()
 }
 fn apply(root: &Path, m: &mut Message) -> Option<()> {
     let site = std::str::from_utf8(m.text.get(..m.size as usize)?)
@@ -183,9 +169,9 @@ mod tests {
         let stored = &reopened[site].1;
         assert_eq!(transform(stored, site, false).unwrap(), value);
         assert!(transform(stored, "https://other.example", false).is_err());
-        assert!(!fs::read_to_string(&file)
-            .unwrap()
-            .contains("synthetic-only-password"));
+        let raw = fs::read(&file).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("synthetic-only-password"));
+        assert!(!String::from_utf8_lossy(&raw).contains(site));
         assert!(origin("https://login.example/path").is_none());
         assert!(origin("http://login.example").is_none());
         fs::write(&file, b"{").unwrap();

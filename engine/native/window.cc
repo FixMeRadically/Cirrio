@@ -14,6 +14,7 @@
 #include "cc/paint/paint_flags.h"
 #include "components/download/public/common/download_item.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -209,6 +210,10 @@ Window::Window(content::BrowserContext* context,
   popup_ = reinterpret_cast<decltype(popup_)>(
       library_.GetFunctionPointer("cirrio_popup_v1"));
   CHECK(popup_);
+  if (ReadPanel(15, "").empty()) {
+    LOG(ERROR) << "Cirrio could not unlock the Native profile";
+    return;
+  }
   using Files = std::map<std::string, scoped_refptr<base::RefCountedString>>;
   Files files;
   for (uint32_t i = 0; i < 2 * kPages.size(); i++) {
@@ -369,7 +374,9 @@ Window::Window(content::BrowserContext* context,
   else
     widget_->Show();
 }
-void Window::Start() {
+bool Window::Start() {
+  if (!web_)
+    return false;
   RestoreSession();
   upkeep_.Start(FROM_HERE, base::Seconds(2),
                 base::BindRepeating(
@@ -379,6 +386,7 @@ void Window::Start() {
                       w->ReadPanel(23, "");
                     },
                     base::Unretained(this)));
+  return true;
 }
 
 Window::~Window() {
@@ -392,6 +400,7 @@ void Window::Closing() {
   widget_->GetFocusManager()->UnregisterAccelerators(this);
   upkeep_.Stop();
   previous_home_.reset();
+  retiring_.clear();
   query_->set_controller(nullptr);
   query_ = nullptr;
   matches_ = nullptr;
@@ -472,9 +481,9 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
           field_->RequestFocus();
       } else {
         web_->RequestFocus();
-        LeaveNewTab(target);
-        active_->GetController().LoadURL(target, content::Referrer(),
-                                         ui::PAGE_TRANSITION_TYPED, {});
+        if (!LeaveNewTab(target))
+          active_->GetController().LoadURL(target, content::Referrer(),
+                                           ui::PAGE_TRANSITION_TYPED, {});
       }
       break;
     }
@@ -493,11 +502,12 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
         Select(next->page.get());
       if (msg.op == kClose) {
         CHECK(old != tabs_.end());
-        old->page->SetDelegate(nullptr);
+        auto retiring = std::move(old->page);
         if (static_cast<size_t>(old - tabs_.begin()) < pins_)
           --pins_;
         auto group = strip_->RemoveChildViewT(old->group);
         tabs_.erase(old);
+        Retire(std::move(retiring));
         Sync();
       }
       break;
@@ -518,19 +528,58 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
   }
 }
 
+// A fast Ctrl+T / Ctrl+W may land between creating the WebUI widget and
+// binding its compositor endpoints. Detach the tab immediately, but let
+// Chromium finish the internal document and acknowledge ClosePage first.
+void Window::Retire(std::unique_ptr<Page> page) {
+  if (!page)
+    return;
+  page->SetDelegate(nullptr);
+  if (page->GetVisibleURL() != home_url_ || retiring_.size() >= 12)
+    return;
+  auto* raw = page.get();
+  retiring_.push_back(std::move(page));
+  raw->SetDelegate(this);
+  content::GetUIThreadTaskRunner({})->PostDelayedTask(
+      FROM_HERE, base::BindOnce(&Window::FinishRetiring, weak_.GetWeakPtr(),
+                                raw->GetWeakPtr()), base::Seconds(3));
+  if (!raw->IsLoading())
+    raw->ClosePage();
+}
+void Window::LoadingStateChanged(Page* source, bool) {
+  if (!source->IsLoading() &&
+      std::ranges::contains(retiring_, source, &std::unique_ptr<Page>::get))
+    source->ClosePage();
+}
+void Window::CloseContents(Page* source) {
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE, base::BindOnce(&Window::FinishRetiring, weak_.GetWeakPtr(),
+                                source->GetWeakPtr()));
+}
+void Window::FinishRetiring(base::WeakPtr<Page> page) {
+  if (!page)
+    return;
+  auto it = std::ranges::find(retiring_, page.get(), &std::unique_ptr<Page>::get);
+  if (it != retiring_.end()) {
+    (*it)->SetDelegate(nullptr);
+    retiring_.erase(it);
+  }
+}
+
 // The WebUI renderer can exit while Viz still samples animated home tiles.
 // Keep it until the site paints. Preserve Back/Forward entries, including
 // repeated returns to Home, and never replace a live website.
-void Window::LeaveNewTab(const GURL& target) {
+bool Window::LeaveNewTab(const GURL& target) {
   if (!target.SchemeIsHTTPOrHTTPS() ||
       active_->GetLastCommittedURL() != home_url_ ||
       active_->GetController().GetPendingEntry() || !CanNavigate(target))
-    return;
+    return false;
   auto it = std::ranges::find_if(
       tabs_, [this](const Tab& t) { return t.page.get() == active_; });
   if (it == tabs_.end())
-    return;
+    return false;
   Page::CreateParams params(context_);
+  params.initially_hidden = true;
   params.site_instance = content::SiteInstance::CreateForURL(context_, target);
   auto replacement = Page::Create(params);
   replacement->GetController().CopyStateFrom(&active_->GetController(), false);
@@ -539,9 +588,13 @@ void Window::LeaveNewTab(const GURL& target) {
   replacement->SetDelegate(this);
   active_->SetDelegate(nullptr);
   ++surface_epoch_;
+  Retire(std::move(previous_home_));
   previous_home_ = std::move(it->page);
   it->page = std::move(replacement);
+  it->page->GetController().LoadURL(target, content::Referrer(),
+                                    ui::PAGE_TRANSITION_TYPED, {});
   Select(it->page.get());
+  return true;
 }
 void Window::DidFirstVisuallyNonEmptyPaint() {
   if (!previous_home_ || !widget_->GetCompositor())
@@ -551,7 +604,7 @@ void Window::DidFirstVisuallyNonEmptyPaint() {
           [](base::WeakPtr<Window> self, uint64_t epoch,
              const viz::FrameTimingDetails&) {
             if (self && self->surface_epoch_ == epoch)
-              self->previous_home_.reset();
+              self->Retire(std::move(self->previous_home_));
           },
           weak_.GetWeakPtr(), surface_epoch_));
 }
@@ -559,7 +612,10 @@ void Window::DidFirstVisuallyNonEmptyPaint() {
 void Window::NewTab(const GURL& url, uint64_t id) {
   const GURL target = url.IsAboutBlank() ? home_url_ : url;
   Page::CreateParams params(context_);
-  params.site_instance = content::SiteInstance::CreateForURL(context_, target);
+  params.initially_hidden = true;
+  // Let the first navigation select its own process and bindings. Showing
+  // an initial blank renderer before a WebUI navigation races widget setup.
+  params.desired_renderer_state = Page::CreateParams::kNoRendererProcess;
   auto page = Page::Create(params);
   page->SetDelegate(this);
   auto* item = page.get();
@@ -579,9 +635,9 @@ void Window::NewTab(const GURL& url, uint64_t id) {
                           std::string_view()),
       u"Закрыть", u"\ue711"));
   tabs_.push_back({id, std::move(page), label, group, close});
-  Select(item);
   item->GetController().LoadURL(target, content::Referrer(),
                                 ui::PAGE_TRANSITION_TYPED, {});
+  Select(item);
 }
 
 std::string Window::ReadPanel(uint32_t op, const std::string& action) const {

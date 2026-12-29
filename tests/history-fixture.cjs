@@ -6,7 +6,9 @@ const root = process.argv[2]
 let number = 0
 const pfx = path.join(root, 'loopback.pfx')
 if (fs.existsSync(pfx)) {
-  const tls = require('node:https').createServer({pfx:fs.readFileSync(pfx), passphrase:'fixture'}, (_, res) => {
+  const authn = fs.existsSync(path.join(root,'loopback.der')) && require('./native-authn.cjs')(root)
+  const tls = require('node:https').createServer({pfx:fs.readFileSync(pfx), passphrase:'fixture'}, (req, res) => {
+    if (authn) return authn(req,res)
     fs.writeFileSync(path.join(root, 'unexpected-request'), 'TLS accepted')
     res.end('unexpected')
   })

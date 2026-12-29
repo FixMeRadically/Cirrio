@@ -1,6 +1,8 @@
 param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_native.exe',
       [switch]$Extended,
       [switch]$SecurityOnly,
+      [switch]$LifecycleOnly,
+      [switch]$AuthnOnly,
       [switch]$PrivateSession,
       [ValidateRange(0,100)][int]$Switches = 0,
       [ValidateRange(0,100)][int]$HomeSwitches = 0)
@@ -125,6 +127,21 @@ function Start-PreviewSession {
 function Stop-PreviewSession {
     Invoke-Control 'Закрыть'
     if (!$proc.WaitForExit(8000) -or $proc.ExitCode -or !$err.Wait(3000)) { throw 'Unclean shutdown' }
+    Assert-NativeDiagnostics
+}
+function Assert-NativeDiagnostics {
+    if ($err.Result -match 'rejected by interface blink\.mojom\.Widget|MojoDiscardableSharedMemoryManagerImpls are still alive') {
+        throw 'Mojo endpoint lifetime regression'
+    }
+}
+function Read-FixtureSettings {
+    $raw = [IO.File]::ReadAllBytes("$dir\CirrioNative\Preview\settings.json")
+    $header = "CirrioPreview`0DPAPI`u{1}"
+    if ([Text.Encoding]::ASCII.GetString($raw,0,$header.Length) -cne $header) { throw 'Settings are not sealed' }
+    $scope = [Text.Encoding]::UTF8.GetBytes('Cirrio/v1/NativeProfile/v1/settings.json')
+    $data = [Security.Cryptography.ProtectedData]::Unprotect(
+        [byte[]]$raw[$header.Length..($raw.Length-1)], $scope, 'CurrentUser')
+    return [Text.Encoding]::UTF8.GetString($data) | ConvertFrom-Json
 }
 function Assert-ProfileRefused {
     $second = [Diagnostics.Process]::Start($start)
@@ -133,11 +150,19 @@ function Assert-ProfileRefused {
     if ($second.ExitCode -ne 1) { throw "Expected profile refusal, got $($second.ExitCode)" }
 }
 try {
-    if ($SecurityOnly) {
+    if ($AuthnOnly -and (Split-Path -Leaf $Browser) -cne 'cirrio_authn_test.exe') {
+        throw 'Virtual credentials require the dedicated test executable'
+    }
+    if ($SecurityOnly -or $AuthnOnly) {
         $rsa = [Security.Cryptography.RSA]::Create(2048)
         $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
             'CN=localhost', $rsa, 'SHA256', [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $san = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+        $san.AddDnsName('localhost')
+        $san.AddIpAddress([Net.IPAddress]::Loopback)
+        $request.CertificateExtensions.Add($san.Build())
         $cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-1),[DateTimeOffset]::UtcNow.AddHours(1))
+        if ($AuthnOnly) { [IO.File]::WriteAllBytes("$dir\loopback.der",$cert.RawData) }
         [IO.File]::WriteAllBytes("$dir\loopback.pfx",$cert.Export('Pfx','fixture'))
         $cert.Dispose()
         $rsa.Dispose()
@@ -152,20 +177,63 @@ try {
     $start.UseShellExecute = $false
     $start.EnvironmentVariables['LOCALAPPDATA'] = $dir.FullName
     $start.EnvironmentVariables['CIRRIO_SHOW_INACTIVE'] = '1'
+    if ($AuthnOnly) { $start.EnvironmentVariables.Remove('CIRRIO_SHOW_INACTIVE') }
     $start.RedirectStandardError = $true
     $start.Arguments = '--unexpected-user-switch'
     $proc = [Diagnostics.Process]::Start($start)
     if (!$proc.WaitForExit(5000) -or $proc.ExitCode -ne 2) { throw 'Unexpected switch accepted' }
     $start.Arguments = if ($PrivateSession) { '--private-session' } else { '' }
+    if ($SecurityOnly) {
+        $previewPath = "$dir\CirrioNative\Preview"
+        $null = [IO.Directory]::CreateDirectory($previewPath)
+        $history = "$previewPath\history.json"
+        [IO.File]::WriteAllText($history,'[{"url":"https://example.org/legacy-marker","title":"legacy-marker"}]')
+    }
     Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($AuthnOnly) {
+        $origin = 'https://localhost:' + [int](Get-Content "$dir\tls-port" -Raw)
+        Open-Page authn
+        Wait-Page Verified authn
+        if (!(Test-Path -LiteralPath "$dir\verified")) { throw 'Missing server verification' }
+        Stop-PreviewSession
+        'Virtual Windows WebAuthn registration and signed assertion passed'
+        return
+    }
+    if ($LifecycleOnly) {
+        Open-Page one
+        Wait-Page First one
+        for ($i=0; $i -lt 4; $i++) {
+            "Open $(Get-Date -Format HHmmss.fff)"
+            Invoke-Control 'Новая вкладка'
+            "Close $(Get-Date -Format HHmmss.fff)"
+            Invoke-Control 'Закрыть'
+            Wait-Page First one
+        }
+        "Shutdown $(Get-Date -Format HHmmss.fff)"
+        Stop-PreviewSession
+        'Tab lifetime test passed'
+        return
+    }
     if ($SecurityOnly) {
         $profileRoot = "$dir\CirrioNative\Preview\Chromium"
         $key = "$profileRoot\ProtectedKey"
-        Assert-ProfileRefused
+        for ($attempt=0; $attempt -lt 8; $attempt++) { Assert-ProfileRefused }
+        'Concurrent writer refused eight times'
         Open-Page cookie-set
         Wait-Page Stored cookie-set
         Stop-PreviewSession
+        $bytes = [IO.File]::ReadAllBytes($history)
+        $raw = [Text.Encoding]::ASCII.GetString($bytes)
+        if (!$raw.StartsWith("CirrioPreview`0DPAPI") -or $raw.Contains('legacy-marker')) { throw 'History exposed after migration' }
+        $bytes[-1] = $bytes[-1] -bxor 1
+        [IO.File]::WriteAllBytes($history,$bytes)
+        $damaged = (Get-FileHash -LiteralPath $history).Hash
+        Assert-ProfileRefused
+        if ((Get-FileHash -LiteralPath $history).Hash -cne $damaged) { throw 'Damaged history overwritten' }
+        $bytes[-1] = $bytes[-1] -bxor 1
+        [IO.File]::WriteAllBytes($history,$bytes)
+        'Encrypted migration and corruption refusal passed'
         $db = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$profileRoot\Network\Cookies"))
         if (!$db.Contains('cirrio_probe') -or $db.Contains('opaque_marker_94bf727f')) { throw 'Cookie persistence or encryption failed' }
         $start.Arguments = '--private-session'
@@ -223,17 +291,17 @@ try {
         Wait-Native { (Get-Controls Button).Current.Name -match 'YouTube' } 'built-in shortcuts'
         $layout = Join-Path $dir.FullName 'CirrioNative\Preview\settings.json'
         Invoke-Control 'Сменить тему'
-        Wait-Native { (Test-Path -LiteralPath $layout) -and (Get-Content $layout -Raw | ConvertFrom-Json).dark_mode } 'dark mode persisted'
+        Wait-Native { (Test-Path -LiteralPath $layout) -and (Read-FixtureSettings).dark_mode } 'dark mode persisted'
         Invoke-Control 'Сменить тему'
-        Wait-Native { !(Get-Content $layout -Raw | ConvertFrom-Json).dark_mode } 'light mode restored'
+        Wait-Native { !(Read-FixtureSettings).dark_mode } 'light mode restored'
         Open-Editor
         Invoke-Control 'Убрать'
         Invoke-Control 'Готово'
-        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).board.Count -eq 3 } 'edited grid'
+        Wait-Native { (Read-FixtureSettings).board.Count -eq 3 } 'edited grid'
         Open-Editor
         Invoke-Control 'Сбросить'
         Invoke-Control 'Готово'
-        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).board.Count -eq 0 } 'default grid'
+        Wait-Native { (Read-FixtureSettings).board.Count -eq 0 } 'default grid'
         'Appearance and grid passed'
         Invoke-Control 'Настройки'
         Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Настройки' } 'Cirrio settings'
@@ -318,7 +386,7 @@ try {
         catch {
             $journal = Join-Path $dir.FullName 'CirrioNative\Preview\downloads.json'
             if (Test-Path -LiteralPath $journal) {
-                (Get-Content $journal -Raw | ConvertFrom-Json) | Select-Object name,state,reason,received,total | Format-Table | Out-String | Write-Host
+                Write-Host 'An encrypted download journal exists'
             }
             throw
         }
@@ -367,6 +435,7 @@ try {
         if (!$child.WaitForExit(4000)) { throw "Child still running after close: $($child.Id)" }
     }
     if (!$err.Wait(3000)) {throw 'Native diagnostics pipe still open'}
+    Assert-NativeDiagnostics
     if ($PrivateSession -and (Test-Path -LiteralPath "$dir\CirrioNative\Preview")) {
         throw 'Private session wrote data in the persistent profile'
     }
@@ -385,7 +454,7 @@ try {
     }
     if ($err -and $err.Wait(1500)) { $err.Result -split "\n" | Select-Object -First 6 | Write-Host }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
-    foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','tls-port','unexpected-request') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
     if (Test-Path -LiteralPath $preview) {
         $chromium = Join-Path $preview 'Chromium'
@@ -395,7 +464,7 @@ try {
                 $dir.Name -notmatch '^cirrio-native-[0-9a-f-]{36}$') { throw 'Unexpected test profile path' }
             Remove-Item -LiteralPath $resolved -Recurse -Force
         }
-        foreach ($name in 'layout.lock','layout-v1.json','settings.json','history.json','favorites.json','downloads.json','tabs.json','Cirrio\CoreProfile\threats.txt') {
+        foreach ($name in 'sealed-v1','layout.lock','layout-v1.json','settings.json','history.json','favorites.json','downloads.json','tabs.json','Cirrio\CoreProfile\threats.txt') {
             Remove-Item -LiteralPath (Join-Path $preview $name) -Force -ErrorAction SilentlyContinue
         }
         foreach($sub in 'Downloads','Cirrio\CoreProfile','Cirrio') {

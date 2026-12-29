@@ -1,7 +1,8 @@
 param(
     [string]$Root = 'D:\CirrioEngine',
     [ValidateRange(1,64)][int]$Jobs = 10,
-    [switch]$Sync
+    [switch]$Sync,
+    [switch]$AuthnTest
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/native-pin.ps1"
@@ -67,8 +68,25 @@ try {
         & "$depot\gn.bat" gen $out
         if ($LASTEXITCODE) { throw 'GN generation failed' }
     }
-    & "$depot\autoninja.bat" -C $out cirrio_native -j $Jobs
-    if ($LASTEXITCODE) { throw 'Chromium native build failed' }
+    $targets = @('cirrio_native')
+    if ($AuthnTest) { $targets += 'cirrio_authn_test' }
+    # Do not silently drop the lifetime fix on a new upstream revision.
+    $patch = (Resolve-Path "$PSScriptRoot/../engine/discardable-memory.patch").Path
+    $unit = 'components/discardable_memory/service/discardable_shared_memory_manager'
+    git diff --quiet HEAD -- "$unit.cc" "$unit.h"
+    if ($LASTEXITCODE) { throw 'Local changes in Chromium memory manager' }
+    git apply --check $patch
+    if ($LASTEXITCODE) { throw 'Memory manager patch requires review' }
+    git apply $patch
+    if ($LASTEXITCODE) { throw 'Cannot prepare Chromium memory manager' }
+    try {
+        & "$depot\autoninja.bat" -C $out @targets -j $Jobs
+        if ($LASTEXITCODE) { throw 'Chromium native build failed' }
+    } finally {
+        git apply -R $patch
+        if ($LASTEXITCODE) { throw 'Failed to reverse the temporary Chromium patch' }
+    }
+    (Get-FileHash $patch).Hash | Set-Content "$out/cirrio-patch.sha256"
     Copy-Item -LiteralPath "$controller/target/release/cirrio_controller.dll" -Destination $out -Force
     Get-FileHash "$out\cirrio_native.exe","$out\cirrio_controller.dll","$out\cirrio_native.pak","$out\args.gn"
 } finally { Pop-Location }

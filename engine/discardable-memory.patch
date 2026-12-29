@@ -1,0 +1,56 @@
+--- a/components/discardable_memory/service/discardable_shared_memory_manager.cc
++++ b/components/discardable_memory/service/discardable_shared_memory_manager.cc
+@@ -39,5 +39,4 @@
+ #include "components/crash/core/common/crash_key.h"
+ #include "components/discardable_memory/common/discardable_shared_memory_heap.h"
+-#include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+@@ -280,4 +279,5 @@
+     DCHECK(mojo_thread_task_runner_);
+     if (mojo_thread_message_loop_ == base::CurrentThread::Get()) {
++      mojo_receivers_.reset();
+       mojo_thread_message_loop_->RemoveDestructionObserver(this);
+       mojo_thread_message_loop_ = base::CurrentThread::GetNull();
+@@ -329,4 +329,5 @@
+   if (!mojo_thread_task_runner_) {
+     DCHECK(!mojo_thread_message_loop_);
++    mojo_receivers_ = std::make_unique<MojoReceivers>();
+     mojo_thread_message_loop_ = base::CurrentThread::Get();
+     mojo_thread_message_loop_->AddDestructionObserver(this);
+@@ -335,5 +336,5 @@
+   }
+ 
+-  mojo::MakeSelfOwnedReceiver(
++  mojo_receivers_->Add(
+       std::make_unique<MojoDiscardableSharedMemoryManagerImpl>(
+           next_client_id_++, mojo_thread_weak_ptr_factory_.GetWeakPtr()),
+@@ -469,4 +470,6 @@
+   // weak ptrs and remove the destrunction observer.
+   DCHECK(mojo_thread_task_runner_->RunsTasksInCurrentSequence());
++  // Destroy active clients before checking for dangling references.
++  mojo_receivers_.reset();
+   DLOG_IF(WARNING, mojo_thread_weak_ptr_factory_.HasWeakPtrs())
+       << "Some MojoDiscardableSharedMemoryManagerImpls are still alive. They "
+@@ -670,4 +673,5 @@
+     base::WaitableEvent* event) {
+   DCHECK(mojo_thread_task_runner_->RunsTasksInCurrentSequence());
++  mojo_receivers_.reset();
+   mojo_thread_weak_ptr_factory_.InvalidateWeakPtrs();
+   mojo_thread_message_loop_->RemoveDestructionObserver(this);
+--- a/components/discardable_memory/service/discardable_shared_memory_manager.h
++++ b/components/discardable_memory/service/discardable_shared_memory_manager.h
+@@ -32,4 +32,5 @@
+ #include "components/discardable_memory/public/mojom/discardable_shared_memory_manager.mojom.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/unique_receiver_set.h"
+ 
+ namespace base {
+@@ -196,4 +197,7 @@
+   // A prerequisite for this is allowing objects to be bound to the lifetime
+   // of a sequence directly.
++  // Bound, drained and destroyed on the Mojo sequence, including shutdown.
++  using MojoReceivers = mojo::UniqueReceiverSet<mojom::DiscardableSharedMemoryManager>;
++  std::unique_ptr<MojoReceivers> mojo_receivers_;
+   base::CurrentThread mojo_thread_message_loop_;
+   scoped_refptr<base::SingleThreadTaskRunner> mojo_thread_task_runner_;

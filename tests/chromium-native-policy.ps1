@@ -24,7 +24,7 @@ function git {
 }
 try {
     foreach ($pair in @(
-        @{channel='beta'},@{status='release'},@{target='content_shell'},@{platform='other'},
+        @{channel='beta'},@{status='release'},@{target='content_shell'},@{platform='other'},@{previewRevision=0},
         @{source='https://invalid.example'},@{commit='bad'},@{version='100.0.0.9-invalid'}
     )) {
         $fake = $pin.psobject.Copy()

@@ -38,7 +38,7 @@ class Window final : public views::TextfieldController,
          Access* access,
          base::RepeatingClosure close);
   ~Window() override;
-  void Start();
+  bool Start();
   bool CanNavigate(const GURL& url) const;
   base::FilePath DownloadDirectory() const;
   void TrackDownloads();
@@ -59,7 +59,11 @@ class Window final : public views::TextfieldController,
   void ToggleBookmark();
   void ApplyEffect(const std::string& effect);
   void RefreshSettings();
-  void LeaveNewTab(const GURL& target);
+  bool LeaveNewTab(const GURL& target);
+  void Retire(std::unique_ptr<content::WebContents> page);
+  void CloseContents(content::WebContents* source) override;
+  void LoadingStateChanged(content::WebContents* source, bool) override;
+  void FinishRetiring(base::WeakPtr<content::WebContents> page);
   void DidFirstVisuallyNonEmptyPaint() override;
   void Popup(bool list);
   void MenuAction(uint32_t command);
@@ -148,6 +152,7 @@ class Window final : public views::TextfieldController,
   raw_ptr<views::WebView> web_ = nullptr;
   raw_ptr<content::WebContents> active_ = nullptr;
   std::vector<Tab> tabs_;
+  std::vector<std::unique_ptr<content::WebContents>> retiring_;
   GURL home_url_{"chrome://cirrio/home"};
   size_t (*panel_)(uint32_t, const char*, size_t, char*, size_t) = nullptr;
   raw_ptr<views::BoxLayoutView> bar_ = nullptr;

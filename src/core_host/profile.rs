@@ -88,9 +88,13 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    pub(super) fn recover(root: &Path) -> io::Result<()> {
+        transfer::recover(root)
+    }
+
     pub fn open(root: &Path) -> io::Result<Self> {
         fs::create_dir_all(root.join("Downloads"))?;
-        transfer::recover(root)?;
+        Self::recover(root)?;
         let mut items: Vec<Value> = read(&root.join("downloads.json"))
             .as_array()
             .cloned()

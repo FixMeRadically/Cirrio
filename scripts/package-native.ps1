@@ -14,6 +14,8 @@ $payload=@(
     'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll'
 )
 $hashes=[ordered]@{}
+$patchHash = (Get-FileHash "$PSScriptRoot/../engine/discardable-memory.patch").Hash
+if ((Get-Content "$out/cirrio-patch.sha256" -Raw).Trim() -cne $patchHash) { throw 'Rebuild required for Chromium patch' }
 foreach($file in $payload) {
     $hashes[$file]=(Get-FileHash -LiteralPath "$out\$file").Hash
 }
@@ -37,6 +39,6 @@ if (!$compiler) { throw 'NSIS compiler not found' }
 $installer=Join-Path $dist 'Cirrio-Native-Preview.exe'
 & $compiler /V2 /INPUTCHARSET UTF8 "/DENGINE=$($pin.version)" "$PSScriptRoot\native-preview.nsi"
 if($LASTEXITCODE) {throw 'NSIS failed'}
-[ordered]@{chromium=$pin.version;commit=$pin.commit;files=$hashes;installer=(Get-FileHash $installer).Hash} |
+[ordered]@{chromium=$pin.version;revision=$pin.previewRevision;commit=$pin.commit;patch=$patchHash;files=$hashes;installer=(Get-FileHash $installer).Hash} |
     ConvertTo-Json | Set-Content "$dist\native-preview.json" -Encoding utf8
 Get-Item $installer | Select-Object FullName,Length

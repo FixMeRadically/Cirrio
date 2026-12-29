@@ -6,11 +6,13 @@ $dist = (Resolve-Path "$PSScriptRoot/../dist").Path
 $installer = Join-Path $dist 'Cirrio-Native-Preview.exe'
 $package = Get-Content "$dist/native-preview.json" -Raw | ConvertFrom-Json
 if ($package.chromium -cne $pin.version -or $package.commit -cne $pin.commit -or
+    $package.revision -ne $pin.previewRevision -or
+    $package.patch -cne (Get-FileHash "$PSScriptRoot/../engine/discardable-memory.patch").Hash -or
     $package.installer -cne (Get-FileHash -LiteralPath $installer).Hash) { throw 'Stale native package' }
 $expected = @{}
 foreach ($entry in $package.files.PSObject.Properties) {
     if ($entry.Name -notmatch '\A[a-z0-9_-]+\.[a-z0-9]+\z' -or
-        $entry.Name -in 'libcef.dll','RemovePreview.exe' -or
+        $entry.Name -in 'libcef.dll','RemovePreview.exe','cirrio_authn_test.exe' -or
         $entry.Value -notmatch '\A[a-f0-9]{64}\z') { throw 'Invalid native payload entry' }
     $expected.Add($entry.Name, $entry.Value)
 }
@@ -37,7 +39,7 @@ try {
         }
     }
     "Verified $($expected.Count) files. Installed bytes: $(($payload | Measure-Object Length -Sum).Sum)"
-    foreach ($scenario in '-SecurityOnly','-PrivateSession','-Extended') {
+    foreach ($scenario in '-SecurityOnly','-LifecycleOnly','-PrivateSession','-Extended') {
         & pwsh -NoLogo -NoProfile -File "$PSScriptRoot/chromium-native-smoke.ps1" $scenario -Browser "$target\cirrio_native.exe"
         if ($LASTEXITCODE) { throw "Native test failed $scenario" }
     }

@@ -9,6 +9,7 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/functional/callback_helpers.h"
 #include "base/uuid.h"
 #include "base/win/win_util.h"
 #include "cirrio/window.h"
@@ -17,6 +18,8 @@
 #include "content/public/app/sandbox_helper_win.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_main_parts.h"
+#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager_delegate.h"
@@ -38,7 +41,13 @@
 #include "content/public/browser/web_authentication_delegate.h"
 #include "content/public/renderer/content_renderer_client.h"
 #include "device/fido/fido_authenticator.h"
+#include "device/fido/authenticator_get_assertion_response.h"
 #include "device/fido/win/webauthn_api.h"
+#if defined(CIRRIO_AUTHN_FIXTURE)
+#include "device/fido/win/fake_webauthn_api.h"
+#include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom.h"
+#include "services/network/public/mojom/cert_verifier_service_updater.mojom.h"
+#endif
 #include "net/base/net_errors.h"
 #include "net/cert/cert_status_flags.h"
 #include "third_party/blink/public/platform/web_url_error.h"
@@ -293,31 +302,13 @@ class Parts final : public content::BrowserMainParts {
  public:
   using EncryptionInitializer =
       base::RepeatingCallback<bool(const base::FilePath&)>;
-  explicit Parts(EncryptionInitializer initialize_encryption)
-      : initialize_encryption_(std::move(initialize_encryption)) {
-    private_ = base::CommandLine::ForCurrentProcess()->HasSwitch(
-        "private-session");
-  }
+  Parts(EncryptionInitializer initialize_encryption, const base::FilePath& root)
+      : initialize_encryption_(std::move(initialize_encryption)),
+        private_(root.empty()), context_path_(root) {}
   int PreCreateThreads() override {
     if (private_)
       return profile_.CreateUniqueTempDir() ? 0 : 1;
-    wchar_t local[MAX_PATH] = {};
-    const DWORD length = ::GetEnvironmentVariableW(
-        L"LOCALAPPDATA", local, std::size(local));
-    if (length == 0 || length >= std::size(local))
-      return 1;
-    context_path_ = base::FilePath(std::wstring(local, length))
-                        .Append(L"CirrioNative")
-                        .Append(L"Preview")
-                        .Append(L"Chromium");
-    if (!context_path_.IsAbsolute() || context_path_.IsNetwork() ||
-        context_path_.ReferencesParent() || !base::CreateDirectory(context_path_))
-      return 1;
-    lock_.Initialize(context_path_.Append(L"Profile.lock"),
-                     base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_READ |
-                         base::File::FLAG_WRITE | base::File::FLAG_WIN_EXCLUSIVE_READ |
-                         base::File::FLAG_WIN_EXCLUSIVE_WRITE);
-    return lock_.IsValid() ? 0 : 1;
+    return 0;
   }
   int PreMainMessageLoopRun() override {
     if (private_ &&
@@ -338,8 +329,7 @@ class Parts final : public content::BrowserMainParts {
         context_.get(), context_->access(),
         base::BindRepeating(&Parts::Quit, base::Unretained(this)));
     context_->downloads.window = window_.get();
-    window_->Start();
-    return 0;
+    return window_->Start() ? 0 : 1;
   }
   void WillRunMainMessageLoop(std::unique_ptr<base::RunLoop>& loop) override {
     quit_ = loop->QuitWhenIdleClosure();
@@ -357,14 +347,19 @@ class Parts final : public content::BrowserMainParts {
  private:
   void Quit() {
     closing_ = true;
-    if (quit_)
+    if (!quit_)
+      return;
+    if (context_)
+      context_->NotifyWillBeDestroyed();
+    // Give the IO sequence a chance to release detached pipes before shutdown.
+    if (!content::GetIOThreadTaskRunner()->PostTaskAndReply(
+            FROM_HERE, base::DoNothing(), quit_))
       quit_.Run();
   }
   bool closing_ = false;
   EncryptionInitializer initialize_encryption_;
   bool private_ = false;
   base::FilePath context_path_;
-  base::File lock_;
   base::RepeatingClosure quit_;
   base::ScopedTempDir profile_;
   std::unique_ptr<wm::WMState> wm_;
@@ -387,6 +382,10 @@ class NavigationPolicy final : public content::NavigationThrottle {
     const auto& url = handle->GetURL();
     if (!url.SchemeIsHTTPOrHTTPS())
       return PROCEED;
+#if defined(CIRRIO_AUTHN_FIXTURE)
+    if (!url.SchemeIs("https") || url.host() != "localhost")
+      return BLOCK_REQUEST;
+#endif
     auto* context =
         static_cast<Context*>(handle->GetWebContents()->GetBrowserContext());
     return context->downloads.window &&
@@ -407,18 +406,92 @@ class WindowsAuthentication final : public content::WebAuthenticationDelegate {
   }
 };
 
-class WindowsRequest final : public content::AuthenticatorRequestClientDelegate {
+class WindowsRequest final : public content::AuthenticatorRequestClientDelegate,
+                             public content::WebContentsObserver {
  public:
+  explicit WindowsRequest(content::WebContents* tab)
+      : content::WebContentsObserver(tab) {}
+  void SetUIPresentation(UIPresentation mode) override {
+    if (mode != UIPresentation::kModal)
+      Cancel();
+  }
+  void RegisterActionCallbacks(
+      base::OnceClosure cancel, base::OnceClosure, base::RepeatingClosure,
+      AccountPreselectedCallback, PasswordSelectedCallback,
+      device::FidoRequestHandlerBase::RequestCallback, base::OnceClosure,
+      base::RepeatingClosure,
+      base::RepeatingCallback<void(device::FidoRequestHandlerBase::BlePermissionCallback)>) override {
+    cancel_ = std::move(cancel);
+    if (cancelled_)
+      Cancel();
+  }
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (visibility == content::Visibility::HIDDEN)
+      Cancel();
+  }
+  void PrimaryPageChanged(content::Page&) override { Cancel(); }
+  void SelectAccount(
+      std::vector<device::AuthenticatorGetAssertionResponse>,
+      base::OnceCallback<void(device::AuthenticatorGetAssertionResponse)>) override {
+    // The content default selects response zero for virtual authenticators.
+    // Never choose on behalf of the user when Windows didn't select one.
+    Cancel();
+  }
   // Only Windows provides the consent and account selection UI in Preview.
   bool EmbedderControlsAuthenticatorDispatch(
       const device::FidoAuthenticator& authenticator) override {
-    return authenticator.GetType() != device::AuthenticatorType::kWinNative;
+    return cancelled_ ||
+           authenticator.GetType() != device::AuthenticatorType::kWinNative;
   }
+ private:
+  void Cancel() {
+    cancelled_ = true;
+    if (cancel_)
+      content::GetUIThreadTaskRunner({})->PostTask(
+          FROM_HERE, base::BindOnce(&WindowsRequest::RunCancel, weak_.GetWeakPtr()));
+  }
+  void RunCancel() {
+    if (cancel_)
+      std::move(cancel_).Run();
+  }
+  bool cancelled_ = false;
+  base::OnceClosure cancel_;
+  base::WeakPtrFactory<WindowsRequest> weak_{this};
 };
 
 class Browser final : public content::ContentBrowserClient {
  public:
+  bool LockProfile() {
+    wchar_t local[MAX_PATH] = {};
+    const DWORD length = ::GetEnvironmentVariableW(
+        L"LOCALAPPDATA", local, std::size(local));
+    if (!length || length >= std::size(local))
+      return false;
+    profile_root_ = base::FilePath(std::wstring(local, length))
+                        .Append(L"CirrioNative").Append(L"Preview").Append(L"Chromium");
+    if (!profile_root_.IsAbsolute() || profile_root_.IsNetwork() ||
+        profile_root_.ReferencesParent() || !base::CreateDirectory(profile_root_))
+      return false;
+    lock_.Initialize(profile_root_.Append(L"Profile.lock"),
+                     base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_READ |
+                         base::File::FLAG_WRITE | base::File::FLAG_WIN_EXCLUSIVE_READ |
+                         base::File::FLAG_WIN_EXCLUSIVE_WRITE);
+    return lock_.IsValid();
+  }
   bool InitializeEncryption(const base::FilePath& root) {
+#if defined(CIRRIO_AUTHN_FIXTURE)
+    // Separate testonly executable. Trust only the generated localhost leaf
+    // inside this disposable network context, never in the Windows store.
+    const auto temp = root.DirName().DirName().DirName();
+    if (!temp.BaseName().value().starts_with(L"cirrio-native-"))
+      return false;
+    auto cert = base::ReadFileToBytesWithMaxSize(temp.Append(L"loopback.der"), 8192);
+    if (!cert || cert->empty())
+      return false;
+    localhost_leaf_ = std::move(*cert);
+    fake_.set_is_uvpaa(true);
+    override_ = std::make_unique<device::WinWebAuthnApi::ScopedOverride>(&fake_);
+#endif
     auto registry = base::MakeRefCounted<PrefRegistrySimple>();
     os_crypt_async::RegisterLocalPrefs(registry.get());
     PrefServiceFactory factory;
@@ -444,7 +517,7 @@ class Browser final : public content::ContentBrowserClient {
     if (os_crypt_async::InitWithExistingKey(local_state_.get()) !=
         os_crypt_async::InitResult::kSuccess)
       return false;
-    profile_root_ = root;
+    CHECK(root == profile_root_ && lock_.IsValid());
     std::vector<std::pair<os_crypt_async::OSCryptAsync::Precedence,
                           std::unique_ptr<os_crypt_async::KeyProvider>>>
         providers;
@@ -469,7 +542,15 @@ class Browser final : public content::ContentBrowserClient {
       bool in_memory,
       const base::FilePath& partition,
       network::mojom::NetworkContextParams* params,
-      cert_verifier::mojom::CertVerifierCreationParams*) override {
+      cert_verifier::mojom::CertVerifierCreationParams* verifier) override {
+#if defined(CIRRIO_AUTHN_FIXTURE)
+    auto extra = cert_verifier::mojom::AdditionalCertificates::New();
+    auto leaf = cert_verifier::mojom::CertWithConstraints::New();
+    leaf->certificate = localhost_leaf_;
+    leaf->permitted_dns_names.emplace_back("localhost");
+    extra->trust_leafs.push_back(std::move(leaf));
+    verifier->initial_additional_certificates = std::move(extra);
+#endif
     if (!in_memory && !context->IsOffTheRecord() && partition.empty()) {
       CHECK(cookie_encryption_provider_);
       CHECK(context->GetPath() == profile_root_);
@@ -494,12 +575,14 @@ class Browser final : public content::ContentBrowserClient {
     if (!authentication_.SupportsResidentKeys(frame) ||
         !IsSecurityLevelAcceptableForWebAuthn(frame, frame->GetLastCommittedOrigin()))
       return nullptr;
-    return std::make_unique<WindowsRequest>();
+    return std::make_unique<WindowsRequest>(
+        content::WebContents::FromRenderFrameHost(frame));
   }
   bool IsSecurityLevelAcceptableForWebAuthn(
       content::RenderFrameHost* rfh,
       const url::Origin& caller_origin) override {
-    if (!rfh || !rfh->IsInPrimaryMainFrame() || caller_origin.opaque() ||
+    if (!rfh || !rfh->IsActive() || !rfh->IsInPrimaryMainFrame() ||
+        rfh->IsErrorDocument() || caller_origin.opaque() ||
         caller_origin.scheme() != "https" || rfh->GetLastCommittedOrigin() != caller_origin ||
         !rfh->GetLastCommittedURL().SchemeIs("https"))
       return false;
@@ -521,11 +604,17 @@ class Browser final : public content::ContentBrowserClient {
   std::unique_ptr<content::BrowserMainParts> CreateBrowserMainParts(
       bool) override {
     return std::make_unique<Parts>(base::BindRepeating(
-        &Browser::InitializeEncryption, base::Unretained(this)));
+        &Browser::InitializeEncryption, base::Unretained(this)), profile_root_);
   }
 
  private:
+#if defined(CIRRIO_AUTHN_FIXTURE)
+  device::FakeWinWebAuthnApi fake_;
+  std::unique_ptr<device::WinWebAuthnApi::ScopedOverride> override_;
+  std::vector<uint8_t> localhost_leaf_;
+#endif
   WindowsAuthentication authentication_;
+  base::File lock_;
   base::FilePath profile_root_;
   std::unique_ptr<PrefService> local_state_;
   std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
@@ -579,6 +668,12 @@ class Main final : public content::ContentMainDelegate {
     logging::LoggingSettings settings;
     settings.logging_dest = logging::LOG_TO_STDERR;
     logging::InitLogging(settings);
+    // Refuse competing writers before the browser startup tasks create any
+    // worker threads. Keep the handle through ContentMain teardown.
+    auto* command = base::CommandLine::ForCurrentProcess();
+    if (command->GetSwitchValueASCII("type").empty() &&
+        !command->HasSwitch("private-session") && !browser_.LockProfile())
+      return 1;
     return std::nullopt;
   }
   void PreSandboxStartup() override {

@@ -49,6 +49,8 @@ fn open(root: &Path) -> Option<Session> {
         .open(root.join("layout.lock"))
         .ok()?;
     lock.try_lock().ok()?;
+    Profile::recover(root).ok()?;
+    crate::preferences::migrate(root).ok()?;
     let old = root.join("layout-v1.json");
     let settings = root.join("settings.json");
     let links = root.join("favorites.json");
@@ -476,6 +478,7 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"{");
         std::fs::remove_file(file).unwrap();
         std::fs::remove_file(root.join("layout.lock")).unwrap();
+        std::fs::remove_file(root.join("sealed-v1")).unwrap();
         std::fs::remove_file(root.join("favorites.json")).unwrap();
         std::fs::remove_dir(root.join("Downloads")).unwrap();
         std::fs::remove_dir(root).unwrap();

@@ -12,7 +12,16 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
 pub(crate) fn transform(input: &[u8], origin: &str, protect: bool) -> Result<Vec<u8>> {
-    if input.is_empty() || input.len() > 32768 {
+    transform_bounded(input, origin, protect, 32768)
+}
+
+pub(crate) fn transform_bounded(
+    input: &[u8],
+    origin: &str,
+    protect: bool,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    if input.is_empty() || input.len() > limit || input.len() > u32::MAX as usize {
         return Err(ERROR);
     }
     let blob = |bytes: &[u8]| CRYPT_INTEGER_BLOB {

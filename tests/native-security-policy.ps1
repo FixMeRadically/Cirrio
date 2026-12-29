@@ -13,8 +13,20 @@ foreach ($needle in @(
     'caller_origin.scheme() != "https"',
     'rfh->GetLastCommittedOrigin() != caller_origin',
     'device::AuthenticatorType::kWinNative',
+    'if (mode != UIPresentation::kModal)',
+    'if (visibility == content::Visibility::HIDDEN)',
+    'rfh->IsErrorDocument()',
+    'browser_.LockProfile()',
     '!net::IsCertStatusError(ssl.cert_status)')) {
     if (!$main.Contains($needle)) { throw "Missing Native security contract: $needle" }
+}
+$gn = Get-Content "$PSScriptRoot/../engine/native/BUILD.gn" -Raw
+if ($gn -notmatch 'if \(app == "cirrio_authn_test"\)\s*\{\s*testonly = true\s*defines = \[ "CIRRIO_AUTHN_FIXTURE" \]') {
+    throw 'Virtual credentials must use a separate test-only target'
+}
+$production = $main -replace '(?s)#if defined\(CIRRIO_AUTHN_FIXTURE\).*?#endif',''
+if ($production -match 'FakeWinWebAuthnApi|ScopedOverride|trust_leafs|loopback\.der') {
+    throw 'Test authenticator or trust override reachable in Preview'
 }
 foreach ($needle in @(
     'net::IsCertificateError(error.reason())',
