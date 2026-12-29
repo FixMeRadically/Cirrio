@@ -1,8 +1,10 @@
 param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_native.exe',
       [switch]$Extended,
+      [switch]$PrivateSession,
       [ValidateRange(0,100)][int]$Switches = 0,
       [ValidateRange(0,100)][int]$HomeSwitches = 0)
 $ErrorActionPreference = 'Stop'
+if ($Extended -and $PrivateSession) { throw 'Extended fixtures require the persistent Preview profile' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;
@@ -124,7 +126,7 @@ try {
     $start.Arguments = '--unexpected-user-switch'
     $proc = [Diagnostics.Process]::Start($start)
     if (!$proc.WaitForExit(5000) -or $proc.ExitCode -ne 2) { throw 'Unexpected switch accepted' }
-    $start.Arguments = ''
+    $start.Arguments = if ($PrivateSession) { '--private-session' } else { '' }
     $proc = [Diagnostics.Process]::Start($start)
     $err = $proc.StandardError.ReadToEndAsync()
     Wait-Native { [CirrioTestWindow]::Find($proc.Id) -ne [IntPtr]::Zero } 'window'
@@ -136,6 +138,11 @@ try {
     Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
     $address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($PrivateSession) {
+        Wait-Native { (Get-Controls Button).Current.Name -match 'YouTube' } 'private home'
+        Invoke-Control 'Сменить тему'
+        if (Test-Path -LiteralPath "$dir\CirrioNative\Preview") { throw 'Private session opened the persistent profile' }
+    }
     for ($i=0; $i -lt $HomeSwitches; $i++) {
         Wait-Native { (Get-Controls Button).Current.Name -match 'YouTube' } 'home icons'
         Open-Page one
@@ -304,6 +311,9 @@ try {
         if (!$child.WaitForExit(4000)) { throw "Child still running after close: $($child.Id)" }
     }
     if (!$err.Wait(3000)) {throw 'Native diagnostics pipe still open'}
+    if ($PrivateSession -and (Test-Path -LiteralPath "$dir\CirrioNative\Preview")) {
+        throw 'Private session wrote data in the persistent profile'
+    }
     $gpuErrors = @($err.Result -split "\n" | Where-Object { $_ -match "SharedImageManager::ProduceSkia" })
     if ($gpuErrors.Count) {
         $gpuErrors | ForEach-Object { $_.Substring(6,6) } | Group-Object | Format-Table Name,Count | Out-String | Write-Host

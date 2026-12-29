@@ -26,6 +26,7 @@
 ./scripts/chromium-native-policy.ps1 -VerifySource
 pwsh -NoProfile -File ./scripts/build-chromium-native.ps1
 ./tests/chromium-native-smoke.ps1 -Extended -HomeSwitches 24 -Switches 8
+./tests/chromium-native-smoke.ps1 -PrivateSession
 ./scripts/package-native.ps1
 ./tests/native-preview-install.ps1
 ~~~
@@ -33,6 +34,8 @@ pwsh -NoProfile -File ./scripts/build-chromium-native.ps1
 Для новой ревизии в одноразовой VM добавить к сборке -Sync. Манифест фиксирует версию и SHA исходников. Скрипт проверяет origin и ревизию depot_tools, копирует только файлы цели в отмеченный каталог src\cirrio и собирает out\CirrioNative. [Условия запуска CI](../NATIVE-RUNNER.md).
 
 После сборки с NSIS 3 тест устанавливает Preview в пустой каталог, проверяет отказ при повторной установке, сверяет хеши и запускает браузер на временном профиле. UI Automation проверяет редактор модулей, тему, поиск, переключение и закрытие вкладок, переходы, разрешения, загрузку и воспроизведение VP9. Тест проверяет отсутствие libcef.dll, параметры и уровни целостности renderer и GPU, выход дочерних процессов и удаление приложения. Этого недостаточно для полного аудита песочницы. Хеши служат для сверки с локальной сборкой, они не удостоверяют издателя.
+
+Отдельный прогон с -PrivateSession проверяет, что после запуска, смены темы, навигации и штатного закрытия приватное окно не создаёт постоянный профиль Preview. Тест использует временный LOCALAPPDATA. Аварийное отключение питания в него не входит.
 
 ## До включения в основной браузер
 
