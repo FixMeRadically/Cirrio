@@ -27,6 +27,7 @@
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/stop_find_action.h"
+#include "net/base/net_errors.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkFont.h"
 #include "third_party/skia/include/core/SkTextBlob.h"
@@ -553,6 +554,49 @@ void Window::DidFirstVisuallyNonEmptyPaint() {
               self->previous_home_.reset();
           },
           weak_.GetWeakPtr(), surface_epoch_));
+}
+
+void Window::DidFailLoad(content::RenderFrameHost* render_frame_host,
+                         const GURL& validated_url,
+                         int error_code) {
+  if (!render_frame_host || !render_frame_host->IsInPrimaryMainFrame() ||
+      !net::IsCertificateError(error_code) || !validated_url.SchemeIs("https"))
+    return;
+  auto escape = [](std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    for (char c : text) {
+      switch (c) {
+        case '&':
+          result += "&amp;";
+          break;
+        case '<':
+          result += "&lt;";
+          break;
+        case '>':
+          result += "&gt;";
+          break;
+        case '"':
+          result += "&quot;";
+          break;
+        case '\'':
+          result += "&#39;";
+          break;
+        default:
+          result += c;
+      }
+    }
+    return result;
+  };
+  const std::string url = escape(validated_url.spec());
+  const std::string html =
+      "<!doctype html><meta charset=utf-8><title>Cirrio — защищённое соединение</title>"
+      "<style>body{margin:0;background:#f4f6fb;color:#1d2430;font:16px Segoe UI, sans-serif;display:grid;place-items:center;min-height:100vh}main{max-width:620px;padding:36px 42px;border-radius:28px;background:#fff;box-shadow:0 20px 60px #1d24301f}h1{font-size:28px;margin:0 0 14px}p{line-height:1.55}code{display:block;overflow-wrap:anywhere;padding:12px;border-radius:12px;background:#eef2f8;margin:18px 0}strong{color:#a12727}</style>"
+      "<main><h1>Cirrio заблокировал соединение</h1><p>Сертификат сайта не прошёл проверку. Данные не отправлялись, и исключение для сертификата не создано.</p><code>"
+      + url + "</code><p><strong>Не вводи пароль на этой странице.</strong> Проверь адрес и попробуй открыть сайт позже.</p></main>";
+  content::WebContents::FromRenderFrameHost(render_frame_host)
+      ->GetController()
+      .NavigateFrameToErrorPage(render_frame_host, validated_url, html);
 }
 void Window::NewTab(const GURL& url, uint64_t id) {
   const GURL target = url.IsAboutBlank() ? home_url_ : url;

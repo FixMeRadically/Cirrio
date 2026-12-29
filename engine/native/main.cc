@@ -1,6 +1,7 @@
 #include <shlobj.h>
 #include <windows.h>
 #include "base/command_line.h"
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/logging.h"
 #include "base/logging/logging_settings.h"
@@ -25,6 +26,16 @@
 #include "content/public/browser/permission_request_description.h"
 #include "content/public/browser/zoom_level_delegate.h"
 #include "content/public/common/content_client.h"
+#include "components/os_crypt/async/browser/dpapi_key_provider.h"
+#include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/os_crypt/async/browser/os_crypt_win.h"
+#include "components/os_crypt/async/common/encryptor.h"
+#include "components/prefs/json_pref_store.h"
+#include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/pref_service_factory.h"
+#include "services/network/public/cpp/cookie_encryption_provider_impl.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 #include "sandbox/win/src/sandbox_types.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -184,10 +195,12 @@ class Downloads final : public content::DownloadManagerDelegate {
   uint32_t next_ = download::DownloadItem::kInvalidId + 1;
 };
 
-// A separate in-memory context. Never reuse the installed browser's profile.
+// The private context is temporary. Normal Native Preview uses its own
+// Chromium directory and never reuses the CEF/Core profile.
 class Context final : public content::BrowserContext {
  public:
-  explicit Context(base::FilePath root) : root_(std::move(root)) {}
+  Context(base::FilePath root, bool off_the_record)
+      : root_(std::move(root)), off_the_record_(off_the_record) {}
   ~Context() override {
     NotifyWillBeDestroyed();
     ShutdownStoragePartitions();
@@ -198,7 +211,7 @@ class Context final : public content::BrowserContext {
   }
   base::FilePath GetPath() const override { return root_; }
   Access* access() { return &permissions_; }
-  bool IsOffTheRecord() override { return true; }
+  bool IsOffTheRecord() override { return off_the_record_; }
   content::PermissionControllerDelegate* GetPermissionControllerDelegate()
       override {
     return &permissions_;
@@ -248,6 +261,7 @@ class Context final : public content::BrowserContext {
 
  private:
   base::FilePath root_;
+  const bool off_the_record_;
   Permissions permissions_;
 };
 
@@ -265,19 +279,41 @@ class Views final : public views::ViewsDelegate {
 
 class Parts final : public content::BrowserMainParts {
  public:
+  using EncryptionInitializer =
+      base::RepeatingCallback<void(const base::FilePath&)>;
+  explicit Parts(EncryptionInitializer initialize_encryption)
+      : initialize_encryption_(std::move(initialize_encryption)) {
+    private_ = base::CommandLine::ForCurrentProcess()->HasSwitch(
+        "private-session");
+  }
   int PreCreateThreads() override {
-    return profile_.CreateUniqueTempDir() ? 0 : 1;
+    if (private_)
+      return profile_.CreateUniqueTempDir() ? 0 : 1;
+    wchar_t local[MAX_PATH] = {};
+    const DWORD length = ::GetEnvironmentVariableW(
+        L"LOCALAPPDATA", local, std::size(local));
+    if (length == 0 || length >= std::size(local))
+      return 1;
+    context_path_ = base::FilePath(std::wstring(local, length))
+                        .Append(L"CirrioNative")
+                        .Append(L"Preview")
+                        .Append(L"Chromium");
+    return base::CreateDirectory(context_path_) ? 0 : 1;
   }
   int PreMainMessageLoopRun() override {
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch("private-session") &&
+    if (private_ &&
         !::SetEnvironmentVariableW(L"LOCALAPPDATA",
                                    profile_.GetPath().value().c_str()))
       return 1;
+    if (private_)
+      context_path_ = profile_.GetPath();
+    else
+      initialize_encryption_.Run(context_path_);
     wm_ = std::make_unique<wm::WMState>();
     if (!display::Screen::HasScreen())
       screen_ = views::CreateDesktopScreen();
     views_ = std::make_unique<Views>();
-    context_ = std::make_unique<Context>(profile_.GetPath());
+    context_ = std::make_unique<Context>(context_path_, private_);
     // Create the first HWND before the main loop forbids loading system DLLs.
     window_ = std::make_unique<Window>(
         context_.get(), context_->access(),
@@ -304,6 +340,9 @@ class Parts final : public content::BrowserMainParts {
       quit_.Run();
   }
   bool closing_ = false;
+  EncryptionInitializer initialize_encryption_;
+  bool private_ = false;
+  base::FilePath context_path_;
   base::RepeatingClosure quit_;
   base::ScopedTempDir profile_;
   std::unique_ptr<wm::WMState> wm_;
@@ -336,14 +375,70 @@ class NavigationPolicy final : public content::NavigationThrottle {
 };
 class Browser final : public content::ContentBrowserClient {
  public:
+  void InitializeEncryption(const base::FilePath& root) {
+    auto registry = base::MakeRefCounted<PrefRegistrySimple>();
+    os_crypt_async::RegisterLocalPrefs(registry.get());
+    PrefServiceFactory factory;
+    factory.set_user_prefs(
+        base::MakeRefCounted<JsonPrefStore>(root.Append(L"Local State")));
+    local_state_ = factory.Create(registry);
+    if (!local_state_ || !os_crypt_async::Init(local_state_.get())) {
+      LOG(ERROR) << "Cirrio could not initialize Windows DPAPI profile key";
+      local_state_.reset();
+      return;
+    }
+    std::vector<std::pair<os_crypt_async::OSCryptAsync::Precedence,
+                          std::unique_ptr<os_crypt_async::KeyProvider>>>
+        providers;
+    providers.emplace_back(
+        10u, std::make_unique<os_crypt_async::DPAPIKeyProvider>(
+                 local_state_.get()));
+    os_crypt_ = std::make_unique<os_crypt_async::OSCryptAsync>(
+        std::move(providers));
+    cookie_encryption_provider_ =
+        std::make_unique<CookieEncryptionProviderImpl>(os_crypt_.get());
+  }
+
+  void ConfigureNetworkContextParams(
+      content::BrowserContext* context,
+      bool in_memory,
+      const base::FilePath&,
+      network::mojom::NetworkContextParams* params,
+      cert_verifier::mojom::CertVerifierCreationParams*) override {
+    if (cookie_encryption_provider_ && !in_memory &&
+        !context->IsOffTheRecord()) {
+      params->enable_encrypted_cookies = true;
+      params->cookie_encryption_provider =
+          cookie_encryption_provider_->BindNewRemote();
+    } else {
+      // In-memory/private contexts have no persistent cookie database. Do not
+      // ask NetworkService for an encryption provider that does not exist.
+      params->enable_encrypted_cookies = false;
+    }
+  }
+
+  bool IsSecurityLevelAcceptableForWebAuthn(
+      content::RenderFrameHost* rfh,
+      const url::Origin& caller_origin) override {
+    return rfh && rfh->IsInPrimaryMainFrame() && !caller_origin.opaque() &&
+           caller_origin.scheme() == "https" &&
+           rfh->GetLastCommittedURL().SchemeIs("https");
+  }
+
   void CreateThrottlesForNavigation(
       content::NavigationThrottleRegistry& registry) override {
     registry.AddThrottle(std::make_unique<NavigationPolicy>(registry));
   }
   std::unique_ptr<content::BrowserMainParts> CreateBrowserMainParts(
       bool) override {
-    return std::make_unique<Parts>();
+    return std::make_unique<Parts>(base::BindRepeating(
+        &Browser::InitializeEncryption, base::Unretained(this)));
   }
+
+ private:
+  std::unique_ptr<PrefService> local_state_;
+  std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
+  std::unique_ptr<CookieEncryptionProviderImpl> cookie_encryption_provider_;
 };
 
 class Resources final : public content::ContentClient {

@@ -39,3 +39,4 @@ jobs:
         run: |
           ./tests/engine-policy.ps1
           ./tests/chromium-native-policy.ps1
+          ./tests/native-security-policy.ps1

@@ -61,6 +61,9 @@ class Window final : public views::TextfieldController,
   void RefreshSettings();
   void LeaveNewTab(const GURL& target);
   void DidFirstVisuallyNonEmptyPaint() override;
+  void DidFailLoad(content::RenderFrameHost* render_frame_host,
+                   const GURL& validated_url,
+                   int error_code) override;
   void Popup(bool list);
   void MenuAction(uint32_t command);
   void OpenMenu();
