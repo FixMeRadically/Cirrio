@@ -8,7 +8,7 @@ if ((git -C $src rev-parse HEAD) -cne $pin.commit) {throw 'Unexpected engine rev
 $dist=Join-Path (Split-Path $PSScriptRoot) 'dist'
 New-Item $dist -ItemType Directory -Force | Out-Null
 $payload=@(
-    'cirrio_native.exe','cirrio_controller.dll','cirrio_home.html','cirrio_native.pak','icudtl.dat',
+    'cirrio_native.exe','cirrio_controller.dll','cirrio_native.pak','icudtl.dat',
     'v8_context_snapshot.bin','snapshot_blob.bin','libEGL.dll','libGLESv2.dll',
     'vk_swiftshader.dll','vk_swiftshader_icd.json','vulkan-1.dll','d3dcompiler_47.dll','dxcompiler.dll',
     'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll'

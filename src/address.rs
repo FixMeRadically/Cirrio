@@ -55,3 +55,48 @@ pub fn search(s: &str, engine: &str) -> Option<String> {
     u.query_pairs_mut().append_pair(key, s);
     Some(u.into())
 }
+
+pub fn persistable(url: &Url) -> bool {
+    fn sensitive(k: &str) -> bool {
+        let k = k.to_ascii_lowercase();
+        matches!(
+            k.as_str(),
+            "password"
+                | "passwd"
+                | "pwd"
+                | "code"
+                | "key"
+                | "api_key"
+                | "apikey"
+                | "authorization"
+                | "session"
+                | "sessionid"
+                | "sig"
+                | "signature"
+                | "x-amz-signature"
+                | "x-goog-signature"
+                | "client_secret"
+                | "auth"
+                | "access_key"
+                | "api-key"
+                | "oauth_code"
+                | "reset_code"
+                | "otp"
+                | "passcode"
+                | "samlrequest"
+                | "x-amz-credential"
+                | "x-goog-credential"
+                | "secret"
+                | "samlresponse"
+                | "assertion"
+                | "oauth_verifier"
+        ) || k.contains("token")
+    }
+    !url.query_pairs().any(|(k, _)| sensitive(&k))
+        && !url.fragment().is_some_and(|s| {
+            let query = s.split_once('?').map_or(s, |(_, query)| query);
+            url::form_urlencoded::parse(s.as_bytes())
+                .chain(url::form_urlencoded::parse(query.as_bytes()))
+                .any(|(k, _)| sensitive(k.trim_start_matches('?')))
+        })
+}

@@ -1,7 +1,7 @@
 use super::*;
+use crate::windows_vault::{prompt, transform};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame, ImplListValue, ImplProcessMessage, ProcessId};
-use crate::windows_vault::{prompt, transform};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;

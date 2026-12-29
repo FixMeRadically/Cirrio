@@ -1,8 +1,10 @@
 #pragma once
 #include "base/functional/callback.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_native_library.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/web_ui.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -43,7 +45,10 @@ class Window final : public views::TextfieldController,
   void Pick(uint64_t id);
   void Reopen();
   void NewTab(const GURL& url, uint64_t id);
-  GURL ReadHomePage() const;
+  void ShowPage(size_t index);
+  void PageAction(content::WebUI* ui, const base::ListValue& args);
+  std::string ReadPanel(uint32_t op, const std::string& action) const;
+  void ToggleTheme(bool dark);
   void Select(content::WebContents* page);
   void CloseTab();
   void Go();
@@ -78,6 +83,9 @@ class Window final : public views::TextfieldController,
     uint64_t id;
     std::unique_ptr<content::WebContents> page;
     raw_ptr<views::LabelButton> label;
+    raw_ptr<views::BoxLayoutView> group;
+    raw_ptr<views::LabelButton> close;
+    int style = -1;
   };
   base::ScopedNativeLibrary library_;
   bool (*dispatch_)(Message*) = nullptr;
@@ -96,9 +104,16 @@ class Window final : public views::TextfieldController,
   raw_ptr<views::Textfield> field_ = nullptr;
   raw_ptr<views::LabelButton> back_ = nullptr;
   raw_ptr<views::LabelButton> forward_ = nullptr;
+  raw_ptr<views::LabelButton> go_ = nullptr;
+  raw_ptr<views::LabelButton> plus_ = nullptr;
   raw_ptr<views::WebView> web_ = nullptr;
   raw_ptr<content::WebContents> active_ = nullptr;
   std::vector<Tab> tabs_;
-  GURL home_url_;
+  GURL home_url_{"chrome://cirrio/home"};
+  size_t (*panel_)(uint32_t, const char*, size_t, char*, size_t) = nullptr;
+  raw_ptr<views::BoxLayoutView> bar_ = nullptr;
+  raw_ptr<views::BoxLayoutView> tab_row_ = nullptr;
+  bool dark_ = false;
+  base::WeakPtrFactory<Window> weak_{this};
 };
 }  // namespace cirrio

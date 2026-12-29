@@ -19,7 +19,17 @@ function Get-Controls([string]$kind) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::$kind)
-    $ui.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    # WebUI and regular pages use different renderer trees. Reacquire the
+    # root on a transient UIA failure while the old document is detaching.
+    for ($i=0; $i -lt 6; $i++) {
+        try {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+            return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        } catch {
+            if ($proc.HasExited -or $i -eq 5) { throw }
+            Start-Sleep -Milliseconds 120
+        }
+    }
 }
 function Invoke-Control([string]$label) {
     $button = Get-Controls Button | Where-Object { $_.Current.Name -ceq $label } | Select-Object -First 1
@@ -30,6 +40,28 @@ function Invoke-Control([string]$label) {
 function Open-Page([string]$path) {
     $address.SetValue("$origin/$path")
     Invoke-Control 'Перейти'
+}
+function Request-Download {
+    # Publish a complete command. The fixture consumes the file on first read.
+    Set-Content "$dir\pending" 'download'
+    [IO.File]::Move("$dir\pending", "$dir\action")
+    Wait-Native { !(Test-Path -LiteralPath "$dir\action") } 'fixture to consume download request'
+    Wait-Native { (Get-Controls Button).Current.Name -contains 'Сохранить' } 'download approval'
+}
+function Open-Editor {
+    # WebUI invokes are asynchronous. Reacquire the launcher if UIA lost
+    # the invoke during a repaint. Never repeat an edit or a toggle.
+    $nextTry = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-Control 'Модули'
+    Wait-Native {
+        $names = (Get-Controls Button).Current.Name
+        if ($names -ccontains 'Убрать' -and $names -ccontains 'Сбросить') { return $true }
+        if ($nextTry.ElapsedMilliseconds -gt 2000 -and $names -ccontains 'Модули') {
+            Invoke-Control 'Модули'
+            $nextTry.Restart()
+        }
+        return $false
+    } 'module editor'
 }
 function Wait-Page([string]$title, [string]$path) {
     Wait-Native {
@@ -47,6 +79,7 @@ try {
     $start.FileName = (Resolve-Path $Browser).Path
     $start.WorkingDirectory = Split-Path $start.FileName
     $start.UseShellExecute = $false
+    $start.EnvironmentVariables['LOCALAPPDATA'] = $dir.FullName
     $start.RedirectStandardError = $true
     $start.Arguments = '--unexpected-user-switch'
     $proc = [Diagnostics.Process]::Start($start)
@@ -58,7 +91,39 @@ try {
     $ui = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
     $address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-    Open-Page one
+    Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($Extended) {
+        Wait-Native { (Get-Controls Button).Current.Name -match 'YouTube' } 'built-in shortcuts'
+        $layout = Join-Path $dir.FullName 'CirrioNative\Preview\layout-v1.json'
+        Invoke-Control 'Сменить тему'
+        Wait-Native { (Test-Path -LiteralPath $layout) -and (Get-Content $layout -Raw | ConvertFrom-Json).settings.dark_mode } 'dark mode persisted'
+        Invoke-Control 'Сменить тему'
+        Wait-Native { !(Get-Content $layout -Raw | ConvertFrom-Json).settings.dark_mode } 'light mode restored'
+        Open-Editor
+        Invoke-Control 'Убрать'
+        Invoke-Control 'Готово'
+        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).settings.board.Count -eq 3 } 'edited grid'
+        Open-Editor
+        Invoke-Control 'Сбросить'
+        Invoke-Control 'Готово'
+        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).settings.board.Count -eq 0 } 'default grid'
+        'Appearance and grid passed'
+        Invoke-Control 'Настройки'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Настройки' } 'Cirrio settings'
+        Invoke-Control 'Закладки'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Закладки' } 'Cirrio bookmarks'
+        Invoke-Control 'История'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  История' } 'Cirrio history'
+        Invoke-Control 'Главная'
+        Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'home search'
+        $search = Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Поиск или адрес сайта' } | Select-Object -First 1
+        $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/one")
+        $go = @(Get-Controls Button | Where-Object { $_.Current.Name -eq 'Перейти' })
+        if ($go.Count -ne 2) { throw 'Home search action missing' }
+        $go[1].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    } else {
+        Open-Page one
+    }
     Wait-Page First one
     Open-Page redirect
     Wait-Page Second two
@@ -71,7 +136,7 @@ try {
     Invoke-Control 'Обновить'
     Wait-Native { (Select-String -Path "$dir\events" -Pattern '^/two\|' | Select-Object -Last 1).Line -ne $old } 'new document after reload'
     Wait-Page Second two
-    Invoke-Control '+  Вкладка'
+    Invoke-Control 'Новая вкладка'
     Wait-Native { !$address.Current.Value } 'blank address'
     Open-Page native-permissions
     Wait-Page Denied native-permissions
@@ -98,19 +163,23 @@ try {
     Invoke-Control 'Доступ'
     Invoke-Control 'Разрешить геолокацию'
     Wait-Page granted native-access
-    Invoke-Control '+  Вкладка'
+    Invoke-Control 'Новая вкладка'
     Invoke-Control 'Закрыть'
     Wait-Page denied native-access
     if ($Extended) {
+        Invoke-Control 'Новая вкладка'
+        Open-Page two
+        Wait-Page Second two
+        Invoke-Control 'Закрыть фоновую вкладку'
+        Wait-Page Second two
+        if ((Get-Controls Button).Current.Name -contains 'denied') {throw 'Background tab still present'}
         Open-Page one
         Wait-Page First one
-        Set-Content "$dir\action" 'download'
-        Wait-Native { (Get-Controls Button).Current.Name -contains 'Сохранить' } 'download approval'
+        Request-Download
         Invoke-Control 'Отмена'
         Open-Page two
         Wait-Page Second two
-        Set-Content "$dir\action" 'download'
-        Wait-Native { (Get-Controls Button).Current.Name -contains 'Сохранить' } 'second download approval'
+        Request-Download
         $caption = (Get-Controls Text).Current.Name | Where-Object { $_ -match ' · Загрузки / Cirrio-' } | Select-Object -First 1
         if ($caption -notmatch ' / (Cirrio-[a-f0-9-]{36}\.txt)$') { throw 'Unexpected download name' }
         $name = $Matches[1]
@@ -156,6 +225,18 @@ try {
     }
     if ($err -and $err.Wait(1500)) { $err.Result -split "\n" | Select-Object -First 6 | Write-Host }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
-    foreach ($name in 'events','port','action','clip.webm') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    foreach ($name in 'events','port','action','pending','clip.webm') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
+    if (Test-Path -LiteralPath $preview) {
+        foreach ($name in 'layout.lock','layout-v1.json') {
+            Remove-Item -LiteralPath (Join-Path $preview $name) -Force -ErrorAction SilentlyContinue
+        }
+        [IO.Directory]::Delete($preview)
+        [IO.Directory]::Delete((Join-Path $dir.FullName 'CirrioNative'))
+    }
+    foreach ($subdir in 'Microsoft\Windows\Caches','Microsoft\Windows','Microsoft') {
+        $path = Join-Path $dir.FullName $subdir
+        if (Test-Path -LiteralPath $path) { [IO.Directory]::Delete($path) }
+    }
     $dir.Delete()
 }

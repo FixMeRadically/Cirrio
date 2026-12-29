@@ -38,6 +38,8 @@ Section
 SectionEnd
 Section "Uninstall"
   !include "..\dist\native-remove.nsh"
+  ; Chromium creates this directory on first launch. Only remove it if empty.
+  RMDir "$INSTDIR\locales"
   Delete "$INSTDIR\RemovePreview.exe"
   RMDir "$INSTDIR"
 SectionEnd

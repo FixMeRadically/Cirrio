@@ -4,6 +4,9 @@
 mod address;
 #[path = "../../../src/core/mod.rs"]
 pub mod core;
+mod pages;
+#[path = "../../../src/core_host/preferences.rs"]
+mod preferences;
 #[cfg(windows)]
 mod profile;
 #[cfg(windows)]
@@ -112,7 +115,8 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
             }
             SELECT => c.select_tab(find(c)?.id).ok()?,
             CLOSE => {
-                c.close_tab(active).ok()?;
+                let target = if msg.id == 0 { active } else { find(c)?.id };
+                c.close_tab(target).ok()?;
             }
             GO => {
                 if text.contains('\\')
@@ -121,7 +125,7 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
                 {
                     return None;
                 }
-                let url = Url::parse(&address(text, "DuckDuckGo")?).ok()?;
+                let url = Url::parse(&address(text, pages::engine())?).ok()?;
                 c.navigate(active, url).ok()?;
             }
             BACK => c.back(active).ok()?,
@@ -134,6 +138,9 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
                 // Invalid/internal URLs must not leave the previous address
                 // eligible for reopening when this tab closes.
                 let url = web(text).filter(allowed).or_else(blank)?;
+                if msg.flags & 1 == 0 {
+                    pages::record(&url);
+                }
                 c.engine_mut().events.push(EngineEvent::Page(TabView {
                     url,
                     loading: msg.flags & 1 != 0,
@@ -207,6 +214,16 @@ mod tests {
         assert_eq!((m.op, m.id), (OPEN, 3));
         assert_eq!(&m.text[..m.size as usize], b"https://a.test/final");
         assert!(dispatch(&mut state, &mut message(2, 1, "")).is_none());
+    }
+    #[test]
+    fn close_background_by_id_keeps_selection() {
+        let mut state = None;
+        dispatch(&mut state, &mut message(0, 0, "")).unwrap();
+        dispatch(&mut state, &mut message(OPEN, 0, "")).unwrap();
+        let mut close = message(CLOSE, 1, "");
+        dispatch(&mut state, &mut close).unwrap();
+        assert_eq!((close.op, close.id), (CLOSE, 2));
+        assert!(dispatch(&mut state, &mut message(CLOSE, 1, "")).is_none());
     }
     #[test]
     fn boundary() {

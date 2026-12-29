@@ -1,21 +1,33 @@
 #include "cirrio/window.h"
 #include <windows.h>
 #include <algorithm>
+#include <map>
 
-#include "base/base64.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
+#include "cc/paint/paint_flags.h"
 #include "components/download/public/common/download_item.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui_controller.h"
+#include "content/public/browser/web_ui_data_source.h"
+#include "content/public/browser/webui_config.h"
+#include "content/public/browser/webui_config_map.h"
 #include "content/public/common/referrer.h"
+#include "third_party/skia/include/core/SkFont.h"
+#include "third_party/skia/include/core/SkTextBlob.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/events/event.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/platform_font.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/border.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/label.h"
@@ -26,17 +38,109 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/win/hwnd_util.h"
 
-#include "cc/paint/paint_shader.h"
-#include "ui/gfx/canvas.h"
 #include "ui/views/background.h"
 
 namespace cirrio {
 namespace {
-void Polish(views::MdTextButton* button, bool accent = false) {
+constexpr std::array<std::string_view, 4> kPages = {"home", "bookmarks",
+                                                    "history", "settings"};
+GURL Internal(size_t index) {
+  return GURL("chrome://cirrio/" + std::string(kPages.at(index)));
+}
+using Action =
+    base::RepeatingCallback<void(content::WebUI*, const base::ListValue&)>;
+class Panel final : public content::WebUIController {
+ public:
+  Panel(content::WebUI* ui, Action action) : WebUIController(ui) {
+    ui->RegisterMessageCallback(
+        "cirrio",
+        base::BindRepeating(
+            [](Action callback, content::WebUI* sender,
+               const base::ListValue& args) { callback.Run(sender, args); },
+            std::move(action), base::Unretained(ui)));
+  }
+};
+class PanelConfig final : public content::WebUIConfig {
+ public:
+  explicit PanelConfig(Action action)
+      : WebUIConfig("chrome", "cirrio"), action_(std::move(action)) {}
+  bool ShouldHandleURL(const GURL& url) override {
+    for (size_t i = 0; i < kPages.size(); ++i)
+      if (url == Internal(i))
+        return true;
+    return false;
+  }
+  std::unique_ptr<content::WebUIController> CreateWebUIController(
+      content::WebUI* ui,
+      const GURL&) override {
+    return std::make_unique<Panel>(ui, action_);
+  }
+
+ private:
+  Action action_;
+};
+
+class Tool final : public views::MdTextButton {
+  METADATA_HEADER(Tool, views::MdTextButton)
+ public:
+  Tool(PressedCallback callback,
+       std::u16string_view name,
+       std::u16string_view glyph)
+      : MdTextButton(std::move(callback), glyph.size() == 1 ? u"" : glyph) {
+    // RenderText replaces private-use characters. Keep Windows toolbar
+    // glyphs separate from site titles and other untrusted label text.
+    if (glyph.size() == 1) {
+      SkFont font(gfx::Font("Segoe Fluent Icons", 18)
+                      .platform_font()
+                      ->GetNativeSkTypeface(),
+                  18);
+      if (!font.unicharToGlyph(glyph.front()))
+        font.setTypeface(gfx::Font("Segoe MDL2 Assets", 18)
+                             .platform_font()
+                             ->GetNativeSkTypeface());
+      font.setEdging(SkFont::Edging::kAntiAlias);
+      font.measureText(glyph.data(), 2, SkTextEncoding::kUTF16, &bounds_);
+      icon_ = SkTextBlob::MakeFromText(glyph.data(), 2, font,
+                                       SkTextEncoding::kUTF16);
+    }
+    SetCustomPadding(gfx::Insets());
+    SetMinSize(gfx::Size(34, 34));
+    SetMaxSize(gfx::Size(34, 34));
+    SetCornerRadius(17);
+    SetTooltipText(std::u16string(name));
+    GetViewAccessibility().SetName(std::u16string(name));
+  }
+  void SetInk(SkColor color) {
+    ink_ = color;
+    SetEnabledTextColors(color);
+    SchedulePaint();
+  }
+
+ private:
+  void PaintButtonContents(gfx::Canvas* canvas) override {
+    MdTextButton::PaintButtonContents(canvas);
+    if (!icon_)
+      return;
+    cc::PaintFlags flags;
+    flags.setColor(GetEnabled() ? ink_ : SkColorSetA(ink_, 90));
+    canvas->sk_canvas()->drawTextBlob(icon_, width() * .5f - bounds_.centerX(),
+                                      height() * .5f - bounds_.centerY(),
+                                      flags);
+  }
+  sk_sp<SkTextBlob> icon_;
+  SkRect bounds_ = SkRect::MakeEmpty();
+  SkColor ink_ = SK_ColorBLACK;
+};
+BEGIN_METADATA(Tool)
+END_METADATA
+void Polish(views::MdTextButton* button,
+            bool active = false,
+            bool night = false) {
   button->SetCustomPadding(gfx::Insets::VH(6, 12));
-  button->SetBgColorOverride(accent ? 0xff22252a : 0xe7ffffff);
-  button->SetStrokeColorOverride(accent ? 0xff22252a : 0x80ffffff);
-  button->SetEnabledTextColors(accent ? 0xfffafafa : 0xff292b30);
+  button->SetBgColorOverride(night ? (active ? 0xff3a3a3c : 0xff2e2e2f)
+                                   : (active ? 0xfffdfeff : 0xffecf0f6));
+  button->SetStrokeColorOverride(night ? 0xff434344 : 0xfff9fbff);
+  button->SetEnabledTextColors(night ? 0xfff2f2f0 : 0xff1d2430);
 }
 }  // namespace
 using Page = content::WebContents;
@@ -68,8 +172,6 @@ Window::Window(content::BrowserContext* context,
                Access* access,
                base::RepeatingClosure close)
     : context_(context), access_(access), close_(std::move(close)) {
-  home_url_ = ReadHomePage();
-  CHECK(home_url_.is_valid());
   base::FilePath exe;
   CHECK(base::PathService::Get(base::DIR_EXE, &exe));
   library_ = base::ScopedNativeLibrary(::LoadLibraryExW(
@@ -82,14 +184,39 @@ Window::Window(content::BrowserContext* context,
   profile_ = reinterpret_cast<decltype(profile_)>(
       library_.GetFunctionPointer("cirrio_profile_v1"));
   CHECK(profile_);
+  panel_ = reinterpret_cast<decltype(panel_)>(
+      library_.GetFunctionPointer("cirrio_page_v1"));
+  CHECK(panel_);
+  using Files = std::map<std::string, scoped_refptr<base::RefCountedString>>;
+  Files files;
+  for (uint32_t i = 0; i < 8; i++) {
+    auto body = ReadPanel(i, "");
+    CHECK(!body.empty());
+    files.emplace(
+        std::string(kPages.at(i % 4)) + (i >= 4 ? ".js" : ""),
+        base::MakeRefCounted<base::RefCountedString>(std::move(body)));
+  }
+  auto* source = content::WebUIDataSource::CreateAndAdd(context, "cirrio");
+  source->SetRequestFilter(
+      base::BindRepeating([](const std::string&) { return true; }),
+      base::BindRepeating(
+          [](const Files& assets, const std::string& path,
+             content::WebUIDataSource::GotDataCallback reply) {
+            auto it = assets.find(path);
+            std::move(reply).Run(it == assets.end() ? nullptr : it->second);
+          },
+          std::move(files)));
+  content::WebUIConfigMap::GetInstance().AddWebUIConfig(
+      std::make_unique<PanelConfig>(
+          base::BindRepeating(&Window::PageAction, weak_.GetWeakPtr())));
   auto root = std::make_unique<views::BoxLayoutView>();
   root->SetOrientation(views::BoxLayout::Orientation::kVertical);
-  root->SetBackground(views::CreateSolidBackground(0xffe6e9ef));
-  strip_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
-  auto* bar = root->AddChildView(std::make_unique<views::BoxLayoutView>());
-  for (auto* row : {strip_.get(), bar}) {
-    row->SetInsideBorderInsets(gfx::Insets::VH(6, 12));
-    row->SetBetweenChildSpacing(10);
+  tab_row_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
+  bar_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
+  for (auto* row : {tab_row_.get(), bar_.get()}) {
+    row->SetInsideBorderInsets(gfx::Insets::VH(row == bar_ ? 10 : 7, 10));
+    row->SetBetweenChildSpacing(6);
+    row->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
   }
   auto add = [this](views::BoxLayoutView* row, std::u16string_view label,
                     void (Window::*action)()) {
@@ -98,22 +225,43 @@ Window::Window(content::BrowserContext* context,
     Polish(button);
     return button;
   };
-  add(strip_, u"+  Вкладка", &Window::NewBlank);
-  add(strip_, u"Закрыть", &Window::CloseTab);
-  add(strip_, u"Вернуть", &Window::Reopen);
-  back_ = add(bar, u"Назад", &Window::Back);
-  forward_ = add(bar, u"Вперёд", &Window::Forward);
-  add(bar, u"Обновить", &Window::Reload);
-  field_ = bar->AddChildView(std::make_unique<views::Textfield>());
+  auto tool = [](views::BoxLayoutView* row, std::u16string_view name,
+                 std::u16string_view glyph, base::RepeatingClosure callback) {
+    return row->AddChildView(
+        std::make_unique<Tool>(std::move(callback), name, glyph));
+  };
+  auto bind = [this](auto method) {
+    return base::BindRepeating(method, base::Unretained(this));
+  };
+  auto page = [this](size_t i) {
+    return base::BindRepeating(&Window::ShowPage, base::Unretained(this), i);
+  };
+  auto* brand = tool(tab_row_, u"Cirrio", u"Cirrio", page(0));
+  brand->SetMinSize(gfx::Size(92, 38));
+  brand->SetMaxSize(gfx::Size(92, 38));
+  strip_ = tab_row_->AddChildView(std::make_unique<views::BoxLayoutView>());
+  strip_->SetBetweenChildSpacing(6);
+  tab_row_->SetFlexForView(strip_, 1);
+  plus_ = tool(strip_, u"Новая вкладка", u"\ue710", bind(&Window::NewBlank));
+  tool(tab_row_, u"Вернуть", u"\ue7a7", bind(&Window::Reopen));
+  back_ = tool(bar_, u"Назад", u"\ue72b", bind(&Window::Back));
+  forward_ = tool(bar_, u"Вперёд", u"\ue72a", bind(&Window::Forward));
+  tool(bar_, u"Обновить", u"\ue72c", bind(&Window::Reload));
+  tool(bar_, u"Главная", u"\ue80f", page(0));
+  tool(bar_, u"Доступ", u"\ue774", bind(&Window::ShowAccess));
+  field_ = bar_->AddChildView(std::make_unique<views::Textfield>());
   field_->SetPlaceholderText(u"Поиск или адрес сайта");
   field_->SetShouldDoLearning(false);
   field_->GetViewAccessibility().SetName(u"Адрес сайта");
   field_->set_controller(this);
-  bar->SetFlexForView(field_, 1);
-  add(bar, u"Перейти", &Window::Go);
-  add(bar, u"Доступ", &Window::ShowAccess);
-  add(bar, u"Загрузки", &Window::Downloads);
-  add(bar, u"Профиль", &Window::ShowProfile);
+  bar_->SetFlexForView(field_, 1);
+  tool(bar_, u"Закладки", u"\ue734", page(1));
+  go_ = tool(bar_, u"Перейти", u"\ue72a", bind(&Window::Go));
+  tool(bar_, u"История", u"\ue81c", page(2));
+  tool(bar_, u"Загрузки", u"\ue896", bind(&Window::Downloads));
+  tool(bar_, u"Настройки", u"\ue713", page(3));
+  tool(bar_, u"Профиль", u"\ue712", bind(&Window::ShowProfile));
+  ToggleTheme(false);
   profile_row_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
   profile_row_->SetInsideBorderInsets(gfx::Insets::VH(6, 12));
   profile_row_->SetBetweenChildSpacing(8);
@@ -192,6 +340,10 @@ void Window::Closing() {
   Command(kShutdown);
   field_->set_controller(nullptr);
   field_ = nullptr;
+  weak_.InvalidateWeakPtrs();
+  bar_ = tab_row_ = nullptr;
+  go_ = nullptr;
+  plus_ = nullptr;
   strip_ = nullptr;
   back_ = forward_ = nullptr;
   web_ = nullptr;
@@ -242,13 +394,17 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
       }
       auto next = std::ranges::find(tabs_, msg.id, &Tab::id);
       CHECK(next != tabs_.end());
-      auto old = std::ranges::find_if(
-          tabs_, [this](const auto& t) { return t.page.get() == active_; });
-      Select(next->page.get());
+      auto old = std::ranges::find_if(tabs_, [this, id](const auto& t) {
+        return id ? t.id == id : t.page.get() == active_;
+      });
+      if (active_ != next->page.get())
+        Select(next->page.get());
       if (msg.op == kClose) {
+        CHECK(old != tabs_.end());
         old->page->SetDelegate(nullptr);
-        auto label = strip_->RemoveChildViewT(old->label);
+        auto group = strip_->RemoveChildViewT(old->group);
         tabs_.erase(old);
+        Sync();
       }
       break;
     }
@@ -272,33 +428,120 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   auto page = Page::Create(Page::CreateParams(context_));
   page->SetDelegate(this);
   auto* item = page.get();
-  auto* label = strip_->AddChildView(std::make_unique<views::MdTextButton>(
+  auto* group = strip_->AddChildViewAt(std::make_unique<views::BoxLayoutView>(),
+                                       tabs_.size());
+  group->SetPreferredSize(gfx::Size(206, 38));
+  group->SetInsideBorderInsets(gfx::Insets::VH(2, 4));
+  group->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
+  auto* label = group->AddChildView(std::make_unique<views::MdTextButton>(
       base::BindRepeating(&Window::Pick, base::Unretained(this), id),
       u"Новая"));
-  Polish(label);
-  tabs_.push_back({id, std::move(page), label});
+  label->SetCustomPadding(gfx::Insets::VH(4, 4));
+  label->SetMinSize(gfx::Size(12, 34));
+  group->SetFlexForView(label, 1);
+  auto* close = group->AddChildView(std::make_unique<Tool>(
+      base::BindRepeating(&Window::Command, weak_.GetWeakPtr(), kClose, id,
+                          std::string_view()),
+      u"Закрыть", u"\ue711"));
+  tabs_.push_back({id, std::move(page), label, group, close});
   Select(item);
   const GURL target = url.IsAboutBlank() ? home_url_ : url;
   item->GetController().LoadURL(target, content::Referrer(),
                                 ui::PAGE_TRANSITION_TYPED, {});
 }
 
-GURL Window::ReadHomePage() const {
-  base::FilePath exe;
-  CHECK(base::PathService::Get(base::DIR_EXE, &exe));
-  std::string html;
-  base::FilePath path = exe.DirName().Append(L"cirrio_home.html");
-  if (!base::ReadFileToString(path, &html)) {
-    path = exe.DirName().Append(L"CirrioNative").Append(L"cirrio_home.html");
-  }
-  if (html.empty() && !base::ReadFileToString(path, &html)) {
-    LOG(ERROR) << "Cannot read Cirrio home page: " << path.AsUTF8Unsafe();
-    return GURL("data:text/html,<title>Cirrio</title><h1>Cirrio</h1>");
-  }
-  return GURL("data:text/html;charset=utf-8;base64," +
-              base::Base64Encode(html));
+std::string Window::ReadPanel(uint32_t op, const std::string& action) const {
+  std::string result(1024 * 1024, '\0');
+  auto size =
+      panel_(op, action.data(), action.size(), result.data(), result.size());
+  CHECK_LE(size, result.size());
+  result.resize(size);
+  return result;
 }
-
+void Window::ShowPage(size_t i) {
+  if (!active_)
+    return;
+  web_->RequestFocus();
+  active_->GetController().LoadURL(Internal(i), content::Referrer(),
+                                   ui::PAGE_TRANSITION_TYPED, {});
+}
+void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
+  if (!active_ || ui->GetWebContents() != active_ ||
+      ui->GetRenderFrameHost() != active_->GetPrimaryMainFrame() ||
+      args.size() != 1 || !args[0].is_string())
+    return;
+  const auto& action = args[0].GetString();
+  if (action.size() > 512 * 1024)
+    return;
+  size_t index = 0;
+  while (index < kPages.size() &&
+         active_->GetLastCommittedURL() != Internal(index))
+    ++index;
+  if (index == kPages.size())
+    return;
+  if (action != "sync" &&
+      !ui->GetRenderFrameHost()->HasTransientUserActivation())
+    return;
+  if (action.starts_with("visit:")) {
+    Command(kGo, 0, std::string_view(action).substr(6));
+    return;
+  }
+  if (action == "downloads") {
+    Downloads();
+    return;
+  }
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    if (action == kPages.at(i)) {
+      ShowPage(i);
+      return;
+    }
+  }
+  auto json = ReadPanel(8 + index, action);
+  if (json.empty()) {
+    ui->CallJavascriptFunctionUnsafe("cirrioError");
+    return;
+  }
+  auto state = base::JSONReader::Read(json, base::JSON_PARSE_RFC);
+  if (!state || !state->is_dict())
+    return;
+  bool night =
+      state->GetDict()
+          .FindBoolByDottedPath(index == 3 ? "settings.dark_mode" : "dark")
+          .value_or(false);
+  if (night != dark_)
+    ToggleTheme(night);
+  ui->CallJavascriptFunctionUnsafe("receiveCirrio", base::ValueView(json));
+}
+void Window::ToggleTheme(bool night) {
+  dark_ = night;
+  auto ink = night ? 0xfff2f2f0 : 0xff1d2430;
+  auto paper = night ? 0xff1b1b1c : 0xfffcfdff;
+  for (auto* row : {bar_.get(), tab_row_.get()}) {
+    const bool top = row == tab_row_;
+    auto color = night ? (top ? 0xff1d1d1e : 0xff262627)
+                       : (top ? 0xffdde3eb : 0xffe8edf4);
+    row->SetBackground(views::CreateSolidBackground(color));
+    for (views::View* child : row->children()) {
+      if (child == field_ || child == strip_)
+        continue;
+      auto* button = static_cast<Tool*>(child);
+      const bool go = child == go_;
+      auto bg = go ? ink : (top ? (night ? 0xff373738 : 0xfff2f5fa) : color);
+      button->SetBgColorOverride(bg);
+      button->SetStrokeColorOverride(bg);
+      button->SetInk(go ? paper : ink);
+    }
+  }
+  field_->SetBackgroundColor(paper);
+  field_->SetColor(ink);
+  field_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(8, 16)));
+  field_->SetBackground(views::CreateRoundedRectBackground(paper, 20));
+  auto* plus = static_cast<Tool*>(plus_.get());
+  plus->SetInk(ink);
+  plus->SetBgColorOverride(night ? 0xff373738 : 0xfff2f5fa);
+  plus->SetStrokeColorOverride(night ? 0xff434344 : 0xfff9fbff);
+  Sync();
+}
 void Window::Select(Page* page) {
   if (active_ != page) {
     Dismiss();
@@ -307,7 +550,8 @@ void Window::Select(Page* page) {
   }
   active_ = page;
   web_->SetWebContents(page);
-  field_->SetText(page->GetVisibleURL().IsAboutBlank()
+  field_->SetText((page->GetVisibleURL() == home_url_ ||
+                   page->GetVisibleURL().IsAboutBlank())
                       ? std::u16string()
                       : base::UTF8ToUTF16(page->GetVisibleURL().spec()));
   web_->RequestFocus();
@@ -331,10 +575,32 @@ void Window::Sync() {
     granted_ = {};
   }
   for (auto& t : tabs_) {
+    strip_->SetFlexForView(t.group, tabs_.size() > 3 ? 1 : 0);
     std::u16string name = t.page->GetTitle().substr(0, 22);
     if (name.empty() || t.page->GetVisibleURL().IsAboutBlank())
       name = u"Новая";
-    t.label->SetText((t.page.get() == active_ ? u"●  " : u"") + name);
+    t.label->SetText(name);
+    t.label->GetViewAccessibility().SetName(
+        (t.page.get() == active_ ? u"●  " : u"") + name);
+    bool active = t.page.get() == active_;
+    const int style = 2 * dark_ + active;
+    if (t.style == style)
+      continue;
+    t.style = style;
+    const auto fill = dark_ ? (active ? 0xff3a3a3c : 0xff2e2e2f)
+                            : (active ? 0xfffdfeff : 0xffecf0f6);
+    const auto ink = dark_ ? 0xfff2f2f0 : 0xff1d2430;
+    t.group->SetBackground(views::CreateRoundedRectBackground(fill, 19));
+    auto* label = static_cast<views::MdTextButton*>(t.label.get());
+    label->SetBgColorOverride(fill);
+    label->SetStrokeColorOverride(fill);
+    label->SetEnabledTextColors(ink);
+    auto* close = static_cast<Tool*>(t.close.get());
+    close->SetBgColorOverride(fill);
+    close->SetStrokeColorOverride(fill);
+    close->SetInk(ink);
+    close->GetViewAccessibility().SetName(active ? u"Закрыть"
+                                                 : u"Закрыть фоновую вкладку");
   }
   web_->SetVisible(true);
   auto& nav = active_->GetController();

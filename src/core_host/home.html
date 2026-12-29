@@ -112,10 +112,10 @@ small{color:var(--soft)}
 <small id="hint" role="status"></small>
 </aside>
 <dialog id="details"><form><h2></h2><input aria-label="Текст или адрес" required maxlength="480"><footer><button type="button">Отмена</button><button class="primary">Применить</button></footer></form></dialog>
+@brands
 <script>
 'use strict'
 @popup
-@brands
 const $=s=>document.querySelector(s),send=s=>window.cirrioAction(s)
 const historyMode=document.documentElement.dataset.page==='history'
 const collectionMode=historyMode||document.documentElement.dataset.page==='bookmarks'
@@ -163,8 +163,8 @@ function tile(link,i){
  b.draggable=!!link
  if(link){
   const host=new URL(link.url).hostname.replace(/^www\./,'')
-  if(Object.hasOwn(brands,host))icon.innerHTML='<svg style="stroke:none" viewBox="0 0 24 24">'+brands[host]+'</svg>'
-  else if(host==='chatgpt.com')icon.innerHTML='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4 6 8 16m-9-5 10-15m-4 6h12M12 2l9 15M11 22l9-16M3 16h13"/></svg>'
+  const brand=document.getElementById('brand-'+host)
+  if(brand)icon.append(brand.content.cloneNode(true))
   else icon.textContent=link.title[0].toUpperCase()
   b.title=link.url+' · Правая кнопка для изменения'
   b.onclick=()=>send('visit:'+link.url)

@@ -78,50 +78,7 @@ fn matches(host: &str, set: &HashSet<Box<str>>) -> bool {
         }
     }
 }
-pub fn persistable(url: &Url) -> bool {
-    fn sensitive(k: &str) -> bool {
-        let k = k.to_ascii_lowercase();
-        matches!(
-            k.as_str(),
-            "password"
-                | "passwd"
-                | "pwd"
-                | "code"
-                | "key"
-                | "api_key"
-                | "apikey"
-                | "authorization"
-                | "session"
-                | "sessionid"
-                | "sig"
-                | "signature"
-                | "x-amz-signature"
-                | "x-goog-signature"
-                | "client_secret"
-                | "auth"
-                | "access_key"
-                | "api-key"
-                | "oauth_code"
-                | "reset_code"
-                | "otp"
-                | "passcode"
-                | "samlrequest"
-                | "x-amz-credential"
-                | "x-goog-credential"
-                | "secret"
-                | "samlresponse"
-                | "assertion"
-                | "oauth_verifier"
-        ) || k.contains("token")
-    }
-    !url.query_pairs().any(|(k, _)| sensitive(&k))
-        && !url.fragment().is_some_and(|s| {
-            let query = s.split_once('?').map_or(s, |(_, query)| query);
-            url::form_urlencoded::parse(s.as_bytes())
-                .chain(url::form_urlencoded::parse(query.as_bytes()))
-                .any(|(k, _)| sensitive(k.trim_start_matches('?')))
-        })
-}
+pub use crate::address::persistable;
 pub fn blocked(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;

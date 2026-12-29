@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 mod chromium;
+mod preferences;
 mod profile;
 mod protection;
 mod vault;
