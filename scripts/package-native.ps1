@@ -25,18 +25,39 @@ foreach($file in 'window.cc','window.h','main.cc','BUILD.gn') {
 if ($hashes['cirrio_controller.dll'] -ne (Get-FileHash "$PSScriptRoot\..\engine\controller\target\release\cirrio_controller.dll").Hash) {
     throw 'Controller DLL mismatch'
 }
-$compilerCandidates = @(
-    "$PSScriptRoot\..\.local\nsis-3.11\nsis-3.11\Bin\makensis.exe",
-    "$([Environment]::GetFolderPath('ProgramFilesX86'))\NSIS\Bin\makensis.exe",
-    (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
-)
-$compiler = $compilerCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-if (!$compiler) { throw 'NSIS compiler not found' }
-@($payload | ForEach-Object { 'File "' + $out + '\' + $_ + '"' }) | Set-Content "$dist\native-files.nsh" -Encoding utf8BOM
-@($payload | ForEach-Object { 'Delete "$INSTDIR\' + $_ + '"' }) | Set-Content "$dist\native-remove.nsh" -Encoding utf8BOM
 $installer=Join-Path $dist 'Cirrio-Native-Preview.exe'
-& $compiler /V2 /INPUTCHARSET UTF8 "/DENGINE=$($pin.version)" "$PSScriptRoot\native-preview.nsi"
-if($LASTEXITCODE) {throw 'NSIS failed'}
+# NSIS 3.11 is a 32-bit no-relocation binary. Recent Windows builds reject it
+# with ERROR_BAD_EXE_FORMAT before the installer can start. Native Preview uses
+# a small x64 Rust bootstrapper instead. It keeps the same silent /S /D=... API,
+# performs path validation, and extracts a length-delimited payload from its
+# own file without loading any third-party DLL.
+$installerProject = Resolve-Path "$PSScriptRoot\..\tools\native_installer\Cargo.toml"
+$targetDir = Join-Path (Split-Path $installerProject) 'target\x86_64-pc-windows-msvc\release'
+$oldRustFlags = $env:RUSTFLAGS
+$env:RUSTFLAGS = if ($oldRustFlags) { "$oldRustFlags -C target-feature=+crt-static" } else { '-C target-feature=+crt-static' }
+try {
+    cargo build --manifest-path $installerProject --release --target x86_64-pc-windows-msvc --locked
+} finally {
+    $env:RUSTFLAGS = $oldRustFlags
+}
+if ($LASTEXITCODE) { throw 'Native installer build failed' }
+$bootstrap = Join-Path $targetDir 'native_installer.exe'
+Copy-Item -LiteralPath $bootstrap -Destination $installer -Force
+$archive = [IO.MemoryStream]::new()
+$writer = [IO.BinaryWriter]::new($archive)
+$writer.Write([Text.Encoding]::ASCII.GetBytes("CIRRIO_NATIVE_PAYLOAD_V1`0"))
+$writer.Write([uint32]$payload.Count)
+foreach ($file in $payload) {
+    $name = [Text.Encoding]::UTF8.GetBytes($file)
+    $bytes = [IO.File]::ReadAllBytes("$out\$file")
+    $writer.Write([uint32]$name.Length)
+    $writer.Write($name)
+    $writer.Write([uint64]$bytes.LongLength)
+    $writer.Write($bytes)
+}
+$writer.Flush()
+[IO.File]::AppendAllBytes($installer, $archive.ToArray())
+$writer.Dispose(); $archive.Dispose()
 [ordered]@{chromium=$pin.version;commit=$pin.commit;files=$hashes;installer=(Get-FileHash $installer).Hash} |
     ConvertTo-Json | Set-Content "$dist\native-preview.json" -Encoding utf8
 Get-Item $installer | Select-Object FullName,Length
