@@ -120,6 +120,9 @@ function Start-PreviewSession {
     Wait-Native { [CirrioTestWindow]::Find($proc.Id) -ne [IntPtr]::Zero } 'window'
     $script:hwnd = [CirrioTestWindow]::Find($proc.Id)
     if (![CirrioTestWindow]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x13)) { throw 'Cannot show test browser' }
+    # Do not query the WebView accessibility tree before the first Cirrio page
+    # has painted. Chromium logs NOTIMPLEMENTED for that early request.
+    Start-Sleep -Milliseconds 850
     $script:ui = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
     $script:address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
