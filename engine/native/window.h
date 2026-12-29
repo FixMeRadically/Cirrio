@@ -1,9 +1,12 @@
 #pragma once
+#include <map>
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_native_library.h"
+#include "base/timer/timer.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
@@ -28,12 +31,17 @@ class Access {
 struct Message;
 class Window final : public views::TextfieldController,
                      public content::WebContentsDelegate,
+                     public content::WebContentsObserver,
                      public ui::AcceleratorTarget {
  public:
   Window(content::BrowserContext* context,
          Access* access,
          base::RepeatingClosure close);
   ~Window() override;
+  void Start();
+  bool CanNavigate(const GURL& url) const;
+  base::FilePath DownloadDirectory() const;
+  void TrackDownloads();
   void AskDownload(content::WebContents* page,
                    const GURL& url,
                    const base::FilePath& path,
@@ -46,6 +54,37 @@ class Window final : public views::TextfieldController,
   void Reopen();
   void NewTab(const GURL& url, uint64_t id);
   void ShowPage(size_t index);
+  void SaveSession();
+  void RestoreSession();
+  void ToggleBookmark();
+  void ApplyEffect(const std::string& effect);
+  void RefreshSettings();
+  void LeaveNewTab(const GURL& target);
+  void DidFirstVisuallyNonEmptyPaint() override;
+  void Popup(bool list);
+  void MenuAction(uint32_t command);
+  void OpenMenu();
+  void TabList();
+  int find_id_ = -1;
+  void DidReceiveFindReply(int, int, const gfx::Rect&, int, bool) override;
+  void FindNext();
+  void FindPrevious();
+  void SearchPage(bool forward);
+  void EndSearch();
+  void UpdateZoom(int delta);
+  void CloseGroup(bool right);
+  void ShowFind();
+  uint32_t (*popup_)(Message*) = nullptr;
+  raw_ptr<views::BoxLayoutView> find_row_ = nullptr;
+  raw_ptr<views::Textfield> query_ = nullptr;
+  raw_ptr<views::Label> matches_ = nullptr;
+  raw_ptr<views::LabelButton> menu_button_ = nullptr;
+  raw_ptr<views::LabelButton> list_button_ = nullptr;
+  std::u16string last_query_;
+  std::unique_ptr<content::WebContents> previous_home_;
+  uint64_t surface_epoch_ = 0;
+
+  bool menu_open_ = false;
   void PageAction(content::WebUI* ui, const base::ListValue& args);
   std::string ReadPanel(uint32_t op, const std::string& action) const;
   void ToggleTheme(bool dark);
@@ -114,6 +153,15 @@ class Window final : public views::TextfieldController,
   raw_ptr<views::BoxLayoutView> bar_ = nullptr;
   raw_ptr<views::BoxLayoutView> tab_row_ = nullptr;
   bool dark_ = false;
+  bool https_only_ = true;
+  bool restore_ = false;
+  bool restoring_ = false;
+  bool private_ = false;
+  base::FilePath folder_;
+  base::RepeatingTimer upkeep_;
+  std::map<std::string, std::string> tracked_;
+  size_t pins_ = 0;
+  std::string last_session_;
   base::WeakPtrFactory<Window> weak_{this};
 };
 }  // namespace cirrio

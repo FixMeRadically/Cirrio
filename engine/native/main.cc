@@ -18,6 +18,9 @@
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager_delegate.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/permission_controller_delegate.h"
 #include "content/public/browser/permission_request_description.h"
 #include "content/public/browser/zoom_level_delegate.h"
@@ -129,13 +132,6 @@ class Permissions final : public content::PermissionControllerDelegate,
 // executable extension, or forced download location.
 class Downloads final : public content::DownloadManagerDelegate {
  public:
-  Downloads() {
-    PWSTR known = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_DEFAULT,
-                                       nullptr, &known)))
-      folder_ = base::FilePath(known);
-    CoTaskMemFree(known);
-  }
   void GetNextId(content::DownloadIdCallback callback) override {
     std::move(callback).Run(next_++);
   }
@@ -154,7 +150,8 @@ class Downloads final : public content::DownloadManagerDelegate {
       ext = "jpg";
     if (mime == "video/webm")
       ext = "webm";
-    if (!window || !page || ext.empty() || folder_.empty() ||
+    if (!window || !page || ext.empty() ||
+        window->DownloadDirectory().empty() ||
         !item->GetForcedFilePath().empty() || item->GetTotalBytes() <= 0 ||
         item->GetTotalBytes() > 100 * 1024 * 1024 ||
         item->GetOriginalUrl() != url ||
@@ -163,7 +160,7 @@ class Downloads final : public content::DownloadManagerDelegate {
       std::move(*callback).Run(download::DownloadTargetInfo());
       return true;
     }
-    auto path = folder_.AppendASCII(
+    auto path = window->DownloadDirectory().AppendASCII(
         "Cirrio-" + base::Uuid::GenerateRandomV4().AsLowercaseString() + "." +
         ext);
     window->AskDownload(page, url, path,
@@ -184,7 +181,6 @@ class Downloads final : public content::DownloadManagerDelegate {
   raw_ptr<Window> window = nullptr;
 
  private:
-  base::FilePath folder_;
   uint32_t next_ = download::DownloadItem::kInvalidId + 1;
 };
 
@@ -273,6 +269,10 @@ class Parts final : public content::BrowserMainParts {
     return profile_.CreateUniqueTempDir() ? 0 : 1;
   }
   int PreMainMessageLoopRun() override {
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch("private-session") &&
+        !::SetEnvironmentVariableW(L"LOCALAPPDATA",
+                                   profile_.GetPath().value().c_str()))
+      return 1;
     wm_ = std::make_unique<wm::WMState>();
     if (!display::Screen::HasScreen())
       screen_ = views::CreateDesktopScreen();
@@ -283,6 +283,7 @@ class Parts final : public content::BrowserMainParts {
         context_.get(), context_->access(),
         base::BindRepeating(&Parts::Quit, base::Unretained(this)));
     context_->downloads.window = window_.get();
+    window_->Start();
     return 0;
   }
   void WillRunMainMessageLoop(std::unique_ptr<base::RunLoop>& loop) override {
@@ -312,8 +313,33 @@ class Parts final : public content::BrowserMainParts {
   std::unique_ptr<Window> window_;
 };
 
+class NavigationPolicy final : public content::NavigationThrottle {
+ public:
+  using NavigationThrottle::NavigationThrottle;
+  const char* GetNameForLogging() override { return "CirrioNavigationPolicy"; }
+  ThrottleCheckResult WillStartRequest() override { return Check(); }
+  ThrottleCheckResult WillRedirectRequest() override { return Check(); }
+
+ private:
+  ThrottleCheckResult Check() {
+    auto* handle = navigation_handle();
+    const auto& url = handle->GetURL();
+    if (!url.SchemeIsHTTPOrHTTPS())
+      return PROCEED;
+    auto* context =
+        static_cast<Context*>(handle->GetWebContents()->GetBrowserContext());
+    return context->downloads.window &&
+                   context->downloads.window->CanNavigate(url)
+               ? PROCEED
+               : BLOCK_REQUEST;
+  }
+};
 class Browser final : public content::ContentBrowserClient {
  public:
+  void CreateThrottlesForNavigation(
+      content::NavigationThrottleRegistry& registry) override {
+    registry.AddThrottle(std::make_unique<NavigationPolicy>(registry));
+  }
   std::unique_ptr<content::BrowserMainParts> CreateBrowserMainParts(
       bool) override {
     return std::make_unique<Parts>();
@@ -371,8 +397,12 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
   base::CommandLine::Init(0, nullptr);
   // The prototype has no external launch options. Let Chromium supply its
   // own process switches only for sandboxed subprocess startup.
-  const auto& command = *base::CommandLine::ForCurrentProcess();
-  if (command.GetSwitchValueASCII("type").empty() && command.argv().size() != 1)
+  auto* command = base::CommandLine::ForCurrentProcess();
+
+  if (command->GetSwitchValueASCII("type").empty() &&
+      command->argv().size() != 1 &&
+      !(command->argv().size() == 2 &&
+        command->argv()[1] == L"--private-session"))
     return 2;
   sandbox::SandboxInterfaceInfo info = {};
   content::InitializeSandboxInfo(&info);

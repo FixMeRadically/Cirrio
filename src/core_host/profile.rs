@@ -10,6 +10,7 @@ use std::{
     time::SystemTime,
 };
 use url::Url;
+#[path = "profile/transfer.rs"]
 mod transfer;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

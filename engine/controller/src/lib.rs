@@ -1,10 +1,12 @@
 //! The browser UI thread owns one controller. Never call Chromium while
 //! borrowing it: return the next operation to Views, then accept page events.
+extern crate self as cirrio;
 #[path = "../../../src/address.rs"]
 mod address;
 #[path = "../../../src/core/mod.rs"]
 pub mod core;
-mod pages;
+mod core_host;
+use core_host::pages;
 #[path = "../../../src/core_host/preferences.rs"]
 mod preferences;
 #[cfg(windows)]
@@ -109,7 +111,27 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
         let active = c.active();
         let find = |c: &Controller| c.snapshot().tabs.into_iter().find(|t| t.id.key() == msg.id);
         match msg.op {
-            OPEN | 10 if c.snapshot().tabs.len() >= LIMIT => return None,
+            OPEN | 10 | 16 if c.snapshot().tabs.len() >= LIMIT => return None,
+            13..=15 => {
+                let id = if msg.id == 0 { active } else { find(c)?.id };
+                let pos = c.snapshot().tabs.iter().position(|t| t.id == id)?;
+                match msg.op {
+                    13 => c.toggle_pin(pos).ok()?,
+                    14 => c.move_tab(pos, pos.saturating_sub(1)).ok()?,
+                    _ => c
+                        .move_tab(pos, (pos + 1).min(c.snapshot().tabs.len() - 1))
+                        .ok()?,
+                }
+                msg.id = id.key();
+                msg.size = 0;
+                msg.flags = (c.pinned() as u32) << 16
+                    | c.snapshot().tabs.iter().position(|t| t.id == id)? as u32;
+                return Some(());
+            }
+            16 => {
+                let url = c.active_view()?.url.clone();
+                c.new_tab(url).ok()?;
+            }
             OPEN => {
                 c.new_tab(blank()?).ok()?;
             }
@@ -224,6 +246,24 @@ mod tests {
         dispatch(&mut state, &mut close).unwrap();
         assert_eq!((close.op, close.id), (CLOSE, 2));
         assert!(dispatch(&mut state, &mut message(CLOSE, 1, "")).is_none());
+    }
+    #[test]
+    fn duplicate_pin_and_reorder_report_visible_indexes() {
+        let mut state = None;
+        dispatch(&mut state, &mut message(0, 0, "")).unwrap();
+        dispatch(&mut state, &mut message(11, 1, "https://a.test/")).unwrap();
+        let mut duplicate = message(16, 0, "");
+        dispatch(&mut state, &mut duplicate).unwrap();
+        assert_eq!((duplicate.op, duplicate.id), (OPEN, 2));
+        assert_eq!(
+            &duplicate.text[..duplicate.size as usize],
+            b"https://a.test/"
+        );
+        for (op, flags) in [(13, 1 << 16), (13, 0), (15, 1), (14, 0)] {
+            let mut action = message(op, 0, "");
+            dispatch(&mut state, &mut action).unwrap();
+            assert_eq!((action.id, action.flags), (2, flags));
+        }
     }
     #[test]
     fn boundary() {

@@ -1,39 +1,114 @@
 //! Native WebUI adapter. Only built-in templates enter the script response.
 //! Preferences and user text travel separately as JSON, never as executable JS.
-use crate::preferences::{default_links, read_limited, save, template, Settings};
+use super::{
+    chromium::ChromiumEngine,
+    private_window,
+    profile::{Panel, Profile},
+    protection,
+};
+use crate::preferences::{read_limited, save, template, Settings};
 use serde_json::{json, Value};
-use std::{cell::RefCell, path::Path};
-
-const PAGES: [(&str, &str); 4] = [
-    ("home", "Новая вкладка"),
-    ("bookmarks", "Закладки"),
-    ("history", "История"),
-    ("settings", "Настройки"),
-];
+use std::{cell::RefCell, fs::File, path::Path};
 const MAX_STATE: usize = 512 * 1024;
-thread_local! {
-    static SEARCH: RefCell<&'static str> = const {RefCell::new("DuckDuckGo")};
-    static RECENT: RefCell<Vec<Value>> = const {RefCell::new(Vec::new())};
+const PAGES: [(&str, &str, Panel); 5] = [
+    ("home", "Новая вкладка", Panel::Home),
+    ("bookmarks", "Закладки", Panel::Bookmarks),
+    ("history", "История", Panel::History),
+    ("settings", "Настройки", Panel::Settings),
+    ("downloads", "Загрузки", Panel::Downloads),
+];
+struct Session {
+    profile: Profile,
+    _lock: File,
+    previous: String,
+}
+thread_local! {static SESSION:RefCell<Option<Session>>=const{RefCell::new(None)};}
+fn session<T>(run: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
+    SESSION.with(|slot| {
+        let mut slot = slot.try_borrow_mut().ok()?;
+        if slot.is_none() {
+            let root = super::root()?;
+            let session = open(&root)?;
+            let _ = std::fs::create_dir_all(root.join("Cirrio/CoreProfile"));
+            protection::initialize();
+            *slot = Some(session);
+        }
+        run(slot.as_mut()?)
+    })
+}
+pub(super) fn popup_settings() -> Option<Settings> {
+    session(|s| Some(s.profile.settings.clone()))
+}
+fn open(root: &Path) -> Option<Session> {
+    std::fs::create_dir_all(root).ok()?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join("layout.lock"))
+        .ok()?;
+    lock.try_lock().ok()?;
+    let old = root.join("layout-v1.json");
+    let settings = root.join("settings.json");
+    let links = root.join("favorites.json");
+    if old.exists() && !settings.exists() {
+        let data: Value =
+            serde_json::from_slice(&read_limited(&old, MAX_STATE as u64).ok()?).ok()?;
+        if !valid_links(data["links"].as_array()?) || !data["settings"].is_object() {
+            return None;
+        }
+        let mut safe = data["settings"].clone();
+        safe.as_object_mut()?.remove("directory");
+        if !links.exists() {
+            save(&links, &data["links"]).ok()?
+        }
+        save(&settings, &Settings::from(&safe).value()).ok()?;
+    }
+    // Refuse to overwrite damaged stores with default settings.
+    for (path, object) in [
+        (settings, true),
+        (links, false),
+        (root.join("history.json"), false),
+        (root.join("downloads.json"), false),
+    ] {
+        if path.exists() {
+            let v: Value =
+                serde_json::from_slice(&read_limited(&path, 64 * 1024 * 1024).ok()?).ok()?;
+            if (object && !v.is_object()) || (!object && !v.is_array()) {
+                return None;
+            }
+        }
+    }
+    Some(Session {
+        profile: Profile::open(root).ok()?,
+        _lock: lock,
+        previous: String::new(),
+    })
 }
 pub fn engine() -> &'static str {
-    SEARCH.with_borrow(|s| *s)
+    SESSION.with_borrow(|slot| {
+        slot.as_ref()
+            .map(|s| s.profile.settings.search_engine)
+            .unwrap_or("DuckDuckGo")
+    })
 }
 pub fn record(url: &url::Url) {
     if url.scheme() != "https" || !crate::address::persistable(url) || url.as_str().len() > 2048 {
         return;
     }
-    RECENT.with_borrow_mut(|rows| {
-        if rows.first().is_some_and(|v| v["url"] == url.as_str()) {
-            return;
+    SESSION.with_borrow_mut(|slot| {
+        let s = slot.as_mut()?;
+        if s.previous != url.as_str() {
+            s.profile
+                .record(url.as_str(), url.host_str().unwrap_or_default());
+            s.previous = url.to_string()
         }
-        rows.retain(|v| v["url"] != url.as_str());
-        rows.insert(0, json!({"title":url.host_str(),"url":url.as_str()}));
-        rows.truncate(100);
-    })
+        Some(())
+    });
 }
-
 fn resource(page: usize, script: bool) -> Option<String> {
-    let (kind, title) = *PAGES.get(page)?;
+    let (kind, title, _) = *PAGES.get(page)?;
     let source = template(kind, title, false);
     let (before, tail) = source.split_once("<script>")?;
     let (js, end) = tail.split_once("</script>")?;
@@ -44,12 +119,11 @@ fn resource(page: usize, script: bool) -> Option<String> {
         ));
     }
     let head = before.replace("script-src 'unsafe-inline'", "script-src 'self'");
-    // Only the appearance and search sections are connected in Preview.
-    let head = if kind == "settings" {
-        head.replace("</style>", "#settings section:not(:first-of-type),#settings .row:has([data-action=restore]),header [data-action=update]{display:none!important}</style>")
-    } else {
-        head
-    };
+    let head=head.replace("</style>",r#"header [data-action=update],#settings .row:has([data-action=cookies],[data-action=ask-each-time],[data-action=ask]),#settings .row:has(#vault){display:none!important}</style>"#)
+      .replace("Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям.","Геолокация разрешается до смены вкладки или страницы. Остальные запросы отклоняются.")
+      .replace("Для программ и архивов появится дополнительный запрос.","Доступны TXT, PNG, JPEG и WebM до 100 МиБ с подтверждением.")
+      .replace("Заполнение остаётся привязано к активному HTTPS-источнику.","Автозаполнение в Preview отключено.")
+      .replace("Чтобы очистить также локальное хранилище и базы отдельного сайта, открой его и выбери «Удалить данные сайта» в меню.","");
     Some(format!(r#"{head}<script src="/{kind}.js"></script>{end}"#))
 }
 fn valid_links(links: &[Value]) -> bool {
@@ -65,88 +139,222 @@ fn valid_links(links: &[Value]) -> bool {
                     .is_some_and(|u| crate::allowed(&u) && crate::address::persistable(&u))
         })
 }
-fn state(root: &Path, page: usize, action: &str) -> Option<String> {
-    let (kind, _) = *PAGES.get(page)?;
-    std::fs::create_dir_all(root).ok()?;
-    let lock = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join("layout.lock"))
-        .ok()?;
-    lock.try_lock().ok()?;
-    let path = root.join("layout-v1.json");
-    let (mut prefs, mut links) = match read_limited(&path, MAX_STATE as u64) {
-        Ok(bytes) => {
-            let value: Value = serde_json::from_slice(&bytes).ok()?;
-            let links = value["links"].as_array()?;
-            if !valid_links(links) || !value["settings"].is_object() {
-                return None;
+fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
+    let (_, _, panel) = *PAGES.get(page)?;
+    let p = &mut session.profile;
+    let mut engine = ChromiumEngine::default();
+    let permitted = match panel {
+        Panel::Settings => {
+            matches!(
+                action,
+                "clear-cache"
+                    | "clear-cookies"
+                    | "permissions-reset"
+                    | "folder"
+                    | "default-folder"
+                    | "allow"
+                    | "remember"
+                    | "restore"
+                    | "reset"
+                    | "https"
+                    | "theme"
+                    | "motion"
+                    | "compact_menu"
+                    | "duck"
+                    | "google"
+                    | "yandex"
+                    | "columns4"
+                    | "columns6"
+                    | "columns8"
+                    | "size52"
+                    | "size68"
+                    | "size84"
+                    | "corner-round"
+                    | "corner-square"
+                    | "corner-soft"
+                    | "bg-pearl"
+                    | "bg-plain"
+                    | "bg-mist"
+                    | "tint-brand"
+                    | "tint-mint"
+                    | "tint-mono"
+                    | "tint-violet"
+                    | "accent0"
+                    | "accent1"
+                    | "accent2"
+                    | "accent3"
+                    | "shape0"
+                    | "shape1"
+                    | "shape2"
+            ) || (!private_window()
+                && (matches!(action, "update-threats" | "forget-all-logins")
+                    || action.starts_with("forget-login:")))
+        }
+        Panel::History => action == "clear-history" || action.starts_with("remove-history:"),
+        Panel::Downloads => {
+            matches!(action, "clear" | "folder")
+                || matches!(
+                    action.split_once(':'),
+                    Some((
+                        "pause" | "resume" | "cancel" | "show" | "forget" | "retry",
+                        _
+                    ))
+                )
+        }
+        Panel::Home | Panel::Bookmarks => {
+            if let Some(data) = action.strip_prefix("links:") {
+                valid_links(&serde_json::from_str::<Vec<Value>>(data).ok()?)
+            } else {
+                panel == Panel::Home
+                    && (action == "theme"
+                        || action.strip_prefix("board:").is_some_and(|s| {
+                            serde_json::from_str(s)
+                                .ok()
+                                .is_some_and(|v| crate::preferences::valid_board(&v))
+                        }))
             }
-            // Never probe file system paths supplied by a WebUI profile.
-            let mut raw = value["settings"].clone();
-            raw.as_object_mut()?.remove("directory");
-            (Settings::from(&raw), links.clone())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            (Settings::from(&Value::Null), default_links())
+    };
+    if action != "sync" {
+        if !permitted {
+            return None;
         }
+        p.action(&mut engine, panel, action);
+        if panel == Panel::History {
+            session.previous.clear()
+        }
+    }
+    if panel == Panel::Settings {
+        p.poll_update()
+    }
+    let mut result = p.view(panel, &Default::default());
+    if panel == Panel::Settings {
+        result["version"] = json!("Native Preview");
+    }
+    if let Some(effect) = engine.effect {
+        result["effect"] = json!(effect);
+    }
+    Some(result.to_string())
+}
+fn pick(action: &str) -> Option<String> {
+    let (owner, cmd) = action.split_once(':')?;
+    let owner = owner.parse::<usize>().ok()? as *mut std::ffi::c_void;
+    if owner.is_null()
+        || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } != owner
+    {
+        return None;
+    }
+    let purpose = match cmd {
+        "pick-folder" => super::PICK_FOLDER,
+        _ if private_window() => return None,
+        "import-bookmarks" => super::PICK_BOOKMARKS,
+        "backup-profile" => super::PICK_BACKUP,
+        "restore-profile" => super::PICK_RESTORE,
         _ => return None,
     };
-    match action {
-        "sync" => {}
-        "clear-history" if kind == "history" => RECENT.with_borrow_mut(Vec::clear),
-        s if kind == "history" && s.starts_with("remove-history:") => {
-            RECENT.with_borrow_mut(|rows| rows.retain(|v| v["url"] != s[15..]));
+    let path = unsafe {
+        if purpose == super::PICK_BOOKMARKS {
+            super::pick_file(owner)
+        } else {
+            super::pick_directory(owner, purpose)
         }
-        s => {
-            match s {
-                "theme" if kind == "home" => prefs = prefs.changed(s)?,
-                s if kind == "home" && s.starts_with("board:") => prefs = prefs.changed(s)?,
-                s if matches!(kind, "home" | "bookmarks") && s.starts_with("links:") => {
-                    links = serde_json::from_str(&s[6..]).ok()?;
-                    if !valid_links(&links) {
-                        return None;
-                    }
-                }
-                "duck" | "google" | "yandex" | "theme" | "motion" | "compact_menu" | "columns4"
-                | "columns6" | "columns8" | "size52" | "size68" | "size84" | "corner-round"
-                | "corner-square" | "corner-soft" | "bg-pearl" | "bg-plain" | "bg-mist"
-                | "tint-brand" | "tint-mint" | "tint-mono" | "tint-violet" | "accent0"
-                | "accent1" | "accent2" | "accent3" | "shape0" | "shape1" | "shape2"
-                    if kind == "settings" =>
-                {
-                    prefs = prefs.changed(s)?
-                }
-                _ => return None,
-            }
-            let data = json!({"settings":prefs.value(),"links":links});
-            if serde_json::to_vec_pretty(&data).ok()?.len() > MAX_STATE {
-                return None;
-            }
-            save(&path, &data).ok()?;
-        }
-    }
-    SEARCH.set(prefs.search_engine);
-    if kind == "settings" {
-        return Some(
-            json!({"settings":prefs.value(),"message":"","version":"Native Preview"}).to_string(),
-        );
-    }
-    let history = if kind == "history" {
-        RECENT.with_borrow(Clone::clone)
-    } else {
-        Vec::new()
     };
-    Some(json!({"dark":prefs.dark_mode,"engine":prefs.search_engine,"columns":prefs.tile_columns,"corner":prefs.corner_style,
-        "motion":prefs.motion,"menu_accent":prefs.menu_accent,"menu_shape":prefs.menu_shape,"compact_menu":prefs.compact_menu,
-        "backdrop":prefs.backdrop,"size":prefs.tile_size,"tint":prefs.tint,"board":prefs.board,"links":links,"history":history,"message":"","private":false}).to_string())
+    if let Ok(path) = path {
+        session(|s| {
+            let mut engine = ChromiumEngine::default();
+            if purpose == super::PICK_FOLDER {
+                s.profile.choose_folder(&mut engine, path)
+            } else {
+                s.profile.selected_path(&mut engine, purpose, &path)
+            }
+            Some(())
+        })?;
+    }
+    Some("ok".into())
 }
-
+fn safe_tabs(input: &Value) -> Option<Value> {
+    let rows = input["tabs"].as_array()?;
+    if rows.len() > crate::LIMIT {
+        return None;
+    }
+    let mut out = Vec::new();
+    for row in rows {
+        let url = row.as_str().and_then(crate::web).filter(|u| {
+            u.scheme() == "https" && crate::allowed(u) && crate::address::persistable(u)
+        });
+        out.push(url.map(String::from).unwrap_or_default());
+    }
+    Some(
+        json!({"tabs":out,"active":input["active"].as_u64().unwrap_or(0).min(rows.len().saturating_sub(1) as u64),"pins":input["pins"].as_u64().unwrap_or(0).min(rows.len() as u64)}),
+    )
+}
+fn command(op: u32, action: &str) -> Option<String> {
+    if op < 10 {
+        return resource((op % 5) as usize, op >= 5);
+    }
+    if op == 20 {
+        return pick(action);
+    }
+    if op == 21 {
+        let url = crate::web(action)?;
+        if protection::blocked(&url) {
+            return None;
+        }
+        return Some("ok".into());
+    }
+    session(|s| {
+        if op < 15 {
+            return state(s, (op - 10) as usize, action);
+        }
+        let p = &mut s.profile;
+        match op {
+            15 => Some(
+                json!({
+                    "path": p.directory(),
+                    "allow": p.settings.allow_downloads,
+                    "dark": p.settings.dark_mode,
+                    "https": p.settings.https_only,
+                    "restore": p.settings.restore,
+                    "private": private_window()
+                })
+                .to_string(),
+            ),
+            16 if p.settings.restore && !private_window() => {
+                let bytes = read_limited(&p.root.join("tabs.json"), MAX_STATE as u64).ok()?;
+                let v = serde_json::from_slice(&bytes).ok()?;
+                Some(safe_tabs(&v)?.to_string())
+            }
+            17 if p.settings.restore && !private_window() => {
+                let v = safe_tabs(&serde_json::from_str(action).ok()?)?;
+                save(&p.root.join("tabs.json"), &v).ok()?;
+                Some("ok".into())
+            }
+            18 => {
+                let v: Value = serde_json::from_str(action).ok()?;
+                let url = crate::web(v["url"].as_str()?)?;
+                if !crate::allowed(&url) || !crate::address::persistable(&url) {
+                    return None;
+                }
+                p.bookmark(&url, v["title"].as_str()?).ok()?;
+                Some(if p.marked(&url) { "added" } else { "removed" }.into())
+            }
+            19 => {
+                let v: Value = serde_json::from_str(action).ok()?;
+                p.download(true, &v);
+                p.download(false, &v);
+                Some("ok".into())
+            }
+            22 if !action.is_empty() && !private_window() => p.suggest(action),
+            23 => {
+                protection::poll();
+                Some("ok".into())
+            }
+            _ => None,
+        }
+    })
+}
 /// # Safety
-/// Caller provides non-overlapping input and output buffers valid for the
-/// supplied lengths for the duration of this synchronous call.
+/// Caller provides exclusive, valid, non-overlapping input and output buffers.
 #[no_mangle]
 pub unsafe extern "C" fn cirrio_page_v1(
     op: u32,
@@ -155,31 +363,63 @@ pub unsafe extern "C" fn cirrio_page_v1(
     output: *mut u8,
     cap: usize,
 ) -> usize {
-    if input.is_null() || output.is_null() || len > MAX_STATE || op >= 12 {
+    if input.is_null() || output.is_null() || len > MAX_STATE {
         return 0;
     }
     let Ok(action) = std::str::from_utf8(std::slice::from_raw_parts(input, len)) else {
         return 0;
     };
-    let page = (op % 4) as usize;
-    let result = if op < 8 {
-        resource(page, op >= 4)
-    } else {
-        std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .and_then(|p| state(&p.join("CirrioNative/Preview"), page, action))
-    };
-    let Some(s) = result.filter(|s| s.len() <= cap) else {
+    let Some(body) = command(op, action).filter(|v| v.len() <= cap) else {
         return 0;
     };
-    std::ptr::copy_nonoverlapping(s.as_ptr(), output, s.len());
-    s.len()
+    std::ptr::copy_nonoverlapping(body.as_ptr(), output, body.len());
+    body.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_keeps_order_without_replaying_secrets_or_invalid_schemes() {
+        let rows = json!({"active": 100, "pins": 100, "tabs": [
+            "https://a.test/path", "http://127.0.0.1/", "file:///test",
+            "https://a.test/?token=example", "https://a.test/#access_token=x",
+            "https://user:pass@a.test/", "chrome://cirrio/settings",
+            format!("https://a.test/{}", "a".repeat(8192))
+        ]});
+        let safe = safe_tabs(&rows).unwrap();
+        assert_eq!(
+            safe["tabs"],
+            json!(["https://a.test/path", "", "", "", "", "", "", ""])
+        );
+        assert_eq!(safe["active"], 7);
+        assert_eq!(safe["pins"], 8);
+        assert!(safe_tabs(&json!({"tabs":vec!["";crate::LIMIT+1]})).is_none());
+    }
+
+    #[test]
+    fn preview_layout_migrates_once_without_inheriting_download_path() {
+        let root = std::env::temp_dir().join(format!("cirrio-layout-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let old = root.join("layout-v1.json");
+        let links = json!([{"url":"https://example.org/","title":"Existing"}]);
+        save(
+            &old,
+            &json!({"links":links, "settings":{"dark_mode":true,"directory":root}}),
+        )
+        .unwrap();
+        let mut session = open(&root).unwrap();
+        assert!(open(&root).is_none());
+        assert!(session.profile.settings.dark_mode);
+        assert_eq!(session.profile.directory(), root.join("Downloads"));
+        let data: Value = serde_json::from_str(&state(&mut session, 1, "sync").unwrap()).unwrap();
+        assert_eq!(data["links"], links);
+        state(&mut session, 3, "theme").unwrap();
+        drop(session);
+        assert!(!open(&root).unwrap().profile.settings.dark_mode);
+        assert!(old.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn native_pages_share_assets_without_inline_scripts() {
         for n in 0..PAGES.len() {
@@ -197,43 +437,47 @@ mod tests {
     fn page_scope_persistence_and_corruption() {
         let root = std::env::temp_dir().join(format!("cirrio-pages-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
+        let mut session = open(&root).unwrap();
         for action in [
-            "allow",
-            "https",
+            "ask",
+            "ask-each-time",
             "backup-profile",
-            "restore",
-            "folder",
+            "update-source",
+            "shell",
             "update",
             "cookies",
         ] {
-            assert!(state(&root, 3, action).is_none());
+            assert!(state(&mut session, 3, action).is_none());
         }
-        assert!(state(&root, 2, "theme").is_none());
-        assert!(state(&root, 0, "board:[{}]").is_none());
+        assert!(state(&mut session, 2, "theme").is_none());
+        assert!(state(&mut session, 0, "board:[{}]").is_none());
         assert!(state(
-            &root,
+            &mut session,
             0,
             r#"links:[{"title":"x","url":"https://example.org/?token=test"}]"#
         )
         .is_none());
-        state(&root, 3, "theme").unwrap();
-        state(&root, 3, "google").unwrap();
+        state(&mut session, 3, "theme").unwrap();
+        state(&mut session, 3, "google").unwrap();
         state(
-            &root,
+            &mut session,
             0,
             r#"links:[{"title":"</script>","url":"https://example.org/"}]"#,
         )
         .unwrap();
-        let data: Value = serde_json::from_str(&state(&root, 0, "sync").unwrap()).unwrap();
+        let data: Value = serde_json::from_str(&state(&mut session, 0, "sync").unwrap()).unwrap();
         assert_eq!(data["dark"], true);
         assert_eq!(data["engine"], "Google");
         assert_eq!(data["links"][0]["title"], "</script>");
-        let file = root.join("layout-v1.json");
+        drop(session);
+        let file = root.join("settings.json");
         std::fs::write(&file, b"{").unwrap();
-        assert!(state(&root, 0, "theme").is_none());
+        assert!(open(&root).is_none());
         assert_eq!(std::fs::read(&file).unwrap(), b"{");
         std::fs::remove_file(file).unwrap();
         std::fs::remove_file(root.join("layout.lock")).unwrap();
+        std::fs::remove_file(root.join("favorites.json")).unwrap();
+        std::fs::remove_dir(root.join("Downloads")).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 }

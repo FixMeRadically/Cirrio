@@ -62,6 +62,7 @@ struct Style {
 thread_local! {
     static LABELS: std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};
     static STYLE:std::cell::Cell<Style>=std::cell::Cell::new(Style::default());
+    static FONTS:std::cell::Cell<[isize;2]>=const{std::cell::Cell::new([0;2])};
 }
 pub(super) fn configure(s: &Settings) {
     STYLE.set(Style {
@@ -114,6 +115,7 @@ unsafe fn populate(menu: HMENU, rows: &[Row]) {
     }
 }
 pub(super) unsafe fn show(hwnd: HWND, x: i32, y: i32, right: bool, rows: &[Row]) -> usize {
+    use windows_sys::Win32::Graphics::Gdi::{CreateFontW, DeleteObject};
     let menu = CreatePopupMenu();
     if menu.is_null() || rows.is_empty() {
         if !menu.is_null() {
@@ -123,6 +125,27 @@ pub(super) unsafe fn show(hwnd: HWND, x: i32, y: i32, right: bool, rows: &[Row])
     }
     let start = LABELS.with_borrow(Vec::len);
     populate(menu, rows);
+    // Both hosts draw the same popup. Views has no HWND for its individual
+    // controls. Own the fonts for the lifetime of this modal menu only.
+    let font = |face: &str, height, quality| {
+        CreateFontW(
+            height,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            quality,
+            0,
+            wide(face).as_ptr(),
+        ) as isize
+    };
+    let previous = FONTS.replace([font("Segoe UI", -16, 5), font("Segoe Fluent Icons", -20, 4)]);
     let align = if right { TPM_RIGHTALIGN } else { TPM_LEFTALIGN };
     let cmd = TrackPopupMenu(
         menu,
@@ -134,6 +157,11 @@ pub(super) unsafe fn show(hwnd: HWND, x: i32, y: i32, right: bool, rows: &[Row])
         std::ptr::null(),
     );
     DestroyMenu(menu);
+    for handle in FONTS.replace(previous) {
+        if handle != 0 {
+            DeleteObject(handle as _);
+        }
+    }
     LABELS.with_borrow_mut(|labels| labels.truncate(start));
     if IsWindow(hwnd) == 0 {
         0
@@ -141,58 +169,6 @@ pub(super) unsafe fn show(hwnd: HWND, x: i32, y: i32, right: bool, rows: &[Row])
         cmd.max(0) as usize
     }
 }
-pub(super) unsafe fn edit(h: HWND, point: LPARAM, query: bool) {
-    let parent = GetParent(h);
-    let mut r = RECT::default();
-    GetWindowRect(h, &mut r);
-    let (x, y) = if point == -1 {
-        (r.left, r.bottom)
-    } else {
-        (point as i16 as i32, (point >> 16) as i16 as i32)
-    };
-    let sel = SendMessageW(h, 0xb0, 0, 0) as u32;
-    let selected = sel >> 16 != sel & 65535;
-    let mut rows = vec![
-        Row::new(1, "Отменить\tCtrl+Z"),
-        Row::new(2, "Вырезать\tCtrl+X"),
-        Row::new(3, "Скопировать\tCtrl+C"),
-        Row::new(4, "Вставить\tCtrl+V"),
-        Row::new(5, "Выделить всё\tCtrl+A"),
-    ];
-    rows[0].enabled = SendMessageW(h, 0xc6, 0, 0) != 0;
-    rows[1].enabled = selected;
-    rows[2].enabled = selected;
-    if !query {
-        rows.push(Row::new(6, "Вставить и перейти"));
-        rows.push(Row::new(7, "Скопировать адрес\tAlt+C"));
-    }
-    let choice = show(parent, x, y, false, &rows);
-    if choice == 0 || IsWindow(h) == 0 {
-        return;
-    }
-    SetFocus(h);
-    match choice {
-        1..=4 => {
-            SendMessageW(h, [WM_UNDO, WM_CUT, WM_COPY, WM_PASTE][choice - 1], 0, 0);
-        }
-        5 => select_address(h),
-        6 => {
-            let old = text(h);
-            set_text(h, "");
-            SendMessageW(h, WM_PASTE, 0, 0);
-            if text(h).trim().is_empty() {
-                set_text(h, &old)
-            } else {
-                PostMessageW(parent, WM_COMMAND, ID_GO, 0);
-            }
-        }
-        7 => {
-            PostMessageW(parent, WM_COMMAND, ID_COPY_ADDRESS, 0);
-        }
-        _ => {}
-    }
-}
-
 pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
     use windows_sys::Win32::Graphics::Gdi::*;
     let Some(label) = item
@@ -278,8 +254,7 @@ pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
         SelectObject(dc, GetStockObject(NULL_BRUSH));
         DeleteObject(b);
     }
-    let control = GetDlgItem(hwnd, ID_ADDRESS as i32);
-    let font = SendMessageW(control, WM_GETFONT, 0, 0);
+    let [font, sym] = FONTS.get();
     if font != 0 {
         SelectObject(dc, font as _);
     }
@@ -329,8 +304,7 @@ pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
             ID_CLEAR_SITE => "\u{e74d}",
             _ => "",
         };
-        if !glyph.is_empty() {
-            let sym = SendMessageW(GetDlgItem(hwnd, ID_HISTORY as i32), WM_GETFONT, 0, 0);
+        if !glyph.is_empty() && sym != 0 {
             let old = SelectObject(dc, sym as _);
             let mut mark = r;
             mark.left -= 27;

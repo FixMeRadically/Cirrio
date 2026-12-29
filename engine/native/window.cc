@@ -3,26 +3,35 @@
 #include <algorithm>
 #include <map>
 
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/path_service.h"
+#include "base/process/launch.h"
 #include "base/strings/utf_string_conversions.h"
 #include "cc/paint/paint_flags.h"
 #include "components/download/public/common/download_item.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_controller.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "content/public/browser/webui_config.h"
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/common/referrer.h"
+#include "content/public/common/stop_find_action.h"
+#include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkFont.h"
 #include "third_party/skia/include/core/SkTextBlob.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/compositor/compositor.h"
 #include "ui/events/event.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/platform_font.h"
@@ -42,8 +51,8 @@
 
 namespace cirrio {
 namespace {
-constexpr std::array<std::string_view, 4> kPages = {"home", "bookmarks",
-                                                    "history", "settings"};
+constexpr std::array<std::string_view, 5> kPages = {
+    "home", "bookmarks", "history", "settings", "downloads"};
 GURL Internal(size_t index) {
   return GURL("chrome://cirrio/" + std::string(kPages.at(index)));
 }
@@ -157,7 +166,11 @@ enum Op : uint32_t {
   kPrevious,
   kReopen,
   kCommit,
-  kShutdown
+  kShutdown,
+  kPin,
+  kMoveLeft,
+  kMoveRight,
+  kDuplicate
 };
 struct Message {
   uint64_t id;
@@ -178,6 +191,11 @@ Window::Window(content::BrowserContext* context,
       exe.Append(L"cirrio_controller.dll").value().c_str(), nullptr,
       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32));
   CHECK(library_.is_valid());
+  // The domain feed worker can finish after the last window has closed.
+  HMODULE pin = nullptr;
+  CHECK(::GetModuleHandleExW(
+      GET_MODULE_HANDLE_EX_FLAG_PIN,
+      exe.Append(L"cirrio_controller.dll").value().c_str(), &pin));
   dispatch_ = reinterpret_cast<decltype(dispatch_)>(
       library_.GetFunctionPointer("cirrio_dispatch_v1"));
   CHECK(dispatch_);
@@ -187,13 +205,17 @@ Window::Window(content::BrowserContext* context,
   panel_ = reinterpret_cast<decltype(panel_)>(
       library_.GetFunctionPointer("cirrio_page_v1"));
   CHECK(panel_);
+  popup_ = reinterpret_cast<decltype(popup_)>(
+      library_.GetFunctionPointer("cirrio_popup_v1"));
+  CHECK(popup_);
   using Files = std::map<std::string, scoped_refptr<base::RefCountedString>>;
   Files files;
-  for (uint32_t i = 0; i < 8; i++) {
+  for (uint32_t i = 0; i < 2 * kPages.size(); i++) {
     auto body = ReadPanel(i, "");
     CHECK(!body.empty());
     files.emplace(
-        std::string(kPages.at(i % 4)) + (i >= 4 ? ".js" : ""),
+        std::string(kPages.at(i % kPages.size())) +
+            (i >= kPages.size() ? ".js" : ""),
         base::MakeRefCounted<base::RefCountedString>(std::move(body)));
   }
   auto* source = content::WebUIDataSource::CreateAndAdd(context, "cirrio");
@@ -236,13 +258,17 @@ Window::Window(content::BrowserContext* context,
   auto page = [this](size_t i) {
     return base::BindRepeating(&Window::ShowPage, base::Unretained(this), i);
   };
-  auto* brand = tool(tab_row_, u"Cirrio", u"Cirrio", page(0));
+  RefreshSettings();
+  auto* brand =
+      tool(tab_row_, u"Cirrio", private_ ? u"Приватно" : u"Cirrio", page(0));
   brand->SetMinSize(gfx::Size(92, 38));
   brand->SetMaxSize(gfx::Size(92, 38));
   strip_ = tab_row_->AddChildView(std::make_unique<views::BoxLayoutView>());
   strip_->SetBetweenChildSpacing(6);
   tab_row_->SetFlexForView(strip_, 1);
   plus_ = tool(strip_, u"Новая вкладка", u"\ue710", bind(&Window::NewBlank));
+  list_button_ =
+      tool(tab_row_, u"Список вкладок", u"\ue70d", bind(&Window::TabList));
   tool(tab_row_, u"Вернуть", u"\ue7a7", bind(&Window::Reopen));
   back_ = tool(bar_, u"Назад", u"\ue72b", bind(&Window::Back));
   forward_ = tool(bar_, u"Вперёд", u"\ue72a", bind(&Window::Forward));
@@ -260,8 +286,8 @@ Window::Window(content::BrowserContext* context,
   tool(bar_, u"История", u"\ue81c", page(2));
   tool(bar_, u"Загрузки", u"\ue896", bind(&Window::Downloads));
   tool(bar_, u"Настройки", u"\ue713", page(3));
-  tool(bar_, u"Профиль", u"\ue712", bind(&Window::ShowProfile));
-  ToggleTheme(false);
+  menu_button_ = tool(bar_, u"Меню", u"\ue712", bind(&Window::OpenMenu));
+  ToggleTheme(dark_);
   profile_row_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
   profile_row_->SetInsideBorderInsets(gfx::Insets::VH(6, 12));
   profile_row_->SetBetweenChildSpacing(8);
@@ -286,6 +312,19 @@ Window::Window(content::BrowserContext* context,
   approve_ = add(prompt_, u"Разрешить", &Window::Approve);
   add(prompt_, u"Отмена", &Window::Dismiss);
   prompt_->SetVisible(false);
+  find_row_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
+  find_row_->SetInsideBorderInsets(gfx::Insets::VH(6, 12));
+  find_row_->SetBetweenChildSpacing(8);
+  query_ = find_row_->AddChildView(std::make_unique<views::Textfield>());
+  query_->set_controller(this);
+  query_->SetShouldDoLearning(false);
+  query_->GetViewAccessibility().SetName(u"Найти на странице");
+  find_row_->SetFlexForView(query_, 1);
+  matches_ = find_row_->AddChildView(std::make_unique<views::Label>());
+  add(find_row_, u"Предыдущее", &Window::FindPrevious);
+  add(find_row_, u"Следующее", &Window::FindNext);
+  add(find_row_, u"Готово", &Window::EndSearch);
+  find_row_->SetVisible(false);
   web_ = root->AddChildView(std::make_unique<views::WebView>(context));
   root->SetFlexForView(web_, 1);
   delegate_.SetContentsView(std::move(root));
@@ -297,22 +336,48 @@ Window::Window(content::BrowserContext* context,
   views::Widget::InitParams params(
       views::Widget::InitParams::CLIENT_OWNS_WIDGET);
   params.bounds = gfx::Rect(80, 80, 1050, 710);
+  const bool inactive =
+      ::GetEnvironmentVariableW(L"CIRRIO_SHOW_INACTIVE", nullptr, 0) != 0;
+  if (inactive)
+    params.activatable = views::Widget::InitParams::Activatable::kNo;
   params.delegate = &delegate_;
   widget_->Init(std::move(params));
   auto* focus = widget_->GetFocusManager();
-  for (auto key : {ui::VKEY_T, ui::VKEY_TAB})
+  for (auto key : {ui::VKEY_T, ui::VKEY_TAB, ui::VKEY_R, ui::VKEY_O, ui::VKEY_K,
+                   ui::VKEY_N, ui::VKEY_OEM_PLUS})
     focus->RegisterAccelerator(
         ui::Accelerator(key, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN),
         ui::AcceleratorManager::kHighPriority, this);
   for (auto key :
-       {ui::VKEY_T, ui::VKEY_W, ui::VKEY_R, ui::VKEY_L, ui::VKEY_TAB})
+       {ui::VKEY_T,   ui::VKEY_W,        ui::VKEY_R,        ui::VKEY_L,
+        ui::VKEY_TAB, ui::VKEY_F,        ui::VKEY_D,        ui::VKEY_H,
+        ui::VKEY_J,   ui::VKEY_M,        ui::VKEY_OEM_PLUS, ui::VKEY_OEM_MINUS,
+        ui::VKEY_ADD, ui::VKEY_SUBTRACT, ui::VKEY_0,        ui::VKEY_1,
+        ui::VKEY_2,   ui::VKEY_3,        ui::VKEY_4,        ui::VKEY_5,
+        ui::VKEY_6,   ui::VKEY_7,        ui::VKEY_8,        ui::VKEY_9})
     focus->RegisterAccelerator(ui::Accelerator(key, ui::EF_CONTROL_DOWN),
                                ui::AcceleratorManager::kHighPriority, this);
-  for (auto key : {ui::VKEY_LEFT, ui::VKEY_RIGHT})
+  for (auto key : {ui::VKEY_LEFT, ui::VKEY_RIGHT, ui::VKEY_C, ui::VKEY_F})
     focus->RegisterAccelerator(ui::Accelerator(key, ui::EF_ALT_DOWN),
                                ui::AcceleratorManager::kHighPriority, this);
-  widget_->Show();
-  Command(kInit);
+  for (auto key : {ui::VKEY_F5, ui::VKEY_F6, ui::VKEY_ESCAPE})
+    focus->RegisterAccelerator(ui::Accelerator(key, ui::EF_NONE),
+                               ui::AcceleratorManager::kNormalPriority, this);
+  if (inactive)
+    widget_->ShowInactive();
+  else
+    widget_->Show();
+}
+void Window::Start() {
+  RestoreSession();
+  upkeep_.Start(FROM_HERE, base::Seconds(2),
+                base::BindRepeating(
+                    [](Window* w) {
+                      w->SaveSession();
+                      w->TrackDownloads();
+                      w->ReadPanel(23, "");
+                    },
+                    base::Unretained(this)));
 }
 
 Window::~Window() {
@@ -324,6 +389,15 @@ void Window::Closing() {
   if (!web_)
     return;
   widget_->GetFocusManager()->UnregisterAccelerators(this);
+  upkeep_.Stop();
+  previous_home_.reset();
+  query_->set_controller(nullptr);
+  query_ = nullptr;
+  matches_ = nullptr;
+  find_row_ = nullptr;
+  list_button_ = menu_button_ = nullptr;
+  SaveSession();
+  TrackDownloads();
   Dismiss();
   access_->SetGrant(nullptr);
   prompt_ = nullptr;
@@ -332,7 +406,9 @@ void Window::Closing() {
   bookmark_ = password_ = forget_ = nullptr;
   prompt_text_ = nullptr;
   approve_ = nullptr;
+  web_->SetVisible(false);
   web_->SetWebContents(nullptr);
+  Observe(nullptr);
   active_ = nullptr;
   for (auto& t : tabs_)
     t.page->SetDelegate(nullptr);
@@ -370,6 +446,20 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
     return;
   CHECK_LE(msg.size, msg.text.size());
   switch (msg.op) {
+    case kPin:
+    case kMoveLeft:
+    case kMoveRight: {
+      auto from = std::ranges::find(tabs_, msg.id, &Tab::id);
+      size_t to = msg.flags & 0xffff;
+      CHECK(from != tabs_.end() && to < tabs_.size());
+      pins_ = msg.flags >> 16;
+      auto tab = std::move(*from);
+      tabs_.erase(from);
+      strip_->ReorderChildView(tab.group, to);
+      tabs_.insert(tabs_.begin() + to, std::move(tab));
+      Sync();
+      break;
+    }
     case kOpen:
     case kGo: {
       GURL target(std::string_view(msg.text.data(), msg.size));
@@ -381,6 +471,7 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
           field_->RequestFocus();
       } else {
         web_->RequestFocus();
+        LeaveNewTab(target);
         active_->GetController().LoadURL(target, content::Referrer(),
                                          ui::PAGE_TRANSITION_TYPED, {});
       }
@@ -402,6 +493,8 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
       if (msg.op == kClose) {
         CHECK(old != tabs_.end());
         old->page->SetDelegate(nullptr);
+        if (static_cast<size_t>(old - tabs_.begin()) < pins_)
+          --pins_;
         auto group = strip_->RemoveChildViewT(old->group);
         tabs_.erase(old);
         Sync();
@@ -424,8 +517,48 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
   }
 }
 
+// The WebUI renderer can exit while Viz still samples animated home tiles.
+// Keep it until the site paints. Preserve Back/Forward entries, including
+// repeated returns to Home, and never replace a live website.
+void Window::LeaveNewTab(const GURL& target) {
+  if (!target.SchemeIsHTTPOrHTTPS() ||
+      active_->GetLastCommittedURL() != home_url_ ||
+      active_->GetController().GetPendingEntry() || !CanNavigate(target))
+    return;
+  auto it = std::ranges::find_if(
+      tabs_, [this](const Tab& t) { return t.page.get() == active_; });
+  if (it == tabs_.end())
+    return;
+  Page::CreateParams params(context_);
+  params.site_instance = content::SiteInstance::CreateForURL(context_, target);
+  auto replacement = Page::Create(params);
+  replacement->GetController().CopyStateFrom(&active_->GetController(), false);
+  replacement->SetAudioMuted(active_->IsAudioMuted());
+  replacement->SetPageBaseBackgroundColor(dark_ ? 0xff232324 : 0xfff4f6fb);
+  replacement->SetDelegate(this);
+  active_->SetDelegate(nullptr);
+  ++surface_epoch_;
+  previous_home_ = std::move(it->page);
+  it->page = std::move(replacement);
+  Select(it->page.get());
+}
+void Window::DidFirstVisuallyNonEmptyPaint() {
+  if (!previous_home_ || !widget_->GetCompositor())
+    return;
+  widget_->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
+      base::BindOnce(
+          [](base::WeakPtr<Window> self, uint64_t epoch,
+             const viz::FrameTimingDetails&) {
+            if (self && self->surface_epoch_ == epoch)
+              self->previous_home_.reset();
+          },
+          weak_.GetWeakPtr(), surface_epoch_));
+}
 void Window::NewTab(const GURL& url, uint64_t id) {
-  auto page = Page::Create(Page::CreateParams(context_));
+  const GURL target = url.IsAboutBlank() ? home_url_ : url;
+  Page::CreateParams params(context_);
+  params.site_instance = content::SiteInstance::CreateForURL(context_, target);
+  auto page = Page::Create(params);
   page->SetDelegate(this);
   auto* item = page.get();
   auto* group = strip_->AddChildViewAt(std::make_unique<views::BoxLayoutView>(),
@@ -445,13 +578,20 @@ void Window::NewTab(const GURL& url, uint64_t id) {
       u"Закрыть", u"\ue711"));
   tabs_.push_back({id, std::move(page), label, group, close});
   Select(item);
-  const GURL target = url.IsAboutBlank() ? home_url_ : url;
   item->GetController().LoadURL(target, content::Referrer(),
                                 ui::PAGE_TRANSITION_TYPED, {});
 }
 
 std::string Window::ReadPanel(uint32_t op, const std::string& action) const {
-  std::string result(1024 * 1024, '\0');
+  // Avoid allocating a multi-megabyte WebUI response for small status calls.
+  size_t capacity = 2 * 1024 * 1024;
+  if (op == 12)
+    capacity = 12 * 1024 * 1024;
+  if (op == 17 || op == 18 || op == 19 || op == 20 || op == 21 || op == 23)
+    capacity = 16;
+  if (op == 22)
+    capacity = 8192;
+  std::string result(capacity, '\0');
   auto size =
       panel_(op, action.data(), action.size(), result.data(), result.size());
   CHECK_LE(size, result.size());
@@ -496,7 +636,20 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
       return;
     }
   }
-  auto json = ReadPanel(8 + index, action);
+  const bool pick = (index == 3 && (action == "import-bookmarks" ||
+                                    action == "backup-profile" ||
+                                    action == "restore-profile")) ||
+                    ((index == 3 || index == 4) && action == "pick-folder");
+  if (pick) {
+    auto doc = ui->GetRenderFrameHost()->GetWeakDocumentPtr();
+    auto owner =
+        reinterpret_cast<uintptr_t>(views::HWNDForWidget(widget_.get()));
+    ReadPanel(20, std::to_string(owner) + ":" + action);
+    if (!active_ || !doc.AsRenderFrameHostIfValid() ||
+        doc.AsRenderFrameHostIfValid() != active_->GetPrimaryMainFrame())
+      return;
+  }
+  auto json = ReadPanel(10 + index, pick ? "sync" : action);
   if (json.empty()) {
     ui->CallJavascriptFunctionUnsafe("cirrioError");
     return;
@@ -504,9 +657,16 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
   auto state = base::JSONReader::Read(json, base::JSON_PARSE_RFC);
   if (!state || !state->is_dict())
     return;
+  if (index >= 3 && action != "sync")
+    RefreshSettings();
+  if (const auto* effect = state->GetDict().FindString("effect")) {
+    ApplyEffect(*effect);
+    if (!active_ || active_->IsLoading())
+      return;
+  }
   bool night =
       state->GetDict()
-          .FindBoolByDottedPath(index == 3 ? "settings.dark_mode" : "dark")
+          .FindBoolByDottedPath(index >= 3 ? "settings.dark_mode" : "dark")
           .value_or(false);
   if (night != dark_)
     ToggleTheme(night);
@@ -544,12 +704,15 @@ void Window::ToggleTheme(bool night) {
 }
 void Window::Select(Page* page) {
   if (active_ != page) {
+    EndSearch();
     Dismiss();
     access_->SetGrant(nullptr);
     granted_ = {};
   }
   active_ = page;
+  Observe(page);
   web_->SetWebContents(page);
+
   field_->SetText((page->GetVisibleURL() == home_url_ ||
                    page->GetVisibleURL().IsAboutBlank())
                       ? std::u16string()
@@ -579,6 +742,8 @@ void Window::Sync() {
     std::u16string name = t.page->GetTitle().substr(0, 22);
     if (name.empty() || t.page->GetVisibleURL().IsAboutBlank())
       name = u"Новая";
+    if (static_cast<size_t>(&t - tabs_.data()) < pins_)
+      name = u"◆ " + name;
     t.label->SetText(name);
     t.label->GetViewAccessibility().SetName(
         (t.page.get() == active_ ? u"●  " : u"") + name);
@@ -637,16 +802,80 @@ bool Window::CanHandleAccelerators() const {
   return active_ != nullptr;
 }
 bool Window::AcceleratorPressed(const ui::Accelerator& accelerator) {
+  auto key = accelerator.key_code();
+  if (key >= ui::VKEY_1 && key <= ui::VKEY_9) {
+    size_t i = key == ui::VKEY_9 ? tabs_.size() - 1
+                                 : static_cast<size_t>(key - ui::VKEY_1);
+    if (i < tabs_.size())
+      Pick(tabs_[i].id);
+    return true;
+  }
   switch (accelerator.key_code()) {
+    case ui::VKEY_F:
+      if (accelerator.IsAltDown())
+        OpenMenu();
+      else
+        ShowFind();
+      break;
+    case ui::VKEY_C:
+      MenuAction(151);
+      break;
+    case ui::VKEY_O:
+      ShowPage(1);
+      break;
+    case ui::VKEY_N:
+      MenuAction(144);
+      break;
+    case ui::VKEY_K:
+      Command(kDuplicate);
+      break;
+    case ui::VKEY_M:
+      MenuAction(139);
+      break;
+    case ui::VKEY_H:
+      ShowPage(2);
+      break;
+    case ui::VKEY_D:
+      ToggleBookmark();
+      break;
+    case ui::VKEY_J:
+      Downloads();
+      break;
+    case ui::VKEY_OEM_PLUS:
+    case ui::VKEY_ADD:
+      UpdateZoom(1);
+      break;
+    case ui::VKEY_OEM_MINUS:
+    case ui::VKEY_SUBTRACT:
+      UpdateZoom(-1);
+      break;
+    case ui::VKEY_0:
+      UpdateZoom(0);
+      break;
+    case ui::VKEY_ESCAPE:
+      if (find_row_->GetVisible())
+        EndSearch();
+      else if (prompt_->GetVisible() || profile_row_->GetVisible())
+        Dismiss();
+      else if (active_->IsLoading())
+        active_->Stop();
+      else
+        return false;
+      break;
     case ui::VKEY_T:
       Command(accelerator.IsShiftDown() ? kReopen : kOpen);
       break;
     case ui::VKEY_W:
       CloseTab();
       break;
+    case ui::VKEY_F5:
     case ui::VKEY_R:
-      Reload();
+      if (accelerator.IsShiftDown())
+        MenuAction(148);
+      else
+        Reload();
       break;
+    case ui::VKEY_F6:
     case ui::VKEY_L:
       field_->RequestFocus();
       field_->SelectAll(false);
@@ -679,10 +908,24 @@ void Window::Go() {
   Command(kGo, 0, base::UTF16ToUTF8(field_->GetText()));
 }
 bool Window::HandleKeyEvent(views::Textfield* source, const ui::KeyEvent& key) {
+  if (source == field_ && key.type() == ui::EventType::kKeyPressed &&
+      key.key_code() == ui::VKEY_DOWN && !key.IsAltDown() &&
+      !key.IsControlDown() && !key.IsShiftDown() &&
+      !field_->GetText().empty()) {
+    auto text = base::UTF16ToUTF8(field_->GetText());
+    auto suggestion = ReadPanel(22, text);
+    if (!suggestion.empty() && suggestion.starts_with(text)) {
+      field_->SetText(base::UTF8ToUTF16(suggestion));
+      return true;
+    }
+  }
   if (key.type() != ui::EventType::kKeyPressed ||
       key.key_code() != ui::VKEY_RETURN)
     return false;
-  Go();
+  if (source == query_)
+    SearchPage(!key.IsShiftDown());
+  else
+    Go();
   return true;
 }
 void Window::Dismiss() {
@@ -797,35 +1040,387 @@ void Window::Approve() {
   granted_ = grant ? frame->GetWeakDocumentPtr() : content::WeakDocumentPtr();
   access_->SetGrant(grant ? frame : nullptr);
 }
-void Window::Downloads() {
-  Dismiss();
-  content::DownloadManager::DownloadVector items;
-  context_->GetDownloadManager()->GetAllDownloads(&items);
-  std::u16string text = u"Нет загрузок в этом сеансе";
-  if (!items.empty()) {
-    auto* last = std::ranges::max_element(items, {}, [](const auto& d) {
-                   return d->GetId();
-                 })->get();
-    switch (last->GetState()) {
-      case download::DownloadItem::COMPLETE:
-        text = u"Сохранено в «Загрузки»";
-        break;
-      case download::DownloadItem::IN_PROGRESS:
-        text = u"Загружается";
-        break;
-      case download::DownloadItem::CANCELLED:
-        text = u"Отменено";
-        break;
-      default:
-        text = u"Загрузка прервана";
-        break;
+void Window::OpenMenu() {
+  Popup(false);
+}
+void Window::TabList() {
+  Popup(true);
+}
+void Window::Popup(bool list) {
+  if (menu_open_ || !active_)
+    return;
+  auto anchor = (list ? list_button_ : menu_button_)->GetBoundsInScreen();
+  auto hwnd = views::HWNDForWidget(widget_.get());
+  const auto dpi = ::GetDpiForWindow(hwnd);
+  RECT bounds;
+  if (!dpi || !::GetWindowRect(hwnd, &bounds))
+    return;
+  auto window = widget_->GetWindowBoundsInScreen();
+  POINT pos{bounds.left + ::MulDiv(anchor.right() - window.x(), dpi, 96),
+            bounds.top + ::MulDiv(anchor.bottom() - window.y(), dpi, 96)};
+  base::DictValue info;
+  info.Set("x", static_cast<int>(pos.x));
+  info.Set("y", static_cast<int>(pos.y) + 8);
+  info.Set("muted", active_->IsAudioMuted());
+  base::ListValue names;
+  for (size_t i = 0; i < tabs_.size(); i++) {
+    if (tabs_[i].page.get() == active_) {
+      info.Set("active", static_cast<int>(i));
+      info.Set("pin", i < pins_);
     }
-    text += u" · " + last->GetTargetFilePath().BaseName().AsUTF16Unsafe();
+    names.Append(base::UTF16ToUTF8(tabs_[i].page->GetTitle().substr(0, 55)));
   }
+  info.Set("tabs", std::move(names));
+  auto json = base::WriteJson(info);
+  Message msg{reinterpret_cast<uintptr_t>(hwnd), list ? 1u : 0u, 0, 0, {}};
+  if (!json || json->size() > msg.text.size())
+    return;
+  msg.size = static_cast<uint32_t>(json->size());
+  std::ranges::copy(*json, msg.text.begin());
+  auto doc = active_->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  menu_open_ = true;
+  auto command = popup_(&msg);
+  menu_open_ = false;
+  if (active_ &&
+      doc.AsRenderFrameHostIfValid() == active_->GetPrimaryMainFrame())
+    MenuAction(command);
+}
+void Window::CloseGroup(bool right) {
+  std::vector<uint64_t> ids;
+  bool seen = !right;
+  for (size_t i = 0; i < tabs_.size(); i++) {
+    if (tabs_[i].page.get() == active_)
+      seen = true;
+    else if (seen && i >= pins_)
+      ids.push_back(tabs_[i].id);
+  }
+  for (auto id : ids)
+    Command(kClose, id);
+}
+void Window::MenuAction(uint32_t command) {
+  if (!active_)
+    return;
+  if (command >= 200 && command - 200 < tabs_.size()) {
+    Pick(tabs_[command - 200].id);
+    return;
+  }
+  switch (command) {
+    case 104:
+      NewBlank();
+      break;
+    case 106:
+      CloseTab();
+      break;
+    case 113:
+      ShowPage(3);
+      break;
+    case 114:
+      Downloads();
+      break;
+    case 118:
+      Reopen();
+      break;
+    case 122:
+      Command(kDuplicate);
+      break;
+    case 126:
+      ToggleBookmark();
+      break;
+    case 127:
+      ShowPage(2);
+      break;
+    case 128:
+      ShowAccess();
+      break;
+    case 129:
+      ShowProfile();
+      break;
+    case 130:
+      ShowFind();
+      break;
+    case 135:
+      UpdateZoom(1);
+      break;
+    case 136:
+      UpdateZoom(-1);
+      break;
+    case 137:
+      UpdateZoom(0);
+      break;
+    case 139:
+      active_->SetAudioMuted(!active_->IsAudioMuted());
+      break;
+    case 141:
+      ShowPage(1);
+      break;
+    case 142:
+      Command(kPin);
+      break;
+    case 143:
+      Command(kMoveLeft);
+      break;
+    case 152:
+      Command(kMoveRight);
+      break;
+    case 144: {
+      base::CommandLine cmd(
+          base::CommandLine::ForCurrentProcess()->GetProgram());
+      cmd.AppendSwitch("private-session");
+      base::LaunchProcess(cmd, base::LaunchOptions());
+      break;
+    }
+    case 148:
+      active_->GetController().Reload(content::ReloadType::BYPASSING_CACHE,
+                                      true);
+      break;
+    case 149:
+      CloseGroup(true);
+      break;
+    case 150:
+      CloseGroup(false);
+      break;
+    case 151: {
+      const auto& url = active_->GetLastCommittedURL();
+      Message msg{
+          reinterpret_cast<uintptr_t>(views::HWNDForWidget(widget_.get())),
+          151,
+          0,
+          0,
+          {}};
+      if (url.SchemeIsHTTPOrHTTPS() && url.spec().size() <= msg.text.size()) {
+        msg.size = static_cast<uint32_t>(url.spec().size());
+        std::ranges::copy(url.spec(), msg.text.begin());
+        popup_(&msg);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+void Window::UpdateZoom(int delta) {
+  double current = content::HostZoomMap::GetZoomLevel(active_);
+  content::HostZoomMap::SetZoomLevel(
+      active_, delta ? std::clamp(current + delta, -6.0, 8.0) : 0.0);
+}
+void Window::ShowFind() {
+  find_row_->SetVisible(true);
+  query_->RequestFocus();
+  query_->SelectAll(false);
+}
+void Window::FindNext() {
+  SearchPage(true);
+}
+void Window::FindPrevious() {
+  SearchPage(false);
+}
+void Window::SearchPage(bool forward) {
+  if (!active_)
+    return;
+  std::u16string q(query_->GetText());
+  if (q.empty())
+    return;
+  auto options = blink::mojom::FindOptions::New();
+  options->forward = forward;
+  options->new_session = q != last_query_;
+  last_query_ = q;
+  active_->Find(q, std::move(options), true, [this](int id) { find_id_ = id; });
+}
+void Window::DidReceiveFindReply(int id,
+                                 int count,
+                                 const gfx::Rect&,
+                                 int ordinal,
+                                 bool) {
+  if (matches_ && id == find_id_)
+    matches_->SetText(base::UTF8ToUTF16(std::to_string(std::max(0, ordinal)) +
+                                        " / " +
+                                        std::to_string(std::max(0, count))));
+}
+void Window::EndSearch() {
+  if (!find_row_ || !find_row_->GetVisible())
+    return;
+  if (active_)
+    active_->StopFinding(content::STOP_FIND_ACTION_CLEAR_SELECTION);
+  find_row_->SetVisible(false);
+  matches_->SetText(u"");
+  last_query_.clear();
+  find_id_ = -1;
+  if (web_)
+    web_->RequestFocus();
+}
+void Window::RefreshSettings() {
+  auto config = base::JSONReader::Read(ReadPanel(15, ""), base::JSON_PARSE_RFC);
+  if (!config || !config->is_dict())
+    return;
+  const auto& d = config->GetDict();
+  private_ = d.FindBool("private").value_or(false);
+  https_only_ = d.FindBool("https").value_or(true);
+  restore_ = d.FindBool("restore").value_or(false) && !private_;
+  if (!restore_)
+    last_session_.clear();
+  folder_ = base::FilePath();
+  if (d.FindBool("allow").value_or(false)) {
+    if (auto* path = d.FindString("path"))
+      folder_ = base::FilePath::FromUTF8Unsafe(*path).NormalizePathSeparators();
+  }
+  if (!widget_)
+    dark_ = d.FindBool("dark").value_or(false);
+}
+bool Window::CanNavigate(const GURL& url) const {
+  if (!url.SchemeIsHTTPOrHTTPS())
+    return true;
+  return !(url.has_username() || url.has_password() ||
+           (https_only_ && url.SchemeIs("http") &&
+            url.host() != "127.0.0.1")) &&
+         ReadPanel(21, url.spec()) == "ok";
+}
+base::FilePath Window::DownloadDirectory() const {
+  return folder_;
+}
+void Window::SaveSession() {
+  if (!restore_ || restoring_ || !active_)
+    return;
+  base::ListValue urls;
+  int index = 0;
+  for (const auto& t : tabs_) {
+    if (t.page.get() == active_)
+      index = static_cast<int>(urls.size());
+    const auto& url = t.page->GetLastCommittedURL();
+    urls.Append(url.SchemeIs("https") && url.spec().size() <= 8192 ? url.spec()
+                                                                   : "");
+  }
+  base::DictValue state;
+  state.Set("tabs", std::move(urls));
+  state.Set("active", index);
+  state.Set("pins", static_cast<int>(pins_));
+  auto json = base::WriteJson(state);
+  if (json && *json != last_session_ && ReadPanel(17, *json) == "ok")
+    last_session_ = *json;
+}
+void Window::RestoreSession() {
+  restoring_ = true;
+  Command(kInit);
+  auto state = base::JSONReader::Read(ReadPanel(16, ""), base::JSON_PARSE_RFC);
+  if (state && state->is_dict()) {
+    auto* urls = state->GetDict().FindList("tabs");
+    if (urls && !urls->empty()) {
+      for (size_t i = 0; i < urls->size() && i < 12; i++) {
+        if (i)
+          Command(kOpen);
+        const auto& row = (*urls)[i];
+        if (row.is_string() && !row.GetString().empty())
+          Command(kGo, 0, row.GetString());
+      }
+      size_t count = state->GetDict().FindInt("pins").value_or(0);
+      for (size_t i = 0; i < count && i < tabs_.size(); i++)
+        Command(kPin, tabs_[i].id);
+      size_t index = state->GetDict().FindInt("active").value_or(0);
+      if (index < tabs_.size())
+        Pick(tabs_[index].id);
+    }
+  }
+  restoring_ = false;
+}
+void Window::ToggleBookmark() {
+  if (!active_ || active_->IsLoading())
+    return;
+  const auto& url = active_->GetLastCommittedURL();
+  if (!url.SchemeIsHTTPOrHTTPS() ||
+      active_->GetPrimaryMainFrame()->IsErrorDocument())
+    return;
+  base::DictValue data;
+  data.Set("title", base::UTF16ToUTF8(active_->GetTitle().substr(0, 80)));
+  data.Set("url", url.spec());
+  auto result = ReadPanel(18, base::WriteJson(data).value_or(""));
+  Dismiss();
   shown_ = active_->GetPrimaryMainFrame()->GetWeakDocumentPtr();
-  prompt_text_->SetText(text);
+  prompt_text_->SetText(result == "added" ? u"Страница добавлена в закладки"
+                        : result == "removed"
+                            ? u"Закладка удалена"
+                            : u"Не удалось сохранить этот адрес");
   approve_->SetVisible(false);
   prompt_->SetVisible(true);
+}
+void Window::ApplyEffect(const std::string& effect) {
+  if (effect == "revoke") {
+    access_->SetGrant(nullptr);
+    granted_ = {};
+    return;
+  }
+  if (effect == "cookies" || effect == "cache") {
+    using R = content::BrowsingDataRemover;
+    context_->GetBrowsingDataRemover()->Remove(
+        base::Time(), base::Time::Max(),
+        effect == "cookies" ? R::DATA_TYPE_COOKIES : R::DATA_TYPE_CACHE,
+        R::ORIGIN_TYPE_UNPROTECTED_WEB);
+    return;
+  }
+  auto pos = effect.find(':');
+  if (pos == std::string::npos)
+    return;
+  auto cmd = effect.substr(0, pos);
+  auto arg = effect.substr(pos + 1);
+  if (cmd == "retry") {
+    if (GURL(arg).SchemeIs("https"))
+      Command(kGo, 0, arg);
+    return;
+  }
+  auto* item = context_->GetDownloadManager()->GetDownloadByGuid(arg);
+  if (!item || item->GetState() != download::DownloadItem::IN_PROGRESS)
+    return;
+  if (cmd == "cancel")
+    item->Cancel(true);
+  else if (cmd == "pause")
+    item->Pause();
+  else if (cmd == "resume" && item->IsPaused())
+    item->Resume(true);
+  TrackDownloads();
+}
+void Window::TrackDownloads() {
+  content::DownloadManager::DownloadVector items;
+  context_->GetDownloadManager()->GetAllDownloads(&items);
+  for (auto& ptr : items) {
+    auto* item = ptr.get();
+    const auto& file = item->GetTargetFilePath();
+    if (file.empty() || !item->GetURL().SchemeIsHTTPOrHTTPS())
+      continue;
+    auto& last = tracked_[item->GetGuid()];
+    if (last == "done")
+      continue;
+    base::DictValue row;
+    row.Set("guid", item->GetGuid());
+    row.Set("suggestedFilename", file.BaseName().AsUTF8Unsafe());
+    row.Set("url", item->GetURL().spec());
+    row.Set("totalBytes",
+            static_cast<double>(std::max<int64_t>(0, item->GetTotalBytes())));
+    row.Set("receivedBytes", static_cast<double>(item->GetReceivedBytes()));
+    row.Set("paused", item->IsPaused());
+    switch (item->GetState()) {
+      case download::DownloadItem::COMPLETE:
+        row.Set("filePath", file.AsUTF8Unsafe());
+        row.Set("state", "completed");
+        break;
+      case download::DownloadItem::CANCELLED:
+        row.Set("state", "canceled");
+        break;
+      case download::DownloadItem::IN_PROGRESS:
+        row.Set("state", "inProgress");
+        break;
+      default:
+        LOG(WARNING) << "Cirrio download interrupted "
+                     << static_cast<int>(item->GetLastReason());
+        row.Set("state", "interrupted");
+        row.Set("reason", "write");
+    }
+    auto data = base::WriteJson(row);
+    if (data && last != *data && ReadPanel(19, *data) == "ok")
+      last = item->GetState() == download::DownloadItem::IN_PROGRESS ? *data
+                                                                     : "done";
+  }
+}
+void Window::Downloads() {
+  TrackDownloads();
+  ShowPage(4);
 }
 void Window::AskDownload(Page* page,
                          const GURL& url,

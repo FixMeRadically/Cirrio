@@ -1,7 +1,34 @@
 param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_native.exe',
-      [switch]$Extended)
+      [switch]$Extended,
+      [ValidateRange(0,100)][int]$Switches = 0,
+      [ValidateRange(0,100)][int]$HomeSwitches = 0)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CirrioTestWindow {
+    delegate bool Callback(IntPtr window, IntPtr context);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr context);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [DllImport("user32.dll")] static extern int GetWindowTextW(IntPtr window, [MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder text, int length);
+    public static IntPtr Find(int pid) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((window, ignored) => {
+            int owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != pid) return true;
+            var title = new System.Text.StringBuilder(100);
+            GetWindowTextW(window, title, title.Capacity);
+            if (title.ToString() != "Cirrio Native") return true;
+            result = window;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+}
+'@
 & "$PSScriptRoot\core-sandbox.ps1" -TokenHelperOnly
 $dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "cirrio-native-$([guid]::NewGuid())")
 $proc = $server = $null
@@ -12,7 +39,8 @@ function Wait-Native([scriptblock]$check, [string]$reason) {
         if (& $check) { return }
         Start-Sleep -Milliseconds 120
     } while ([DateTime]::UtcNow -lt $end)
-    if ($ui) { Get-Controls Button | ForEach-Object { Write-Host $_.Current.Name } }
+    if (!$ui) { Write-Host "Main handle $($proc.MainWindowHandle). Process $($proc.Id)" }
+    if ($ui) { Write-Host "Window bounds $($ui.Current.BoundingRectangle)"; Get-Controls Button | ForEach-Object { Write-Host $_.Current.Name } }
     throw "Timeout waiting for $reason"
 }
 function Get-Controls([string]$kind) {
@@ -23,7 +51,7 @@ function Get-Controls([string]$kind) {
     # root on a transient UIA failure while the old document is detaching.
     for ($i=0; $i -lt 6; $i++) {
         try {
-            $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
             return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
         } catch {
             if ($proc.HasExited -or $i -eq 5) { throw }
@@ -32,14 +60,25 @@ function Get-Controls([string]$kind) {
     }
 }
 function Invoke-Control([string]$label) {
-    $button = Get-Controls Button | Where-Object { $_.Current.Name -ceq $label } | Select-Object -First 1
-    if (!$button -or !$button.Current.IsEnabled) { throw "Button missing or disabled: $label" }
+    Write-Verbose "$(Get-Date -Format HHmmss.fff) $label"
+    # WebUI may be between accessibility trees just after a committed edit.
+    # Wait for the target before invoking it, never repeat a destructive click.
+    $target = [ref]([object]$null)
+    Wait-Native {
+        $target.Value = Get-Controls Button | Where-Object { $_.Current.Name -ceq $label -and $_.Current.IsEnabled } | Select-Object -First 1
+        $null -ne $target.Value
+    } "enabled button $label"
+    $button = $target.Value
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 180
 }
 function Open-Page([string]$path) {
+    # Resolve the toolbar before entering the address. A background window
+    # receives navigation events while UI Automation walks the document.
+    $go = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Перейти' } | Select-Object -First 1
     $address.SetValue("$origin/$path")
-    Invoke-Control 'Перейти'
+    $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 180
 }
 function Request-Download {
     # Publish a complete command. The fixture consumes the file on first read.
@@ -80,6 +119,7 @@ try {
     $start.WorkingDirectory = Split-Path $start.FileName
     $start.UseShellExecute = $false
     $start.EnvironmentVariables['LOCALAPPDATA'] = $dir.FullName
+    $start.EnvironmentVariables['CIRRIO_SHOW_INACTIVE'] = '1'
     $start.RedirectStandardError = $true
     $start.Arguments = '--unexpected-user-switch'
     $proc = [Diagnostics.Process]::Start($start)
@@ -87,26 +127,50 @@ try {
     $start.Arguments = ''
     $proc = [Diagnostics.Process]::Start($start)
     $err = $proc.StandardError.ReadToEndAsync()
-    Wait-Native { $proc.Refresh(); $proc.MainWindowTitle -eq 'Cirrio Native' } 'window'
-    $ui = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+    Wait-Native { [CirrioTestWindow]::Find($proc.Id) -ne [IntPtr]::Zero } 'window'
+    $hwnd = [CirrioTestWindow]::Find($proc.Id)
+    # Keep only our disposable test window visible. Occluded tabs have different
+    # media and permission behaviour, and may not receive accessibility invokes.
+    if (![CirrioTestWindow]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x13)) { throw 'Cannot show test browser' }
+    $ui = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
     $address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    for ($i=0; $i -lt $HomeSwitches; $i++) {
+        Wait-Native { (Get-Controls Button).Current.Name -match 'YouTube' } 'home icons'
+        Open-Page one
+        Wait-Page First one
+        Invoke-Control 'Главная'
+        $sinceClick = [Diagnostics.Stopwatch]::StartNew()
+        Wait-Native {
+            $names = (Get-Controls Button).Current.Name
+            if ($names -ccontains '●  Новая вкладка' -and !$address.Current.Value) { return $true }
+            # UIA may miss an invoke in a background HWND. Retry only when
+            # both the address and the active title still show the fixture.
+            if ($sinceClick.ElapsedMilliseconds -gt 2000 -and
+                $names -ccontains '●  First' -and $address.Current.Value -ceq "$origin/one") {
+                Write-Warning 'Retrying unacknowledged Home invoke'
+                Invoke-Control 'Главная'
+                $sinceClick.Restart()
+            }
+            return $false
+        } 'return to home'
+    }
     if ($Extended) {
         Wait-Native { (Get-Controls Button).Current.Name -match 'YouTube' } 'built-in shortcuts'
-        $layout = Join-Path $dir.FullName 'CirrioNative\Preview\layout-v1.json'
+        $layout = Join-Path $dir.FullName 'CirrioNative\Preview\settings.json'
         Invoke-Control 'Сменить тему'
-        Wait-Native { (Test-Path -LiteralPath $layout) -and (Get-Content $layout -Raw | ConvertFrom-Json).settings.dark_mode } 'dark mode persisted'
+        Wait-Native { (Test-Path -LiteralPath $layout) -and (Get-Content $layout -Raw | ConvertFrom-Json).dark_mode } 'dark mode persisted'
         Invoke-Control 'Сменить тему'
-        Wait-Native { !(Get-Content $layout -Raw | ConvertFrom-Json).settings.dark_mode } 'light mode restored'
+        Wait-Native { !(Get-Content $layout -Raw | ConvertFrom-Json).dark_mode } 'light mode restored'
         Open-Editor
         Invoke-Control 'Убрать'
         Invoke-Control 'Готово'
-        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).settings.board.Count -eq 3 } 'edited grid'
+        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).board.Count -eq 3 } 'edited grid'
         Open-Editor
         Invoke-Control 'Сбросить'
         Invoke-Control 'Готово'
-        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).settings.board.Count -eq 0 } 'default grid'
+        Wait-Native { (Get-Content $layout -Raw | ConvertFrom-Json).board.Count -eq 0 } 'default grid'
         'Appearance and grid passed'
         Invoke-Control 'Настройки'
         Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Настройки' } 'Cirrio settings'
@@ -183,21 +247,43 @@ try {
         $caption = (Get-Controls Text).Current.Name | Where-Object { $_ -match ' · Загрузки / Cirrio-' } | Select-Object -First 1
         if ($caption -notmatch ' / (Cirrio-[a-f0-9-]{36}\.txt)$') { throw 'Unexpected download name' }
         $name = $Matches[1]
-        $folder = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
+        $folder = Join-Path $dir.FullName 'CirrioNative\Preview\Downloads'
         $file = Join-Path $folder $name
         if (Test-Path -LiteralPath $file) { throw 'Download written before confirmation' }
         Invoke-Control 'Сохранить'
-        Wait-Native { Test-Path -LiteralPath $file } 'confirmed download'
+        try { Wait-Native { Test-Path -LiteralPath $file } 'confirmed download' }
+        catch {
+            $journal = Join-Path $dir.FullName 'CirrioNative\Preview\downloads.json'
+            if (Test-Path -LiteralPath $journal) {
+                (Get-Content $journal -Raw | ConvertFrom-Json) | Select-Object name,state,reason,received,total | Format-Table | Out-String | Write-Host
+            }
+            throw
+        }
         if ((Get-Content -Raw -LiteralPath $file) -cne 'Cirrio download check') { throw 'Wrong download content' }
         Remove-Item -LiteralPath $file
         Invoke-Control 'Загрузки'
-        Wait-Native { (Get-Controls Text).Current.Name -like "Сохранено*$name" } 'download status'
-        Invoke-Control 'Отмена'
+        Wait-Native { (Get-Controls Button).Current.Name -contains 'Показать в папке' } 'download status'
+        Wait-Native { (Get-Controls Text).Current.Name -contains $name } 'download name'
+        Invoke-Control 'Скрыть'
+        Wait-Native { (Get-Controls Text).Current.Name -contains 'Загрузок пока нет' } 'dismissed entry'
         'Confirmed download and status passed'
         & ffmpeg.exe -loglevel error -f lavfi -i 'testsrc2=size=160x90:rate=12' -t 2 -an -c:v libvpx-vp9 "$dir/clip.webm"
         if ($LASTEXITCODE) { throw 'Local VP9 fixture failed' }
         Open-Page video
         Wait-Page Decoded video
+        if ($Switches) {
+            Invoke-Control 'Новая вкладка'
+            Open-Page one
+            Wait-Page First one
+            for ($n=0; $n -lt $Switches; $n++) {
+                Invoke-Control 'Decoded'
+                Wait-Page Decoded video
+                Invoke-Control 'First'
+                Wait-Page First one
+            }
+            Invoke-Control 'Закрыть'
+            Wait-Page Decoded video
+        }
     }
     $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)")
     if ($children.CommandLine -match '--(no-sandbox|disable-gpu-sandbox|disable-web-security|disable-site-isolation-trials|ignore-certificate-errors|remote-debugging-(port|pipe)|single-process)(\s|=|$)') { throw 'Unsafe flags' }
@@ -217,6 +303,14 @@ try {
     foreach ($child in $tracked) {
         if (!$child.WaitForExit(4000)) { throw "Child still running after close: $($child.Id)" }
     }
+    if (!$err.Wait(3000)) {throw 'Native diagnostics pipe still open'}
+    $gpuErrors = @($err.Result -split "\n" | Where-Object { $_ -match "SharedImageManager::ProduceSkia" })
+    if ($gpuErrors.Count) {
+        $gpuErrors | ForEach-Object { $_.Substring(6,6) } | Group-Object | Format-Table Name,Count | Out-String | Write-Host
+    }
+    if ($err.Result -match 'SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly|GPU process isn.t usable|StackChildLayerRelativeTo called with unmanaged layer') {
+        throw 'GPU failure while rendering the native browser'
+    }
     'Native Chromium smoke passed'
 } finally {
     if ($proc -and !$proc.HasExited) {
@@ -228,8 +322,12 @@ try {
     foreach ($name in 'events','port','action','pending','clip.webm') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
     if (Test-Path -LiteralPath $preview) {
-        foreach ($name in 'layout.lock','layout-v1.json') {
+        foreach ($name in 'layout.lock','layout-v1.json','settings.json','history.json','favorites.json','downloads.json','tabs.json','Cirrio\CoreProfile\threats.txt') {
             Remove-Item -LiteralPath (Join-Path $preview $name) -Force -ErrorAction SilentlyContinue
+        }
+        foreach($sub in 'Downloads','Cirrio\CoreProfile','Cirrio') {
+            $part = Join-Path $preview $sub
+            if (Test-Path -LiteralPath $part) { [IO.Directory]::Delete($part) }
         }
         [IO.Directory]::Delete($preview)
         [IO.Directory]::Delete((Join-Path $dir.FullName 'CirrioNative'))

@@ -14,6 +14,41 @@ use std::{
 use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use zeroize::Zeroizing;
 type Sites = BTreeMap<String, (bool, Vec<u8>)>;
+pub(crate) fn origins(root: &Path) -> Vec<String> {
+    load(&root.join("sites-v1.json"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, (_, data))| !data.is_empty())
+        .map(|(key, _)| key)
+        .collect()
+}
+pub(crate) fn forget(root: &Path, site: &str) -> Result<(), &'static str> {
+    origin(site).ok_or("Неверный сайт")?;
+    remove(root, Some(site))
+}
+pub(crate) fn forget_all(root: &Path) -> Result<(), &'static str> {
+    remove(root, None)
+}
+fn remove(root: &Path, site: Option<&str>) -> Result<(), &'static str> {
+    let error = "Хранилище недоступно";
+    let lock = File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(root.join("profile.lock"))
+        .map_err(|_| error)?;
+    lock.try_lock().map_err(|_| error)?;
+    let path = root.join("sites-v1.json");
+    let mut sites = load(&path).ok_or(error)?;
+    sites.retain(|key, (marked, cipher)| {
+        if site.is_none_or(|s| s == key) {
+            cipher.clear()
+        }
+        *marked || !cipher.is_empty()
+    });
+    store(&path, &sites).ok_or(error)
+}
 
 fn origin(input: &str) -> Option<String> {
     let u = web(input)?;
@@ -118,6 +153,9 @@ fn apply(root: &Path, m: &mut Message) -> Option<()> {
 /// can supply its HWND. Contents returned to Chromium never include secrets.
 #[no_mangle]
 pub unsafe extern "C" fn cirrio_profile_v1(ptr: *mut Message) -> bool {
+    if crate::core_host::private_window() {
+        return false;
+    }
     let Some(m) = ptr.as_mut() else {
         return false;
     };
