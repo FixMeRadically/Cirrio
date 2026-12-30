@@ -10,7 +10,7 @@ async function make() {
   })
   try {
     const page = await browser.newPage()
-    const logo = fs.readFileSync('engine/native/mark.svg', 'utf8')
+    const logo = fs.readFileSync('ui/cirrio-c7.png').toString('base64')
     const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
     const header = Buffer.alloc(6 + sizes.length * 16)
     header.writeUInt16LE(1, 2)
@@ -20,7 +20,7 @@ async function make() {
     for (const [index, size] of sizes.entries()) {
       const png = Buffer.from(await page.evaluate(async (logo, size) => {
         const image = new Image()
-        image.src = 'data:image/svg+xml;base64,' + btoa(logo)
+        image.src = 'data:image/png;base64,' + logo
         await image.decode()
         const canvas = document.createElement('canvas')
         canvas.width = canvas.height = size
@@ -48,7 +48,7 @@ async function make() {
           canvas.width = w
           canvas.height = h
           const image = new Image()
-          image.src = 'data:image/svg+xml;base64,' + btoa(logo)
+          image.src = 'data:image/png;base64,' + logo
           await image.decode()
           const gradient = g.createLinearGradient(0, 0, w, h)
           gradient.addColorStop(0, '#fbfdff')
