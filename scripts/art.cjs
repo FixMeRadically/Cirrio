@@ -10,14 +10,33 @@ async function make() {
   })
   try {
     const page = await browser.newPage()
-    const logo = fs
-      .readFileSync('ui/index.html', 'utf8')
-      .match(/<svg[\s\S]+?<\/svg\s*>/)[0]
-      .replaceAll('currentColor', '#162138')
-      .replace(
-        '<svg',
-        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"',
-      )
+    const logo = fs.readFileSync('engine/native/mark.svg', 'utf8')
+    const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
+    const header = Buffer.alloc(6 + sizes.length * 16)
+    header.writeUInt16LE(1, 2)
+    header.writeUInt16LE(sizes.length, 4)
+    const images = [header]
+    let offset = header.length
+    for (const [index, size] of sizes.entries()) {
+      const png = Buffer.from(await page.evaluate(async (logo, size) => {
+        const image = new Image()
+        image.src = 'data:image/svg+xml;base64,' + btoa(logo)
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = size
+        canvas.getContext('2d').drawImage(image, 0, 0, size, size)
+        return canvas.toDataURL().split(',')[1]
+      }, logo, size), 'base64')
+      const at = 6 + index * 16
+      header[at] = header[at + 1] = size % 256
+      header.writeUInt16LE(1, at + 4)
+      header.writeUInt16LE(32, at + 6)
+      header.writeUInt32LE(png.length, at + 8)
+      header.writeUInt32LE(offset, at + 12)
+      offset += png.length
+      images.push(png)
+    }
+    fs.writeFileSync('engine/native/cirrio.ico', Buffer.concat(images))
     for (const [name, w, h] of [
       ['panel', 656, 1256],
       ['banner', 600, 228],

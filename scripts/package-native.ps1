@@ -19,7 +19,7 @@ if ((Get-Content "$out/cirrio-patch.sha256" -Raw).Trim() -cne $patchHash) { thro
 foreach($file in $payload) {
     $hashes[$file]=(Get-FileHash -LiteralPath "$out\$file").Hash
 }
-foreach($file in 'window.cc','window.h','main.cc','BUILD.gn') {
+foreach($file in 'window.cc','window.h','main.cc','BUILD.gn','cirrio.rc','cirrio.ico') {
     if ((Get-FileHash "$src\cirrio\$file").Hash -ne (Get-FileHash "$PSScriptRoot\..\engine\native\$file").Hash) {
         throw 'Rebuild the native target before packing'
     }

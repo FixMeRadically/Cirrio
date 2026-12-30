@@ -20,6 +20,7 @@ class BoxLayoutView;
 }  // namespace views
 
 namespace cirrio {
+class SiteIcon;
 class Access {
  public:
   virtual bool IsGranted(content::RenderFrameHost*) const = 0;
@@ -130,6 +131,7 @@ class Window final : public views::TextfieldController,
     raw_ptr<views::LabelButton> label;
     raw_ptr<views::BoxLayoutView> group;
     raw_ptr<views::LabelButton> close;
+    std::unique_ptr<SiteIcon> icons;
     int style = -1;
   };
   base::ScopedNativeLibrary library_;

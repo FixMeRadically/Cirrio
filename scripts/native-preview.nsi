@@ -8,8 +8,8 @@ Caption "Cirrio    /    ${VERSION}    ·    Native Preview"
 BrandingText "Cirrio    ·    ${VERSION}    /    Chromium ${ENGINE}    /    x64"
 ShowInstDetails nevershow
 SetCompressor zlib
-!define MUI_ICON "..\ui\icon.ico"
-!define MUI_UNICON "..\ui\icon.ico"
+!define MUI_ICON "..\engine\native\cirrio.ico"
+!define MUI_UNICON "..\engine\native\cirrio.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "panel.bmp"
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT

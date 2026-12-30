@@ -42,7 +42,7 @@ try {
         New-Item cirrio\.cirrio-source -ItemType File | Out-Null
     }
     if (!(Test-Path cirrio\.cirrio-source -PathType Leaf)) { throw 'Foreign cirrio directory' }
-    foreach ($file in 'main.cc','window.cc','window.h','BUILD.gn') {
+    foreach ($file in 'main.cc','window.cc','window.h','BUILD.gn','cirrio.rc','cirrio.ico') {
         $path = "$PSScriptRoot/../engine/native/$file"
         if (!(Test-Path "cirrio/$file") -or (Get-FileHash $path).Hash -ne (Get-FileHash "cirrio/$file").Hash) {
             Copy-Item -LiteralPath $path -Destination cirrio -Force

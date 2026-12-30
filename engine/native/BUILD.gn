@@ -49,6 +49,7 @@ foreach(app,
       "main.cc",
       "window.cc",
       "window.h",
+      "cirrio.rc",
     ]
     deps = [
       ":cirrio_resources",

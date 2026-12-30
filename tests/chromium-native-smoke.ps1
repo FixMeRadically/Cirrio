@@ -2,6 +2,7 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$Extended,
       [switch]$SecurityOnly,
       [switch]$LifecycleOnly,
+      [switch]$FrameOnly,
       [switch]$AuthnOnly,
       [switch]$PrivateSession,
       [ValidateRange(0,100)][int]$Switches = 0,
@@ -13,6 +14,8 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class CirrioTestWindow {
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint options);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
     delegate bool Callback(IntPtr window, IntPtr context);
     [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr context);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
@@ -25,7 +28,7 @@ public static class CirrioTestWindow {
             if (owner != pid) return true;
             var title = new System.Text.StringBuilder(100);
             GetWindowTextW(window, title, title.Capacity);
-            if (title.ToString() != "Cirrio Native") return true;
+            if (title.ToString() != "Cirrio") return true;
             result = window;
             return false;
         }, IntPtr.Zero);
@@ -207,6 +210,44 @@ try {
         if (!(Test-Path -LiteralPath "$dir\verified")) { throw 'Missing server verification' }
         Stop-PreviewSession
         'Virtual Windows WebAuthn registration and signed assertion passed'
+        return
+    }
+    if ($FrameOnly) {
+        Add-Type -AssemblyName System.Drawing
+        function Save-Strip([string]$name) {
+            Start-Sleep -Milliseconds 650
+            $bmp = [Drawing.Bitmap]::new([int]$ui.Current.BoundingRectangle.Width,155)
+            $graphics = [Drawing.Graphics]::FromImage($bmp)
+            $dc = $graphics.GetHdc()
+            try { if (![CirrioTestWindow]::PrintWindow($hwnd,$dc,3)) {throw 'Frame capture failed'} }
+            finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+            try {
+                $bmp.Save("$PSScriptRoot\..\dist\native-$name.png")
+                if ($name -eq 'site') {
+                    $count=0
+                    for ($y=0;$y -lt 80;$y+=2) {
+                        for ($x=90;$x -lt 400;$x+=2) {
+                            $c=$bmp.GetPixel($x,$y)
+                            if ($c.R -gt 220 -and $c.G -lt 40 -and $c.B -gt 85 -and $c.B -lt 120) { $count++ }
+                        }
+                    }
+                    if ($count -lt 10) { throw 'Site icon not visible in tab' }
+                }
+            } finally { $bmp.Dispose() }
+        }
+        Save-Strip home
+        Invoke-Control 'Развернуть или восстановить'
+        Wait-Native { [CirrioTestWindow]::IsZoomed($hwnd) } 'maximize'
+        Save-Strip maximized
+        Invoke-Control 'Развернуть или восстановить'
+        Wait-Native { ![CirrioTestWindow]::IsZoomed($hwnd) } 'restore'
+        Open-Page one
+        Wait-Page First one
+        Wait-Native { Test-Path "$dir\tab-icon" } 'site favicon request'
+        if ((Get-Content "$dir\tab-icon" -Raw) -ne 'anonymous') {throw 'Cookie sent with icon'}
+        Save-Strip site
+        Stop-PreviewSession
+        'Window controls and tab icon passed'
         return
     }
     if ($LifecycleOnly) {

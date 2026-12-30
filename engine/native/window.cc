@@ -10,6 +10,7 @@
 #include "base/json/json_writer.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/path_service.h"
+#include "base/no_destructor.h"
 #include "base/process/launch.h"
 #include "base/strings/utf_string_conversions.h"
 #include "cc/paint/paint_flags.h"
@@ -51,6 +52,12 @@
 #include "ui/views/win/hwnd_util.h"
 
 #include "ui/views/background.h"
+#include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
+#include "ui/base/hit_test.h"
+#include "ui/base/models/image_model.h"
+#include "ui/gfx/image/image_skia_operations.h"
+#include "ui/gfx/win/icon_util.h"
+#include "ui/views/window/frame_view.h"
 
 namespace cirrio {
 namespace {
@@ -92,6 +99,118 @@ class PanelConfig final : public content::WebUIConfig {
   Action action_;
 };
 
+class CirrioFrame final : public views::FrameView {
+  METADATA_HEADER(CirrioFrame, views::FrameView)
+ public:
+  gfx::Rect GetBoundsForClientView() const override { return GetLocalBounds(); }
+  gfx::Size GetMinimumSize() const override { return gfx::Size(720, 420); }
+  int NonClientHitTest(const gfx::Point& point) override {
+    if (!GetLocalBounds().Contains(point))
+      return HTNOWHERE;
+    if (!GetWidget()->IsMaximized() && !GetWidget()->IsFullscreen()) {
+      int edge = GetHTComponentForFrame(point, gfx::Insets(5), 14, 14, true);
+      if (edge != HTNOWHERE)
+        return edge;
+    }
+    // Only the empty space in the strip is a caption. Keep the web page,
+    // every tab and all toolbar buttons in the client area.
+    auto* root = GetWidget()->GetContentsView();
+    if (!root || root->children().empty())
+      return HTCLIENT;
+    auto* row = root->children().front().get();
+    auto local = views::View::ConvertPointToTarget(this, row, point);
+    if (!row->GetLocalBounds().Contains(local))
+      return HTCLIENT;
+    for (views::View* child : row->children()) {
+      if (!child->GetVisible() || !child->bounds().Contains(local))
+        continue;
+      if (child != row->children().at(1))
+        return HTCLIENT;
+      auto pos = views::View::ConvertPointToTarget(row, child, local);
+      for (views::View* item : child->children())
+        if (item->GetVisible() && item->bounds().Contains(pos))
+          return HTCLIENT;
+    }
+    return HTCAPTION;
+  }
+};
+BEGIN_METADATA(CirrioFrame)
+END_METADATA
+
+ui::ImageModel Scaled(const SkBitmap& bmp, int size) {
+  if (bmp.drawsNothing())
+    return {};
+  return ui::ImageModel::FromImageSkia(gfx::ImageSkiaOperations::CreateResizedImage(
+      gfx::ImageSkia::CreateFrom1xBitmap(bmp), skia::ImageOperations::RESIZE_BEST,
+      gfx::Size(size, size)));
+}
+ui::ImageModel Mark(int size) {
+  static const base::NoDestructor<SkBitmap> image(IconUtil::CreateSkBitmapFromHICON(
+      static_cast<HICON>(::LoadImageW(GetModuleHandleW(nullptr),
+        MAKEINTRESOURCEW(101), IMAGE_ICON, 64, 64, LR_SHARED))));
+  return Scaled(*image, size);
+}
+
+}  // namespace
+
+// One observer per WebContents, including background tabs. Never ask a
+// third-party icon service or keep an icon after the page is replaced.
+class SiteIcon final : public content::WebContentsObserver {
+ public:
+  SiteIcon(content::WebContents* page, views::LabelButton* label, Window* owner)
+      : WebContentsObserver(page), label_(label), owner_(owner) {}
+ private:
+  void PrimaryPageChanged(content::Page&) override {
+    weak_.InvalidateWeakPtrs();
+    previous_ = GURL();
+    requests_ = 0;
+    label_->SetImageModel(views::Button::STATE_NORMAL,
+        web_contents()->GetLastCommittedURL().SchemeIs("chrome") ? Mark(18) : ui::ImageModel());
+    Update();
+  }
+  void DidUpdateFaviconURL(content::RenderFrameHost* frame,
+      const std::vector<blink::mojom::FaviconURLPtr>&,
+      blink::mojom::FaviconUpdateReason) override {
+    if (frame == web_contents()->GetPrimaryMainFrame())
+      Update();
+  }
+  void Update() {
+    const auto& page = web_contents()->GetLastCommittedURL();
+    if (!page.SchemeIsHTTPOrHTTPS() || requests_ >= 8)
+      return;
+    for (const auto& candidate : web_contents()->GetFaviconURLs()) {
+      const auto& url = candidate->icon_url;
+      if (candidate->icon_type != blink::mojom::FaviconIconType::kFavicon ||
+          !url.is_valid() || url.spec().size() > 65536 ||
+          !(url.SchemeIs("https") || (url.SchemeIs("http") && page.SchemeIs("http")) ||
+            (url.SchemeIs("data") && url.path().starts_with("image/"))))
+        continue;
+      if (url == previous_)
+        return;
+      if (!owner_->CanNavigate(url))
+        continue;
+      previous_ = url;
+      weak_.InvalidateWeakPtrs();
+      ++requests_;
+      web_contents()->DownloadImage(url, true, gfx::Size(32, 32), 64, false,
+          base::BindOnce(&SiteIcon::Ready, weak_.GetWeakPtr()));
+      return;
+    }
+  }
+  void Ready(int, int status, const GURL&, const std::vector<SkBitmap>& images,
+             const std::vector<gfx::Size>&) {
+    if (images.empty() || status >= 400)
+      return;
+    label_->SetImageModel(views::Button::STATE_NORMAL, Scaled(images.front(), 16));
+  }
+  raw_ptr<views::LabelButton> label_;
+  raw_ptr<Window> owner_;
+  GURL previous_;
+  int requests_ = 0;
+  base::WeakPtrFactory<SiteIcon> weak_{this};
+};
+
+namespace {
 class Tool final : public views::MdTextButton {
   METADATA_HEADER(Tool, views::MdTextButton)
  public:
@@ -268,8 +387,10 @@ Window::Window(content::BrowserContext* context,
   RefreshSettings();
   auto* brand =
       tool(tab_row_, u"Cirrio", private_ ? u"Приватно" : u"Cirrio", page(0));
-  brand->SetMinSize(gfx::Size(92, 38));
-  brand->SetMaxSize(gfx::Size(92, 38));
+  brand->SetImageModel(views::Button::STATE_NORMAL, Mark(24));
+  brand->SetImageLabelSpacing(6);
+  brand->SetMinSize(gfx::Size(private_ ? 118 : 100, 38));
+  brand->SetMaxSize(gfx::Size(private_ ? 118 : 100, 38));
   strip_ = tab_row_->AddChildView(std::make_unique<views::BoxLayoutView>());
   strip_->SetBetweenChildSpacing(6);
   tab_row_->SetFlexForView(strip_, 1);
@@ -277,6 +398,17 @@ Window::Window(content::BrowserContext* context,
   list_button_ =
       tool(tab_row_, u"Список вкладок", u"\ue70d", bind(&Window::TabList));
   tool(tab_row_, u"Вернуть", u"\ue7a7", bind(&Window::Reopen));
+  tool(tab_row_, u"Свернуть", u"\ue921", base::BindRepeating(
+      [](Window* w) { w->widget_->Minimize(); }, base::Unretained(this)));
+  tool(tab_row_, u"Развернуть или восстановить", u"\ue922", base::BindRepeating(
+      [](Window* w) {
+        if (w->widget_->IsMaximized())
+          w->widget_->Restore();
+        else
+          w->widget_->Maximize();
+      }, base::Unretained(this)));
+  tool(tab_row_, u"Закрыть окно", u"\ue8bb", base::BindRepeating(
+      [](Window* w) { w->widget_->Close(); }, base::Unretained(this)));
   back_ = tool(bar_, u"Назад", u"\ue72b", bind(&Window::Back));
   forward_ = tool(bar_, u"Вперёд", u"\ue72a", bind(&Window::Forward));
   tool(bar_, u"Обновить", u"\ue72c", bind(&Window::Reload));
@@ -337,7 +469,13 @@ Window::Window(content::BrowserContext* context,
   root->SetFlexForView(web_, 1);
   delegate_.SetContentsView(std::move(root));
   delegate_.SetHasWindowSizeControls(true);
-  delegate_.SetTitle(u"Cirrio Native");
+  delegate_.SetTitle(u"Cirrio");
+  delegate_.SetIcon(Mark(16));
+  delegate_.SetAppIcon(Mark(32));
+  delegate_.SetFrameViewFactory(base::BindRepeating(
+      [](views::Widget*) -> std::unique_ptr<views::FrameView> {
+        return std::make_unique<CirrioFrame>();
+      }));
   delegate_.RegisterWindowClosingCallback(
       base::BindOnce(&Window::Closing, base::Unretained(this)));
   widget_ = std::make_unique<views::Widget>();
@@ -348,6 +486,8 @@ Window::Window(content::BrowserContext* context,
       ::GetEnvironmentVariableW(L"CIRRIO_SHOW_INACTIVE", nullptr, 0) != 0;
   if (inactive)
     params.activatable = views::Widget::InitParams::Activatable::kNo;
+  params.remove_standard_frame = true;
+  widget_->set_frame_type(views::Widget::FrameType::kForceCustom);
   params.delegate = &delegate_;
   widget_->Init(std::move(params));
   auto* focus = widget_->GetFocusManager();
@@ -605,6 +745,7 @@ bool Window::LeaveNewTab(const GURL& target) {
   Retire(std::move(previous_home_));
   previous_home_ = std::move(it->page);
   it->page = std::move(replacement);
+  it->icons = std::make_unique<SiteIcon>(it->page.get(), it->label, this);
   it->page->GetController().LoadURL(target, content::Referrer(),
                                     ui::PAGE_TRANSITION_TYPED, {});
   Select(it->page.get());
@@ -644,14 +785,17 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   auto* label = group->AddChildView(std::make_unique<views::MdTextButton>(
       base::BindRepeating(&Window::Pick, base::Unretained(this), id),
       u"Новая"));
-  label->SetCustomPadding(gfx::Insets::VH(4, 4));
+  label->SetCustomPadding(gfx::Insets::VH(4, 9));
   label->SetMinSize(gfx::Size(12, 34));
   group->SetFlexForView(label, 1);
   auto* close = group->AddChildView(std::make_unique<Tool>(
       base::BindRepeating(&Window::Command, weak_.GetWeakPtr(), kClose, id,
                           std::string_view()),
       u"Закрыть", u"\ue711"));
-  tabs_.push_back({id, std::move(page), label, group, close});
+  label->SetImageLabelSpacing(7);
+  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  tabs_.push_back({id, std::move(page), label, group, close,
+                   std::make_unique<SiteIcon>(item, label, this)});
   item->GetController().LoadURL(target, content::Referrer(),
                                 ui::PAGE_TRANSITION_TYPED, {});
   Select(item);
@@ -771,10 +915,10 @@ void Window::ToggleTheme(bool night) {
         continue;
       auto* button = static_cast<Tool*>(child);
       const bool go = child == go_;
-      auto bg = go ? accent : (top ? (night ? 0xff373738 : 0xfff2f5fa) : color);
+      auto bg = go ? accent : (top ? (night ? 0xff303032 : 0xfff2f5fa) : color);
       button->SetBgColorOverride(bg);
       button->SetCornerRadius(tool_radius_);
-      button->SetStrokeColorOverride(outline_ ? accent : bg);
+      button->SetStrokeColorOverride(outline_ ? accent : top ? (night ? 0xff444446 : 0xfffcfdff) : bg);
       button->SetInk(go ? paper : ink);
     }
   }
@@ -787,7 +931,8 @@ void Window::ToggleTheme(bool night) {
   auto* plus = static_cast<Tool*>(plus_.get());
   plus->SetCornerRadius(tool_radius_);
   plus->SetInk(accent);
-  plus->SetBgColorOverride(night ? 0xff373738 : 0xfff2f5fa);
+  plus->SetStrokeColorOverride(outline_ ? accent : night ? 0xff444446 : 0xfffcfdff);
+  plus->SetBgColorOverride(night ? 0xff303032 : 0xfff2f5fa);
   plus->SetStrokeColorOverride(night ? 0xff434344 : 0xfff9fbff);
   Sync();
 }
@@ -1100,7 +1245,7 @@ void Window::ProfileAction(uint32_t op) {
       ::MessageBoxW(
           hwnd,
           (L"Удалить пароль для " + base::UTF8ToWide(site) + L"?").c_str(),
-          L"Cirrio Native",
+          L"Cirrio",
           MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
     return;
   if (!active_ || shown_.AsRenderFrameHostIfValid() != frame)
