@@ -109,6 +109,43 @@ function syncAppearance(prefs){
   setTimeout(remove,1500)
  }
 }
+function styleSample(key,id){
+ const sample=node('span','')
+ sample.className='styleSample'
+ sample.dataset['v'+key[0].toUpperCase()+key.slice(1)]=id
+ sample.dataset.kind=key
+ sample.setAttribute('aria-hidden','true')
+ if(key==='background')sample.dataset.swatch=id
+ const index=Object.keys(visualCatalog[key]).indexOf(id)
+ const glyph=node('span',({type:'Аа',tabs:'●  Сайт   ×',icons:'✦',buttons:'Далее',popup:'☰  Меню'})[key]||'')
+ glyph.dataset.token=id
+ if(key==='type')glyph.style.font='22px '+['Segoe UI','Segoe UI Light','Georgia','Consolas','Times New Roman','Verdana','Arial Narrow','Trebuchet MS','Calibri','Arial Black'][index]
+ if(key==='motion')sample.style.setProperty('--tempo',[0,1.6,.72,2.1,2.7,.95,1.35,1.15,3,.32][index]+'s')
+ if(key==='tabs'){
+  sample.style.setProperty('--sample-radius',[16,0,18,7,3,5,12,19,10,14][index]+'px')
+  if([5,7,8].includes(index)){glyph.style.background='var(--ink)';glyph.style.color='var(--inverted)'}
+  if(index===1)glyph.style.borderBottom='2px solid var(--accent)'
+  if([6,9].includes(index))glyph.style.background='color-mix(in srgb,var(--accent) 15%,var(--sheet))'
+ }
+ sample.append(glyph)
+ return sample
+}
+function chooseStyle(key,current,apply){
+ const box=$('#styleGallery')
+ $('#styleHeading').textContent=visualFields[key]
+ $('#styleOptions').replaceChildren(...Object.entries(visualCatalog[key]).map(([id,title])=>{
+  const button=node('button','')
+  button.type='button'
+  button.setAttribute('aria-pressed',current===id)
+  button.dataset.value=id
+  button.append(styleSample(key,id),node('span',title))
+  button.onclick=()=>{box.close();apply(id)}
+  return button
+ }))
+ $('#dismissStyle').onclick=()=>box.close()
+ box.showModal()
+ $('#styleOptions [aria-pressed=true]')?.focus()
+}
 function editVisual(){
  let draft={...presetTokens(visualThemes[0]),greeting:true,splash:true,name:'',...currentVisual}
  const home=!!$('#landing')&&!collectionMode
@@ -118,11 +155,11 @@ function editVisual(){
  name.value=draft.name
  greeting.checked=draft.greeting
  splash.checked=draft.splash
- const selects={}
+ const tilesByKey={}
  const refresh=()=>{
   $('#chooseClock small').textContent=visualCatalog.clock[draft.clock]
   clockSample($('#chooseClock .sample'),draft.clock,new Date())
-  for(const [key,input] of Object.entries(selects))input.value=draft[key]
+  for(const [key,btn] of Object.entries(tilesByKey))btn.replaceChildren(styleSample(key,draft[key]),node("strong",visualFields[key]),node("small",visualCatalog[key][draft[key]]))
   Array.from($('#themes').children).forEach((btn,i)=>{
    const matches=Object.entries(presetTokens(visualThemes[i])).every(([k,v])=>v===draft[k])
    btn.setAttribute('aria-pressed',matches)
@@ -140,12 +177,12 @@ function editVisual(){
  $('#styles').replaceChildren(node('legend','Детали'))
  for(const [key,label] of Object.entries(visualFields)){
   if(key==='clock')continue
-  const wrap=node('label',label)
-  const input=selects[key]=node('select','')
-  for(const [value,title] of Object.entries(visualCatalog[key]))input.add(new Option(title,value))
-  input.onchange=()=>{draft[key]=input.value;refresh()}
-  wrap.append(input)
-  $('#styles').append(wrap)
+  const btn=tilesByKey[key]=node('button','')
+  btn.type='button'
+  btn.dataset.field=key
+  btn.setAttribute('aria-haspopup','dialog')
+  btn.onclick=()=>chooseStyle(key,draft[key],id=>{draft[key]=id;refresh()})
+  $('#styles').append(btn)
  }
  name.oninput=()=>{draft.name=name.value.trim();previewVisual(draft)}
  greeting.onchange=()=>{draft.greeting=greeting.checked;previewVisual(draft)}

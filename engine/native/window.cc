@@ -13,6 +13,7 @@
 #include "base/no_destructor.h"
 #include "base/process/launch.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/strings/string_number_conversions.h"
 #include "cc/paint/paint_flags.h"
 #include "components/download/public/common/download_item.h"
 #include "content/public/browser/browser_context.h"
@@ -41,6 +42,8 @@
 #include "ui/compositor/compositor.h"
 #include "ui/events/event.h"
 #include "ui/gfx/canvas.h"
+#include "url/origin.h"
+#include "ui/gfx/animation/animation.h"
 #include "ui/gfx/platform_font.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/border.h"
@@ -243,6 +246,54 @@ class SiteIcon final : public content::WebContentsObserver {
 };
 
 namespace {
+// Views keeps capture on the pressed label. Screen DIPs stay consistent even
+// when the window crosses monitors. A lost capture must never commit a drop.
+class TabButton final : public views::MdTextButton {
+  METADATA_HEADER(TabButton, views::MdTextButton)
+ public:
+  using Drag = base::RepeatingCallback<void(gfx::Point, bool)>;
+  TabButton(PressedCallback pick, Drag drag)
+      : MdTextButton(std::move(pick), u"Новая"), drag_(std::move(drag)) {}
+  bool OnMousePressed(const ui::MouseEvent& event) override {
+    armed_ = event.IsOnlyLeftMouseButton();
+    start_ = event.location();
+    return MdTextButton::OnMousePressed(event);
+  }
+  bool OnMouseDragged(const ui::MouseEvent& event) override {
+    if (armed_ && (dragging_ || ExceededDragThreshold(event.location() - start_))) {
+      dragging_ = true;
+      drag_.Run(ConvertPointToScreen(this, event.location()), false);
+      return true;
+    }
+    return MdTextButton::OnMouseDragged(event);
+  }
+  void OnMouseReleased(const ui::MouseEvent& event) override {
+    armed_ = false;
+    if (!dragging_) {
+      MdTextButton::OnMouseReleased(event);
+      return;
+    }
+    dragging_ = false;
+    MdTextButton::OnMouseCaptureLost();
+    drag_.Run(ConvertPointToScreen(this, event.location()), true);
+  }
+  void OnMouseCaptureLost() override {
+    armed_ = false;
+    if (dragging_) {
+      dragging_ = false;
+      drag_.Run(gfx::Point(-100000, -100000), false);
+    }
+    MdTextButton::OnMouseCaptureLost();
+  }
+ private:
+  Drag drag_;
+  gfx::Point start_;
+  bool armed_ = false;
+  bool dragging_ = false;
+};
+BEGIN_METADATA(TabButton)
+END_METADATA
+
 class Tool final : public views::MdTextButton {
   METADATA_HEADER(Tool, views::MdTextButton)
  public:
@@ -273,6 +324,13 @@ class Tool final : public views::MdTextButton {
     SetTooltipText(std::u16string(name));
     GetViewAccessibility().SetName(std::u16string(name));
   }
+  void Motion(bool enabled, int radius) {
+    motion_ = enabled;
+    radius_ = radius;
+    SetCornerRadius(radius);
+    SetAnimateOnStateChange(enabled);
+    SetAnimationDuration(base::Milliseconds(160));
+  }
   void SetInk(SkColor color) {
     ink_ = color;
     SetEnabledTextColors(color);
@@ -280,8 +338,26 @@ class Tool final : public views::MdTextButton {
   }
 
  private:
+  void StateChanged(ButtonState old_state) override {
+    MdTextButton::StateChanged(old_state);
+    SchedulePaint();
+  }
   void PaintButtonContents(gfx::Canvas* canvas) override {
     MdTextButton::PaintButtonContents(canvas);
+    const float progress = motion_ ? hover_animation().GetCurrentValue() : (GetState() == STATE_HOVERED ? 1.f : 0.f);
+    if (progress > 0 || GetState() == STATE_PRESSED) {
+      cc::PaintFlags rim;
+      rim.setAntiAlias(true);
+      rim.setStyle(cc::PaintFlags::kStroke_Style);
+      rim.setStrokeWidth(GetState() == STATE_PRESSED ? 2.0f : 1.0f);
+      rim.setColor(SkColorSetA(ink_, GetState() == STATE_PRESSED ? 164 : static_cast<int>(105 * progress)));
+      gfx::RectF rim_bounds(GetLocalBounds());
+      rim_bounds.Inset(GetState() == STATE_PRESSED ? 3.f : 2.f - progress);
+      canvas->sk_canvas()->drawRoundRect(
+          SkRect::MakeLTRB(rim_bounds.x(), rim_bounds.y(), rim_bounds.right(),
+                           rim_bounds.bottom()),
+          radius_, radius_, rim);
+    }
     if (!icon_)
       return;
     cc::PaintFlags flags;
@@ -292,6 +368,8 @@ class Tool final : public views::MdTextButton {
   }
   sk_sp<SkTextBlob> icon_;
   SkRect bounds_ = SkRect::MakeEmpty();
+  bool motion_ = true;
+  int radius_ = 17;
   SkColor ink_ = SK_ColorBLACK;
 };
 BEGIN_METADATA(Tool)
@@ -324,7 +402,8 @@ enum Op : uint32_t {
   kPin,
   kMoveLeft,
   kMoveRight,
-  kDuplicate
+  kDuplicate,
+  kMoveTo
 };
 struct Message {
   uint64_t id;
@@ -395,8 +474,8 @@ Window::Window(content::BrowserContext* context,
   tab_row_->SetID(kTabRowId);
   bar_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
   for (auto* row : {tab_row_.get(), bar_.get()}) {
-    row->SetInsideBorderInsets(gfx::Insets::VH(row == bar_ ? 10 : 7, 10));
-    row->SetBetweenChildSpacing(6);
+    row->SetInsideBorderInsets(gfx::Insets::VH(row == bar_ ? 7 : 9, 14));
+    row->SetBetweenChildSpacing(7);
     row->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
   }
   auto add = [this](views::BoxLayoutView* row, std::u16string_view label,
@@ -526,7 +605,7 @@ Window::Window(content::BrowserContext* context,
   widget_->Init(std::move(params));
   auto* focus = widget_->GetFocusManager();
   for (auto key : {ui::VKEY_T, ui::VKEY_TAB, ui::VKEY_R, ui::VKEY_O, ui::VKEY_K,
-                   ui::VKEY_N, ui::VKEY_OEM_PLUS})
+                   ui::VKEY_N, ui::VKEY_G, ui::VKEY_OEM_PLUS})
     focus->RegisterAccelerator(
         ui::Accelerator(key, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN),
         ui::AcceleratorManager::kHighPriority, this);
@@ -575,8 +654,6 @@ void Window::Closing() {
     return;
   widget_->GetFocusManager()->UnregisterAccelerators(this);
   upkeep_.Stop();
-  previous_panel_.reset();
-  retiring_.clear();
   query_->set_controller(nullptr);
   query_ = nullptr;
   matches_ = nullptr;
@@ -596,6 +673,10 @@ void Window::Closing() {
   web_->SetWebContents(nullptr);
   Observe(nullptr);
   active_ = nullptr;
+  previous_panel_.reset();
+  for (auto& page : retiring_)
+    page->SetDelegate(nullptr);
+  retiring_.clear();
   for (auto& t : tabs_)
     t.page->SetDelegate(nullptr);
   tabs_.clear();
@@ -634,16 +715,20 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
   switch (msg.op) {
     case kPin:
     case kMoveLeft:
-    case kMoveRight: {
+    case kMoveRight:
+    case kMoveTo: {
       auto from = std::ranges::find(tabs_, msg.id, &Tab::id);
       size_t to = msg.flags & 0xffff;
       CHECK(from != tabs_.end() && to < tabs_.size());
       pins_ = msg.flags >> 16;
+      if (msg.op == kPin)
+        from->folder = 0;
       auto tab = std::move(*from);
       tabs_.erase(from);
       strip_->ReorderChildView(tab.group, to);
       tabs_.insert(tabs_.begin() + to, std::move(tab));
-      Sync();
+      if (msg.op != kMoveTo)
+        PackFolders();
       break;
     }
     case kOpen:
@@ -684,6 +769,7 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
         auto group = strip_->RemoveChildViewT(old->group);
         tabs_.erase(old);
         Retire(std::move(retiring));
+        RefreshTabFolders();
         Sync();
       }
       break;
@@ -719,25 +805,25 @@ void Window::Retire(std::unique_ptr<Page> page) {
   content::GetUIThreadTaskRunner({})->PostDelayedTask(
       FROM_HERE, base::BindOnce(&Window::FinishRetiring, weak_.GetWeakPtr(),
                                 raw->GetWeakPtr()), base::Seconds(3));
-  // Give the WebUI widget one turn to detach its compositor endpoints before
-  // ClosePage. Immediate teardown races the widget binding on fast Ctrl+W
-  // sequences and leaves a rejected blink.mojom.Widget message in stderr.
-  if (!raw->IsLoading()) {
-    content::GetUIThreadTaskRunner({})->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](base::WeakPtr<Page> page) {
-              if (page)
-                page->ClosePage();
-            },
-            raw->GetWeakPtr()),
-        base::Milliseconds(150));
-  }
-}
-void Window::LoadingStateChanged(Page* source, bool) {
-  if (!source->IsLoading() &&
-      std::ranges::contains(retiring_, source, &std::unique_ptr<Page>::get))
-    source->ClosePage();
+  // A fixed delay can expire while Viz is still sampling the old WebUI.
+  // Wait for the replacement renderer and a presented frame. The bounded
+  // fallback above also covers hidden windows and cancelled navigations.
+  if (!active_ || !active_->GetPrimaryMainFrame()->IsRenderFrameLive())
+    return;
+  active_->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
+      [](base::WeakPtr<Window> self, base::WeakPtr<Page> outgoing,
+         bool rendered) {
+        if (!self || !outgoing || !rendered || !self->web_ ||
+            !self->widget_->GetCompositor())
+          return;
+        self->widget_->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
+            base::BindOnce(
+                [](base::WeakPtr<Page> page, const viz::FrameTimingDetails&) {
+                  if (page && !page->IsLoading())
+                    page->ClosePage();
+                }, outgoing));
+        self->web_->SchedulePaint();
+      }, weak_.GetWeakPtr(), raw->GetWeakPtr()));
 }
 void Window::CloseContents(Page* source) {
   content::GetUIThreadTaskRunner({})->PostTask(
@@ -837,9 +923,16 @@ void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
   group->SetPreferredSize(gfx::Size(206, 38));
   group->SetInsideBorderInsets(gfx::Insets::VH(2, 4));
   group->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
-  auto* label = group->AddChildView(std::make_unique<views::MdTextButton>(
+  auto* chip = group->AddChildView(std::make_unique<views::MdTextButton>(
+      base::BindRepeating(&Window::ToggleFolder, weak_.GetWeakPtr(), id), u"2"));
+  chip->SetCustomPadding(gfx::Insets());
+  chip->SetMinSize(gfx::Size(26, 26));
+  chip->SetMaxSize(gfx::Size(26, 26));
+  chip->SetCornerRadius(13);
+  chip->SetVisible(false);
+  auto* label = group->AddChildView(std::make_unique<TabButton>(
       base::BindRepeating(&Window::Pick, base::Unretained(this), id),
-      u"Новая"));
+      base::BindRepeating(&Window::DragTab, weak_.GetWeakPtr(), id)));
   label->SetCustomPadding(gfx::Insets::VH(4, 9));
   label->SetMinSize(gfx::Size(12, 34));
   group->SetFlexForView(label, 1);
@@ -849,8 +942,9 @@ void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
       u"Закрыть", u"\ue711"));
   label->SetImageLabelSpacing(7);
   label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  tabs_.push_back({id, std::move(page), label, group, close,
+  tabs_.push_back({id, std::move(page), label, group, close, chip,
                    std::make_unique<SiteIcon>(item, label, this)});
+  RefreshTabFolders();
 }
 
 Page* Window::AdoptLink(Page* source, std::unique_ptr<Page> page,
@@ -982,6 +1076,8 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
     }
   }
   const bool pick = (index == 3 && (action == "import-bookmarks" ||
+                                    action == "import-history" ||
+                                    action == "import-passwords" ||
                                     action == "backup-profile" ||
                                     action == "restore-profile")) ||
                     ((index == 3 || index == 4) && action == "pick-folder");
@@ -1034,17 +1130,16 @@ void Window::ToggleTheme(bool night) {
   auto paper = night ? 0xff1b1b1c : 0xfffcfdff;
   for (auto* row : {bar_.get(), tab_row_.get()}) {
     const bool top = row == tab_row_;
-    auto color = night ? (top ? 0xff1d1d1e : 0xff262627)
-                       : (top ? 0xffdde3eb : 0xffe8edf4);
+    const auto color = night ? 0xff222223 : 0xffe2e6ec;
     row->SetBackground(views::CreateSolidBackground(color));
     for (views::View* child : row->children()) {
       if (child == field_ || child == strip_)
         continue;
       auto* button = static_cast<Tool*>(child);
       const bool go = child == go_;
-      auto bg = go ? accent : (top ? (night ? 0xff303032 : 0xfff2f5fa) : color);
+      auto bg = go ? accent : (top ? (night ? 0xff323233 : 0xfff2f5fa) : color);
       button->SetBgColorOverride(bg);
-      button->SetCornerRadius(tool_radius_);
+      button->Motion(motion_, tool_radius_);
       button->SetStrokeColorOverride(outline_ ? accent : top ? (night ? 0xff444446 : 0xfffcfdff) : bg);
       button->SetInk(go ? paper : ink);
     }
@@ -1056,7 +1151,7 @@ void Window::ToggleTheme(bool night) {
   field_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(8, 16)));
   field_->SetBackground(views::CreateRoundedRectBackground(paper, tool_radius_ + 2));
   auto* plus = static_cast<Tool*>(plus_.get());
-  plus->SetCornerRadius(tool_radius_);
+  plus->Motion(motion_, tool_radius_);
   plus->SetInk(accent);
   plus->SetStrokeColorOverride(outline_ ? accent : night ? 0xff444446 : 0xfffcfdff);
   plus->SetBgColorOverride(night ? 0xff303032 : 0xfff2f5fa);
@@ -1071,6 +1166,9 @@ void Window::Select(Page* page) {
     granted_ = {};
   }
   active_ = page;
+  if (restoring_)
+    return;
+  RefreshTabFolders();
   Observe(page);
   // Do not show the transient RenderWidgetHost. UpdateScreenRects can race
   // with its teardown before the initial WebUI commit. CopyStateFrom can
@@ -1113,8 +1211,9 @@ void Window::Sync() {
     access_->SetGrant(nullptr);
     granted_ = {};
   }
+  const auto visible_count = std::ranges::count_if(tabs_, [](const Tab& t){ return t.group->GetVisible(); });
   for (auto& t : tabs_) {
-    strip_->SetFlexForView(t.group, tabs_.size() > 3 ? 1 : 0);
+    strip_->SetFlexForView(t.group, visible_count > 3 ? 1 : 0);
     std::u16string name = t.page->GetTitle().substr(0, 22);
     if (t.page->IsCrashed())
       name = u"Сбой вкладки · F5";
@@ -1126,7 +1225,8 @@ void Window::Sync() {
     t.label->GetViewAccessibility().SetName(
         (t.page.get() == active_ ? u"●  " : u"") + name);
     bool active = t.page.get() == active_;
-    const int style = 2 * dark_ + active;
+    const bool target = highlight_ == t.id;
+    const int style = 64 * target + 4 * t.folder + 2 * dark_ + active;
     if (t.style == style)
       continue;
     t.style = style;
@@ -1147,17 +1247,26 @@ void Window::Sync() {
         {10,0xffcfd9ec,0xff26344a,0xff272932,0xff445570},
         {14,0xffe6eef7,0xffc1e6f4,0xff2a2e32,0xff375763}}};
     const auto& skin = skins.at(tab_style_);
-    const auto fill = dark_ ? (active ? skin.dark_selected : skin.dark)
+    const auto fill = target ? (dark_ ? 0xff405d57 : 0xffc7efe4) : dark_ ? (active ? skin.dark_selected : skin.dark)
                             : (active ? skin.selected : skin.normal);
     const auto ink = SkColorGetR(fill) < 128 ? 0xfff2f2f0 : 0xff1d2430;
     t.group->SetBackground(views::CreateRoundedRectBackground(fill, skin.radius));
+    constexpr std::array<SkColor,6> marks = {
+        0xff669ade,0xffac8ae6,0xff42b79c,0xffedac59,0xffee8ba8,0xff6abbcc};
+    const auto mark = marks.at((std::max(1, t.folder)-1) % marks.size());
+    const auto edge = target ? 0xff2eb695 : t.folder ? mark : (dark_ ? 0xff676768 : 0xffffffff);
+    t.group->SetBorder(views::CreateRoundedRectBorder(1, skin.radius, (active || t.folder || target) ? edge : fill));
+    auto* chip = static_cast<views::MdTextButton*>(t.chip.get());
+    chip->SetBgColorOverride(mark);
+    chip->SetStrokeColorOverride(mark);
+    chip->SetEnabledTextColors(0xff141820);
     auto* label = static_cast<views::MdTextButton*>(t.label.get());
     label->SetCornerRadius(skin.radius);
     label->SetBgColorOverride(fill);
     label->SetStrokeColorOverride(fill);
     label->SetEnabledTextColors(ink);
     auto* close = static_cast<Tool*>(t.close.get());
-    close->SetCornerRadius(skin.radius);
+    close->Motion(motion_, skin.radius);
     close->SetBgColorOverride(fill);
     close->SetStrokeColorOverride(fill);
     close->SetInk(ink);
@@ -1201,13 +1310,20 @@ bool Window::CanHandleAccelerators() const {
 bool Window::AcceleratorPressed(const ui::Accelerator& accelerator) {
   auto key = accelerator.key_code();
   if (key >= ui::VKEY_1 && key <= ui::VKEY_9) {
-    size_t i = key == ui::VKEY_9 ? tabs_.size() - 1
+    std::vector<uint64_t> visible;
+    for (const auto& t : tabs_)
+      if (t.group->GetVisible())
+        visible.push_back(t.id);
+    size_t i = key == ui::VKEY_9 ? visible.size() - 1
                                  : static_cast<size_t>(key - ui::VKEY_1);
-    if (i < tabs_.size())
-      Pick(tabs_[i].id);
+    if (i < visible.size())
+      Pick(visible[i]);
     return true;
   }
   switch (accelerator.key_code()) {
+    case ui::VKEY_G:
+      TabList();
+      break;
     case ui::VKEY_F:
       if (accelerator.IsAltDown())
         OpenMenu();
@@ -1278,7 +1394,19 @@ bool Window::AcceleratorPressed(const ui::Accelerator& accelerator) {
       field_->SelectAll(false);
       break;
     case ui::VKEY_TAB: {
-      Command(accelerator.IsShiftDown() ? kPrevious : kNext);
+      const auto current = std::ranges::find_if(tabs_, [this](const Tab& t) {
+        return t.page.get() == active_;
+      });
+      if (current == tabs_.end())
+        return true;
+      size_t i = current - tabs_.begin();
+      for (size_t step = 0; step < tabs_.size(); ++step) {
+        i = (i + (accelerator.IsShiftDown() ? tabs_.size() - 1 : 1)) % tabs_.size();
+        if (tabs_[i].group->GetVisible()) {
+          Pick(tabs_[i].id);
+          break;
+        }
+      }
       break;
     }
     case ui::VKEY_LEFT:
@@ -1459,15 +1587,19 @@ void Window::Popup(bool list) {
   info.Set("x", static_cast<int>(pos.x));
   info.Set("y", static_cast<int>(pos.y) + 8);
   info.Set("muted", active_->IsAudioMuted());
-  base::ListValue names;
+  base::ListValue names, groups;
   for (size_t i = 0; i < tabs_.size(); i++) {
     if (tabs_[i].page.get() == active_) {
       info.Set("active", static_cast<int>(i));
       info.Set("pin", i < pins_);
+      info.Set("tab_folder", tabs_[i].folder);
     }
+    groups.Append(tabs_[i].folder);
     names.Append(base::UTF16ToUTF8(tabs_[i].page->GetTitle().substr(0, 55)));
   }
   info.Set("tabs", std::move(names));
+  info.Set("groups", std::move(groups));
+  info.Set("can_collect", active_->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
   auto json = base::WriteJson(info);
   Message msg{reinterpret_cast<uintptr_t>(hwnd), list ? 1u : 0u, 0, 0, {}};
   if (!json || json->size() > msg.text.size())
@@ -1488,11 +1620,123 @@ void Window::CloseGroup(bool right) {
   for (size_t i = 0; i < tabs_.size(); i++) {
     if (tabs_[i].page.get() == active_)
       seen = true;
-    else if (seen && i >= pins_)
+    else if (seen && i >= pins_ && tabs_[i].group->GetVisible())
       ids.push_back(tabs_[i].id);
   }
   for (auto id : ids)
     Command(kClose, id);
+}
+void Window::RefreshTabFolders() {
+  std::array<int, 13> counts = {};
+  std::array<uint64_t, 13> leaders = {};
+  for (auto& tab : tabs_) {
+    const int f = tab.folder;
+    if (!f)
+      continue;
+    ++counts.at(f);
+    if (!leaders.at(f) || (collapsed_.at(f) && tab.page.get() == active_))
+      leaders.at(f) = tab.id;
+  }
+  for (int i = 1; i <= 12; ++i)
+    if (counts.at(i) < 2)
+      collapsed_.at(i) = false;
+  for (auto& tab : tabs_) {
+    if (counts.at(tab.folder) < 2)
+      tab.folder = 0;
+    const int f = tab.folder;
+    const bool leader = f && tab.id == leaders.at(f);
+    tab.group->SetVisible(!collapsed_.at(f) || leader);
+    tab.chip->SetVisible(leader);
+    if (leader) {
+      auto count = base::NumberToString16(counts.at(f));
+      tab.chip->SetText(count);
+      std::u16string hint = collapsed_.at(f) ? u"Развернуть папку" : u"Свернуть папку";
+      hint += u" · " + count;
+      tab.chip->SetTooltipText(hint);
+      tab.chip->GetViewAccessibility().SetName(hint);
+    }
+  }
+}
+
+void Window::ToggleFolder(uint64_t id) {
+  auto it = std::ranges::find(tabs_, id, &Tab::id);
+  if (it == tabs_.end() || !it->folder)
+    return;
+  auto& state = collapsed_.at(it->folder);
+  state = !state;
+  RefreshTabFolders();
+  Sync();
+  SaveSession();
+}
+
+// Keep the Rust order, native view order and persisted session identical.
+// Never call the controller with a borrowed iterator across a reorder.
+void Window::PackFolders() {
+  std::vector<uint64_t> order;
+  for (const auto& tab : tabs_) {
+    if (std::ranges::contains(order, tab.id))
+      continue;
+    order.push_back(tab.id);
+    if (tab.folder)
+      for (const auto& other : tabs_)
+        if (other.folder == tab.folder && other.id != tab.id)
+          order.push_back(other.id);
+  }
+  for (size_t i = pins_; i < order.size(); ++i) {
+    if (tabs_[i].id == order[i])
+      continue;
+    Command(kMoveTo, order[i], base::NumberToString(i));
+  }
+  RefreshTabFolders();
+  Sync();
+  SaveSession();
+}
+
+void Window::DragTab(uint64_t id, gfx::Point point, bool drop) {
+  auto from = std::ranges::find(tabs_, id, &Tab::id);
+  if (from == tabs_.end() || static_cast<size_t>(from - tabs_.begin()) < pins_)
+    return;
+  uint64_t target = 0;
+  bool empty = strip_->GetBoundsInScreen().Contains(point) &&
+               !plus_->GetBoundsInScreen().Contains(point);
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    const auto& t = tabs_[i];
+    if (!t.group->GetVisible() || !t.group->GetBoundsInScreen().Contains(point))
+      continue;
+    empty = false;
+    if (i >= pins_ && t.id != id)
+      target = t.id;
+    break;
+  }
+  if (highlight_ != (drop ? 0 : target)) {
+    highlight_ = drop ? 0 : target;
+    Sync();
+  }
+  if (!drop)
+    return;
+  if (!target) {
+    if (empty && from->folder) {
+      from->folder = 0;
+      PackFolders();
+    }
+    return;
+  }
+  auto to = std::ranges::find(tabs_, target, &Tab::id);
+  if (to == tabs_.end())
+    return;
+  if (!to->folder) {
+    int available = 1;
+    while (available <= 12 && std::ranges::contains(tabs_, available, &Tab::folder))
+      ++available;
+    if (available > 12)
+      return;
+    to->folder = available;
+  }
+  from->folder = to->folder;
+  collapsed_.at(to->folder) = false;
+  PackFolders();
+  Pick(id);
+  SaveSession();
 }
 void Window::MenuAction(uint32_t command) {
   if (!active_)
@@ -1559,6 +1803,39 @@ void Window::MenuAction(uint32_t command) {
     case 152:
       Command(kMoveRight);
       break;
+    case 180: {
+      const auto origin = url::Origin::Create(active_->GetLastCommittedURL());
+      if (origin.opaque() || !active_->GetLastCommittedURL().SchemeIsHTTPOrHTTPS())
+        break;
+      int f = 1;
+      while (f <= 12 && std::ranges::contains(tabs_, f, &Tab::folder))
+        ++f;
+      std::vector<uint64_t> matches;
+      for (size_t i = pins_; i < tabs_.size(); ++i)
+        if (url::Origin::Create(tabs_[i].page->GetLastCommittedURL()) == origin)
+          matches.push_back(tabs_[i].id);
+      if (f <= 12 && matches.size() > 1) {
+        for (auto& t : tabs_)
+          if (std::ranges::contains(matches, t.id))
+            t.folder = f;
+        PackFolders();
+      }
+      break;
+    }
+    case 181:
+    case 182: {
+      auto current = std::ranges::find_if(tabs_, [this](const Tab& t) {
+        return t.page.get() == active_;
+      });
+      if (current == tabs_.end() || !current->folder)
+        break;
+      const int f = current->folder;
+      for (auto& t : tabs_)
+        if (t.folder == f && (command == 182 || t.page.get() == active_))
+          t.folder = 0;
+      PackFolders();
+      break;
+    }
     case 144: {
       base::CommandLine cmd(
           base::CommandLine::ForCurrentProcess()->GetProgram());
@@ -1660,6 +1937,7 @@ void Window::RefreshSettings() {
     }
     return 0;
   };
+  motion_ = d.FindBool("motion").value_or(true) && gfx::Animation::ShouldRenderRichAnimation();
   tab_style_ = choice("tabs", {"card","underline","floating","segmented","minimal","rail","stack","dots","wide","glass"});
   palette_ = choice("accent", {"slate","mint","violet","amber","ocean","rose","cobalt","moss","clay","plum"});
   constexpr std::array<int,10> radii = {17,11,0,18,4,6,9,2,14,7};
@@ -1705,6 +1983,15 @@ void Window::SaveSession() {
   state.Set("tabs", std::move(urls));
   state.Set("active", index);
   state.Set("pins", static_cast<int>(pins_));
+  base::ListValue folders;
+  for (const auto& tab : tabs_)
+    folders.Append(tab.folder);
+  state.Set("groups", std::move(folders));
+  base::ListValue folded;
+  for (int i = 1; i <= 12; ++i)
+    if (collapsed_.at(i))
+      folded.Append(i);
+  state.Set("folded", std::move(folded));
   auto json = base::WriteJson(state);
   if (json && *json != last_session_ && ReadPanel(17, *json) == "ok")
     last_session_ = *json;
@@ -1729,9 +2016,22 @@ void Window::RestoreSession() {
       size_t index = state->GetDict().FindInt("active").value_or(0);
       if (index < tabs_.size())
         Pick(tabs_[index].id);
+      if (const auto* groups = state->GetDict().FindList("groups")) {
+        for (size_t i = pins_; i < tabs_.size() && i < groups->size(); ++i)
+          if ((*groups)[i].is_int() && (*groups)[i].GetInt() >= 0 &&
+              (*groups)[i].GetInt() <= 12)
+            tabs_[i].folder = (*groups)[i].GetInt();
+        if (const auto* folded = state->GetDict().FindList("folded"))
+          for (const auto& f : *folded)
+            if (f.is_int() && f.GetInt() >= 1 && f.GetInt() <= 12)
+              collapsed_.at(f.GetInt()) = true;
+        PackFolders();
+      }
     }
   }
   restoring_ = false;
+  if (active_)
+    Select(active_);
 }
 void Window::ToggleBookmark() {
   if (!active_ || active_->IsLoading())

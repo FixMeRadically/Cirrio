@@ -65,6 +65,118 @@ pub(crate) fn transform_bounded(
     }
 }
 
+// Only explicit exports picked by the user. Reject malformed or ambiguous
+// records before committing anything. Do not copy CSV fields into diagnostics.
+pub(crate) fn import_csv(
+    raw: Vec<u8>,
+    mut add: impl FnMut(String, Vec<u8>) -> Result<bool>,
+) -> Result<usize> {
+    const BAD: &str = "Некорректный CSV паролей";
+    let raw = Zeroizing::new(raw);
+    let mut chars = std::str::from_utf8(&raw)
+        .map_err(|_| BAD)?
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .peekable();
+    let mut next = || -> Result<Option<Zeroizing<Vec<String>>>> {
+        if chars.peek().is_none() {
+            return Ok(None);
+        }
+        let mut row = Zeroizing::new(Vec::new());
+        loop {
+            if row.len() >= 64 {
+                return Err(BAD);
+            }
+            let mut field = Zeroizing::new(String::new());
+            if chars.peek() == Some(&'"') {
+                chars.next();
+                loop {
+                    match chars.next().ok_or(BAD)? {
+                        '"' if chars.peek() == Some(&'"') => {
+                            chars.next();
+                            field.push('"');
+                        }
+                        '"' => break,
+                        c => field.push(c),
+                    }
+                }
+            } else {
+                while !matches!(chars.peek(), None | Some(',' | '\r' | '\n')) {
+                    let c = chars.next().ok_or(BAD)?;
+                    if c == '"' {
+                        return Err(BAD);
+                    }
+                    field.push(c);
+                }
+            }
+            row.push(std::mem::take(&mut *field));
+            match chars.next() {
+                Some(',') => continue,
+                Some('\r') => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                }
+                Some('\n') | None => {}
+                _ => return Err(BAD),
+            }
+            return Ok(Some(row));
+        }
+    };
+    let header = next()?.ok_or(BAD)?;
+    let find = |names: &[&str]| {
+        let mut matches = header.iter().enumerate().filter(|(_, key)| {
+            names
+                .iter()
+                .any(|name| key.trim().eq_ignore_ascii_case(name))
+        });
+        let index = matches.next().ok_or(BAD)?.0;
+        if matches.next().is_some() {
+            return Err(BAD);
+        }
+        Ok(index)
+    };
+    let url = find(&["url", "origin", "website"])?;
+    let login = find(&["username", "user", "login"])?;
+    let password = find(&["password", "pass"])?;
+    let mut count = 0;
+    for _ in 0..2000 {
+        let Some(row) = next()? else { break };
+        if row.len() != header.len() {
+            continue;
+        }
+        let Some(site) = crate::web(&row[url]) else {
+            continue;
+        };
+        if site.scheme() != "https"
+            || !site.username().is_empty()
+            || site.password().is_some()
+            || !site.has_host()
+        {
+            continue;
+        }
+        let origin = site.origin().ascii_serialization();
+        let user = row[login].as_str();
+        let pass = row[password].as_str();
+        if user.trim().is_empty() || pass.is_empty() || user.len() > 1024 || pass.len() > 16384 {
+            continue;
+        }
+        let mut encoded = Zeroizing::new(Vec::with_capacity(6 * (user.len() + pass.len()) + 8));
+        serde_json::to_writer(&mut *encoded, &[user, pass]).map_err(|_| BAD)?;
+        if encoded.len() > 30000 {
+            continue;
+        }
+        let cipher = transform(&encoded, &origin, true)?;
+        if cipher.len() <= 32768 && add(origin, cipher)? {
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Err("Новых записей HTTPS нет. Существующие пароли сохранены.");
+    }
+    Ok(count)
+}
+
 pub(crate) unsafe fn prompt(hwnd: HWND, origin: &str) -> Result<Option<Vec<u8>>> {
     let caption = wide("Cirrio · Сохранить пароль");
     let message = wide(&format!(

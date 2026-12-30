@@ -52,6 +52,13 @@ async function run(){
    await page.screenshot({path:'dist/visual-'+label+'.png'})
   }
   await page.click('#visual')
+  assert.equal(await page.$$eval('#styles select',nodes=>nodes.length),0)
+  for(const key of ['background','buttons','shapes','tabs','motion','accent','border','type','icons','popup']){
+   await page.click('#styles [data-field="'+key+'"]')
+   assert.ok(await page.$$eval('#styleOptions button',nodes=>nodes.length)>=10)
+   if(key==='background')await shot('gallery')
+   await page.click('#styleOptions button:first-child')
+  }
   await page.type('#visualName','Миша')
   await page.click('#themes button:nth-child(2)')
   await shot('editor')
@@ -112,14 +119,32 @@ async function run(){
    if(width===1360)await shot('grid')
   }
   await page.click('#discard')
+  await page.setViewport({width:1360,height:780})
+  await page.click('#visual')
+  await page.click('#design')
+  await page.select('#layout','clear')
+  for(const kind of ['progressDay','progressYear','utc']){
+   await page.select('#type',kind)
+   await page.click('#insert')
+   await page.click('#look')
+   await page.click('#styleOptions [data-value=leaf]')
+  }
+  await page.click('#apply')
+  assert.equal(await page.$$eval('.block[data-v-shapes=leaf]',els=>els.length),3)
+  assert.equal(await page.$$eval('.block progress',els=>els.length),2)
+  assert.match(await page.$eval('.utc',el=>el.textContent),/UTC$/)
   await open('settings',1120,750)
+  assert.equal(await page.$$eval('#settings select:not([hidden])',els=>els.length),1)
+  await page.click('[data-action=import-passwords]')
+  assert.ok(await page.$('dialog.cirrio-confirm[open]'))
+  await page.keyboard.press('Escape')
   await page.click('#visual')
   await page.click('#themes button:nth-child(5)')
   await page.click('#visualForm .primary')
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.vClock),'dial')
   await open('downloads',960,640)
   assert.deepEqual(errors,[])
-  console.log('10 themes, 10 clock previews, combined save/cancel, reduced motion, undo/redo, responsive grid and panels passed')
+  console.log('10 themes, visual galleries, UTC, progress widgets, import consent, save/cancel, reduced motion, undo/redo, responsive grid and panels passed')
  }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

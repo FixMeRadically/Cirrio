@@ -279,6 +279,9 @@ impl Profile {
         if out.len() >= 400 {
             return;
         }
+        if let Some(url) = node["uri"].as_str() {
+            Self::import_candidate(out, node["title"].as_str().unwrap_or_default(), url);
+        }
         if node["type"] == "url" {
             if let (Some(title), Some(url)) = (node["name"].as_str(), node["url"].as_str()) {
                 Self::import_candidate(out, title, url);
@@ -343,6 +346,7 @@ impl Profile {
         })?;
         let text =
             std::str::from_utf8(&bytes).map_err(|_| "Файл закладок имеет неверную кодировку")?;
+        let text = text.trim_start_matches('\u{feff}');
         let mut imported = Vec::new();
         if let Ok(value) = serde_json::from_str::<Value>(text) {
             Self::collect_chromium_bookmarks(&value, &mut imported);
@@ -367,6 +371,81 @@ impl Profile {
             return Err("Все закладки уже есть в Cirrio");
         }
         self.save_links(next)?;
+        Ok(count)
+    }
+
+    pub fn import_history(&mut self, path: &Path) -> Result<usize, &'static str> {
+        if !self.settings.remember || super::private_window() {
+            return Err("Для импорта включи сохранение истории");
+        }
+        let bytes = read_limited(path, 16 * 1024 * 1024)
+            .map_err(|_| "Не удалось прочитать файл истории до 16 МБ")?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| "Нужен файл истории в UTF-8")?;
+        let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|_| "Выбери историю Chrome из Google Takeout или JSON с полями url и title")?;
+        let rows = value
+            .as_array()
+            .or_else(|| value["Browser History"].as_array())
+            .or_else(|| value["history"].as_array())
+            .ok_or("Некорректный файл истории")?;
+        let mut next = self.recent.clone();
+        let existing: std::collections::HashSet<_> = self
+            .recent
+            .iter()
+            .filter_map(|v| v["url"].as_str())
+            .collect();
+        for row in rows {
+            let Some(url) = row["url"]
+                .as_str()
+                .filter(|s| s.len() <= 4096)
+                .and_then(cirrio::web)
+                .filter(super::protection::persistable)
+            else {
+                continue;
+            };
+            if existing.contains(url.as_str()) {
+                continue;
+            }
+            let title: String = row["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| url.host_str().unwrap_or(""))
+                .chars()
+                .take(256)
+                .collect();
+            let time = row["time_usec"]
+                .as_u64()
+                .map(|n| n / 1_000_000)
+                .or_else(|| row["lastVisitTime"].as_f64().map(|n| (n / 1000.) as u64))
+                .or_else(|| row["time"].as_u64())
+                .unwrap_or_default();
+            next.push(json!({"url":url.as_str(),"title":title,"time":time}));
+        }
+        next.sort_by_key(|row| std::cmp::Reverse(row["time"].as_u64().unwrap_or_default()));
+        // Preserve the user's existing history even when an export exceeds the cap.
+        let mut slots = 2000usize.saturating_sub(self.recent.len());
+        let mut seen = std::collections::HashSet::new();
+        next.retain(|row| {
+            let Some(url) = row["url"].as_str() else {
+                return false;
+            };
+            if existing.contains(url) {
+                return true;
+            }
+            if slots == 0 || !seen.insert(url.to_owned()) {
+                return false;
+            }
+            slots -= 1;
+            true
+        });
+        let count = seen.len();
+        if count == 0 {
+            return Err("Нет новых записей или история заполнена (2000 адресов)");
+        }
+        save(&self.root.join("history.json"), &json!(next))
+            .map_err(|_| "Не удалось сохранить историю")?;
+        self.recent = next;
         Ok(count)
     }
 

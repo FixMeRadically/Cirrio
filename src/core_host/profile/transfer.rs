@@ -1,5 +1,5 @@
 use super::*;
-use crate::core_host::{PICK_BACKUP, PICK_BOOKMARKS, PICK_RESTORE};
+use crate::core_host::{PICK_BACKUP, PICK_BOOKMARKS, PICK_HISTORY, PICK_PASSWORDS, PICK_RESTORE};
 use std::os::windows::fs::MetadataExt;
 
 const INVALID: &str = "Копия повреждена или неполна. Выбери папку с четырьмя файлами профиля.";
@@ -202,6 +202,11 @@ impl Profile {
             PICK_BOOKMARKS => self
                 .import_bookmarks(path)
                 .map(|n| format!("Добавлено закладок: {n}")),
+            PICK_HISTORY => self
+                .import_history(path)
+                .map(|n| format!("Добавлено записей истории: {n}")),
+            PICK_PASSWORDS => super::super::vault::import_passwords(&self.root, path)
+                .map(|n| format!("Импортировано записей паролей: {n}")),
             PICK_BACKUP => self
                 .backup_to(path)
                 .map(|_| "Резервная копия профиля создана".to_owned()),

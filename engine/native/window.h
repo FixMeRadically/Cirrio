@@ -1,5 +1,7 @@
 #pragma once
+#include <array>
 #include <map>
+#include "ui/gfx/geometry/point.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_native_library.h"
@@ -75,7 +77,6 @@ class Window final : public views::TextfieldController,
   bool LeavePanel(const GURL& target);
   void Retire(std::unique_ptr<content::WebContents> page);
   void CloseContents(content::WebContents* source) override;
-  void LoadingStateChanged(content::WebContents* source, bool) override;
   void FinishRetiring(base::WeakPtr<content::WebContents> page);
   void DidFirstVisuallyNonEmptyPaint() override;
   void PrimaryPageChanged(content::Page& page) override;
@@ -92,6 +93,10 @@ class Window final : public views::TextfieldController,
   void EndSearch();
   void UpdateZoom(int delta);
   void CloseGroup(bool right);
+  void ToggleFolder(uint64_t id);
+  void DragTab(uint64_t id, gfx::Point point, bool drop);
+  void PackFolders();
+  void RefreshTabFolders();
   void ShowFind();
   uint32_t (*popup_)(Message*) = nullptr;
   raw_ptr<views::BoxLayoutView> find_row_ = nullptr;
@@ -143,8 +148,10 @@ class Window final : public views::TextfieldController,
     raw_ptr<views::LabelButton> label;
     raw_ptr<views::BoxLayoutView> group;
     raw_ptr<views::LabelButton> close;
+    raw_ptr<views::LabelButton> chip;
     std::unique_ptr<SiteIcon> icons;
     int style = -1;
+    int folder = 0;
   };
   base::ScopedNativeLibrary library_;
   bool (*dispatch_)(Message*) = nullptr;
@@ -168,11 +175,14 @@ class Window final : public views::TextfieldController,
   raw_ptr<views::WebView> web_ = nullptr;
   raw_ptr<content::WebContents> active_ = nullptr;
   std::vector<Tab> tabs_;
+  std::array<bool, 13> collapsed_ = {};
+  uint64_t highlight_ = 0;
   std::vector<std::unique_ptr<content::WebContents>> retiring_;
   GURL home_url_{"chrome://cirrio/home"};
   size_t (*panel_)(uint32_t, const char*, size_t, char*, size_t) = nullptr;
   raw_ptr<views::BoxLayoutView> bar_ = nullptr;
   raw_ptr<views::BoxLayoutView> tab_row_ = nullptr;
+  bool motion_ = true;
   int tab_style_ = 0;
   int tool_radius_ = 17;
   int palette_ = 0;

@@ -38,6 +38,20 @@ pub(super) fn forget(root: &Path, origin: &str) -> Result<()> {
     all.remove(origin);
     profile::save(&root.join("vault.json"), &json!(all)).map_err(|_| ERROR)
 }
+
+pub(super) fn import_passwords(root: &Path, path: &Path) -> Result<usize> {
+    let mut all = entries(root)?;
+    let raw = profile::read_limited(path, 8 * 1024 * 1024).map_err(|_| ERROR)?;
+    let count = crate::windows_vault::import_csv(raw, |origin, cipher| {
+        if all.contains_key(&origin) {
+            return Ok(false);
+        }
+        all.insert(origin, STANDARD.encode(cipher));
+        Ok(true)
+    })?;
+    profile::save(&root.join("vault.json"), &json!(all)).map_err(|_| ERROR)?;
+    Ok(count)
+}
 // No CoreState borrow survives a modal dialog, which pumps Win32 messages.
 pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {
     let state = || {

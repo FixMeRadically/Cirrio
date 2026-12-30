@@ -3,6 +3,8 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$SecurityOnly,
       [switch]$LifecycleOnly,
       [switch]$FrameOnly,
+      [switch]$FoldersOnly,
+      [switch]$RestoreFoldersOnly,
       [switch]$SitesOnly,
       [switch]$LatestOnly,
       [switch]$AuthnOnly,
@@ -19,6 +21,35 @@ public static class CirrioTestWindow {
     [DllImport("user32.dll", SetLastError=true)]
     static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr wp, IntPtr lp,
                                             uint flags, uint timeout, out IntPtr result);
+    [StructLayout(LayoutKind.Sequential)] struct Point {public int x,y;}
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point pos);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr info);
+    public static void Drag(IntPtr h,int x,int y,int X,int Y) {
+        Point previous;
+        if(!GetCursorPos(out previous)) throw new InvalidOperationException("No cursor");
+        var pressed = false;
+        try {
+            for(int i=0;i<=16;++i) {
+                Point p = new Point{x=x+(X-x)*i/16,y=y+(Y-y)*i/16};
+                if(WindowFromPoint(p)!=h || !SetCursorPos(p.x,p.y)) throw new InvalidOperationException("Test window obscured");
+                System.Threading.Thread.Sleep(35);
+                Point actual;
+                if(!GetCursorPos(out actual) || Math.Abs(actual.x-p.x)>2 || Math.Abs(actual.y-p.y)>2 || WindowFromPoint(actual)!=h)
+                    throw new InvalidOperationException("Cursor moved during tab drag at step " + i);
+                if (i==0) {
+                    mouse_event(2,0,0,0,UIntPtr.Zero);
+                    pressed = true;
+                    System.Threading.Thread.Sleep(80);
+                }
+            }
+        } finally {
+            if(pressed) mouse_event(4,0,0,0,UIntPtr.Zero);
+            System.Threading.Thread.Sleep(100);
+            SetCursorPos(previous.x,previous.y);
+        }
+    }
     public static int HitTest(IntPtr window, int x, int y) {
         IntPtr result;
         var point = new IntPtr((x & 0xffff) | (y << 16));
@@ -235,8 +266,28 @@ try {
         $history = "$previewPath\history.json"
         [IO.File]::WriteAllText($history,'[{"url":"https://example.org/legacy-marker","title":"legacy-marker"}]')
     }
+    if ($RestoreFoldersOnly) {
+        $previewPath = "$dir\CirrioNative\Preview"
+        $null = [IO.Directory]::CreateDirectory($previewPath)
+        [IO.File]::WriteAllText("$previewPath\tabs.json",'{"tabs":["",""],"active":1,"pins":0,"groups":[1,1],"folded":[1]}')
+    }
     Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($RestoreFoldersOnly) {
+        "home ready $(Get-Date -Format HHmmss.fff)"
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 2' } 'restore preloaded folder'
+        "expand $(Get-Date -Format HHmmss.fff)"
+        Invoke-Control 'Развернуть папку · 2'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Свернуть папку · 2' } 'expanded after restore'
+        "close tab $(Get-Date -Format HHmmss.fff)"
+        Invoke-Control 'Закрыть'
+        Wait-Native { (Get-Controls Button).Current.Name -cnotcontains 'Свернуть папку · 2' -and (Get-Controls Button).Current.Name -cnotcontains 'Развернуть папку · 2' } 'remove last group member'
+        "close window $(Get-Date -Format HHmmss.fff)"
+        Stop-PreviewSession
+        if ($err.Result -match 'SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly') { throw 'GPU error after tab restore' }
+        'Restored folded group and closed both tabs'
+        return
+    }
     if ($LatestOnly) {
         $marker = "$updates\checked-$($release.version)"
         Wait-Native { Test-Path -LiteralPath $marker } 'automatic Latest check'
@@ -297,7 +348,7 @@ try {
         'Virtual Windows WebAuthn registration and signed assertion passed'
         return
     }
-    if ($FrameOnly) {
+    if ($FrameOnly -or $FoldersOnly) {
         Add-Type -AssemblyName System.Drawing
         function Assert-FrameHitTests {
             # UIA Invoke bypasses WM_NCHITTEST. Probe screen coordinates even
@@ -342,6 +393,8 @@ try {
                 }
             } finally { $bmp.Dispose() }
         }
+    }
+    if ($FrameOnly) {
         Save-Strip home
         Assert-FrameHitTests
         Invoke-Control 'Развернуть или восстановить'
@@ -358,6 +411,56 @@ try {
         Assert-FrameHitTests
         Stop-PreviewSession
         'Window controls and tab icon passed'
+        return
+    }
+    if ($FoldersOnly) {
+        function Button-Area([string]$name) {
+            $b = Get-Controls Button | Where-Object { $_.Current.Name -ceq $name } | Select-Object -First 1
+            if (!$b -or $b.Current.BoundingRectangle.IsEmpty) {throw "Missing tab control $name"}
+            $b.Current.BoundingRectangle
+        }
+        function Drag-Tab([string]$from, [string]$to) {
+            Start-Sleep -Milliseconds 350
+            $a = Button-Area $from
+            $b = Button-Area $to
+            $x = $b.X + $b.Width/2
+            if ($to -eq 'Новая вкладка') { $x = $b.Right + 12 }
+            [CirrioTestWindow]::Drag($hwnd,$a.X+$a.Width/2,$a.Y+$a.Height/2,$x,$b.Y+$b.Height/2)
+        }
+        Open-Page one
+        Wait-Page First one
+        Invoke-Control 'Новая вкладка'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'second tab'
+        Open-Page two
+        Wait-Page Second two
+        Drag-Tab '●  Second' 'First'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Свернуть папку · 2' } 'group by drag'
+        Invoke-Control 'Свернуть папку · 2'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 2' -and (Get-Controls Button).Current.Name -cnotcontains 'First' } 'fold group'
+        Invoke-Control 'Развернуть папку · 2'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'First' } 'expand group'
+        Invoke-Control 'Новая вкладка'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'third tab'
+        Drag-Tab '●  Новая вкладка' 'First'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Свернуть папку · 3' } 'add to existing group'
+        Save-Strip grouped
+        Drag-Tab '●  Новая вкладка' 'Новая вкладка'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Свернуть папку · 2' } 'move out of group'
+        Invoke-Control 'Закрыть'
+        Invoke-Control 'Свернуть папку · 2'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 2' } 'fold before restart'
+        Invoke-Control 'Закрыть окно'
+        if (!$proc.WaitForExit(8000) -or $proc.ExitCode) { throw 'Failed to close grouped session' }
+        Assert-NativeDiagnostics
+        Start-PreviewSession
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 2' } 'restored folded group'
+        Invoke-Control 'Развернуть папку · 2'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Свернуть папку · 2' } 'expand restored group'
+        Invoke-Control 'Закрыть'
+        Wait-Native { (Get-Controls Button).Current.Name -cnotcontains 'Свернуть папку · 2' -and (Get-Controls Button).Current.Name -cnotcontains 'Развернуть папку · 2' } 'dissolve group'
+        Stop-PreviewSession
+        if ($err.Result -match 'SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly') { throw 'GPU error after tab restore' }
+        'Tab drag, fold, expand, join, detach, restore and dissolve passed'
         return
     }
     if ($LifecycleOnly) {
@@ -582,7 +685,7 @@ try {
             throw
         }
         if ((Get-Content -Raw -LiteralPath $file) -cne 'Cirrio download check') { throw 'Wrong download content' }
-        Remove-Item -LiteralPath $file
+        # Keep the file until Chromium has finished annotating it on Windows.
         Invoke-Control 'Загрузки'
         Wait-Native { (Get-Controls Button).Current.Name -contains 'Показать в папке' } 'download status'
         Wait-Native { (Get-Controls Text).Current.Name -contains $name } 'download name'
@@ -614,11 +717,17 @@ try {
     foreach ($kind in 'renderer','gpu-process') {
         $targets = @($children | Where-Object { $_.CommandLine -match "--type=$kind(\s|$)" })
         if (!$targets.Count) { throw "Missing $kind" }
+        $verified = 0
         foreach ($child in $targets) {
-            $level = [CirrioToken]::Integrity($child.ProcessId)
+            try { $level = [CirrioToken]::Integrity($child.ProcessId) } catch {
+                if (Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue) { throw }
+                continue # Renderer retired between the process snapshot and token query.
+            }
+            $verified++
             if ($level -gt 4096 -or $child.ExecutablePath -ne $start.FileName) { throw "Unexpected process or token for $kind" }
             "$kind integrity=$level"
         }
+        if (!$verified) { throw "No live $kind verified" }
     }
     Invoke-Control 'Закрыть'
     if (!$proc.WaitForExit(6000) -or $proc.ExitCode) { throw "Failed to close last tab: $($proc.ExitCode)" }
@@ -636,6 +745,9 @@ try {
     }
     if ($err.Result -match 'SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly|GPU process isn.t usable|StackChildLayerRelativeTo called with unmanaged layer') {
         throw 'GPU failure while rendering the native browser'
+    }
+    if ($Extended) {
+        if ((Get-Content -Raw -LiteralPath $file) -cne 'Cirrio download check') { throw 'Download changed after completion' }
     }
     'Native Chromium smoke passed'
 } finally {
@@ -666,6 +778,10 @@ try {
         }
         foreach ($name in 'sealed-v1','layout.lock','layout-v1.json','settings.json','history.json','favorites.json','downloads.json','tabs.json','Cirrio\CoreProfile\threats.txt') {
             Remove-Item -LiteralPath (Join-Path $preview $name) -Force -ErrorAction SilentlyContinue
+        }
+        if ($Extended -and $file -and (Split-Path $file) -eq (Join-Path $preview 'Downloads') -and
+            (Split-Path $file -Leaf) -match '^Cirrio-[a-f0-9-]{36}\.txt$' -and (Test-Path -LiteralPath $file)) {
+            Remove-Item -LiteralPath $file
         }
         foreach($sub in 'Downloads','Cirrio\CoreProfile','Cirrio') {
             $part = Join-Path $preview $sub

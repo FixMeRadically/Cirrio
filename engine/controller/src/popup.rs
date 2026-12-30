@@ -111,8 +111,19 @@ pub unsafe extern "C" fn cirrio_popup_v1(input: *mut crate::Message) -> u32 {
                 ID_TAB_BASE + i,
                 menu::clean_label(t.as_str().unwrap_or_default()),
             );
+            if let Some(folder) = info["groups"][i].as_u64().filter(|n| *n > 0) {
+                row.label = format!("Папка {folder} · {}", row.label);
+            }
             row.checked = info["active"] == i;
             rows.push(row);
+        }
+        rows.push(menu::Row::new(0, ""));
+        if info["tab_folder"].as_u64().unwrap_or_default() != 0 {
+            rows.push(menu::Row::new(181, "Вынести вкладку из папки"));
+            rows.push(menu::Row::new(182, "Разгруппировать папку"));
+        }
+        if info["can_collect"] == true && info["pin"] != true {
+            rows.push(menu::Row::new(180, "Собрать вкладки сайта в папку"));
         }
         rows.push(menu::Row::new(0, ""));
         rows.push(menu::Row::new(

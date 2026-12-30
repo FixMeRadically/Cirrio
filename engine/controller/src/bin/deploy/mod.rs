@@ -68,13 +68,11 @@ fn swap(dir: &Path, live: &Path, stage: &Path, m: &Value) -> Result<()> {
     let installed = dir.join("installed.json");
     if installed.try_exists()? {
         let old = read(&installed)?;
-        if old["version"] != m["version"]
+        let changed = old["version"] != m["version"]
             || old["chromium"] != m["chromium"]
-            || old["revision"] != m["revision"]
-        {
-            if !allows(&installed_version(&old), m)? {
-                return Err("Запрещено понижение версии".into());
-            }
+            || old["revision"] != m["revision"];
+        if changed && !allows(&installed_version(&old), m)? {
+            return Err("Запрещено понижение версии".into());
         }
         atomic(&dir.join("previous.json"), &serde_json::to_vec(&old)?)?;
     }

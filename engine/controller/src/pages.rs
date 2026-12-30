@@ -183,7 +183,9 @@ fn resource(page: usize, script: bool) -> Option<String> {
         ));
     }
     let head = before.replace("script-src 'unsafe-inline'", "script-src 'self'");
-    let head=head.replace("</style>",r#"#settings .row:has([data-action=cookies],[data-action=ask-each-time],[data-action=ask]),#settings .row:has(#vault){display:none!important}</style>"#)
+    let head=head.replace("</style>",r#"#settings [data-action=cookies],#settings .row:has([data-action=ask-each-time],[data-action=ask]),#settings .row:has(#vault){display:none!important}</style>"#)
+      .replace("Ограничить сторонние cookie", "Сторонние cookie ограничены")
+      .replace("Обнови открытые сайты после изменения. Некоторые формы входа могут перестать работать.", "Встроенные сторонние сайты ограничены в доступе к cookie. Некоторые формы входа могут потребовать открыть сайт отдельно.")
       .replace("Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям.","Геолокация разрешается до смены вкладки или страницы. Остальные запросы отклоняются.")
       .replace("Для программ и архивов появится дополнительный запрос.","Доступны TXT, PNG, JPEG и WebM до 100 МиБ с подтверждением.")
       .replace("Заполнение остаётся привязано к активному HTTPS-источнику.","Автозаполнение в Preview отключено.")
@@ -340,13 +342,18 @@ fn pick(action: &str) -> Option<String> {
         "pick-folder" => super::PICK_FOLDER,
         _ if private_window() => return None,
         "import-bookmarks" => super::PICK_BOOKMARKS,
+        "import-history" => super::PICK_HISTORY,
+        "import-passwords" => super::PICK_PASSWORDS,
         "backup-profile" => super::PICK_BACKUP,
         "restore-profile" => super::PICK_RESTORE,
         _ => return None,
     };
     let path = unsafe {
-        if purpose == super::PICK_BOOKMARKS {
-            super::pick_file(owner)
+        if matches!(
+            purpose,
+            super::PICK_BOOKMARKS | super::PICK_HISTORY | super::PICK_PASSWORDS
+        ) {
+            super::pick_file(owner, purpose)
         } else {
             super::pick_directory(owner, purpose)
         }
@@ -376,9 +383,27 @@ fn safe_tabs(input: &Value) -> Option<Value> {
         });
         out.push(url.map(String::from).unwrap_or_default());
     }
-    Some(
-        json!({"tabs":out,"active":input["active"].as_u64().unwrap_or(0).min(rows.len().saturating_sub(1) as u64),"pins":input["pins"].as_u64().unwrap_or(0).min(rows.len() as u64)}),
-    )
+    let groups = input["groups"]
+        .as_array()
+        .filter(|groups| groups.len() == rows.len())
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| *n <= crate::LIMIT as u64)
+                        .unwrap_or(0)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![0; rows.len()]);
+    Some(json!({
+        "tabs":out,
+        "active":input["active"].as_u64().unwrap_or(0).min(rows.len().saturating_sub(1) as u64),
+        "pins":input["pins"].as_u64().unwrap_or(0).min(rows.len() as u64),
+        "groups":groups,
+        "folded":input["folded"].as_array().into_iter().flatten().take(crate::LIMIT).filter_map(Value::as_u64).filter(|n| (1..=crate::LIMIT as u64).contains(n)).collect::<Vec<_>>()
+    }))
 }
 fn command(op: u32, action: &str) -> Option<String> {
     if op < 10 {
@@ -405,6 +430,7 @@ fn command(op: u32, action: &str) -> Option<String> {
                     "path": p.directory(),
                     "allow": p.settings.allow_downloads,
                     "dark": p.settings.dark_mode,
+                    "motion": p.settings.motion && p.settings.visual["motion"] != "none",
                     "tabs": p.settings.visual["tabs"], "shapes": p.settings.visual["shapes"], "accent":p.settings.visual["accent"], "buttons":p.settings.visual["buttons"],
                     "https": p.settings.https_only,
                     "restore": p.settings.restore,
@@ -488,9 +514,39 @@ mod tests {
         );
         assert_eq!(safe["active"], 7);
         assert_eq!(safe["pins"], 8);
+        assert_eq!(safe["groups"], json!([0, 0, 0, 0, 0, 0, 0, 0]));
+        let grouped = json!({"tabs":["","","",""], "groups":[4,2,-1,13], "folded":[2,0,13]});
+        assert_eq!(safe_tabs(&grouped).unwrap()["folded"], json!([2]));
+        assert_eq!(safe_tabs(&grouped).unwrap()["groups"], json!([4, 2, 0, 0]));
         assert!(safe_tabs(&json!({"tabs":vec!["";crate::LIMIT+1]})).is_none());
     }
 
+    #[test]
+    fn history_import_deduplicates_before_commit() {
+        let root = std::env::temp_dir().join(format!("cirrio-takeout-{}", std::process::id()));
+        let mut session = open(&root).unwrap();
+        let file = root.join("BrowserHistory.json");
+        std::fs::write(
+            &file,
+            json!({"Browser History":[
+                {"url":"https://safe.example/a","time_usec":21000000},
+                {"url":"https://safe.example/a","time_usec":41000000},
+                {"url":"https://safe.example/?token=hidden"},
+                {"url":"javascript:alert(1)"}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(session.profile.import_history(&file), Ok(1));
+        assert!(session.profile.import_history(&file).is_err());
+        let history: Value =
+            serde_json::from_slice(&read_limited(&root.join("history.json"), 8192).unwrap())
+                .unwrap();
+        assert_eq!(history[0]["time"], 41);
+        assert_eq!(history.as_array().unwrap().len(), 1);
+        drop(session);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn preview_layout_migrates_once_without_inheriting_download_path() {
         let root = std::env::temp_dir().join(format!("cirrio-layout-{}", std::process::id()));

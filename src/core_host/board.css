@@ -39,3 +39,9 @@
 #hint{width:100%;text-align:center;margin-top:3px;white-space:normal}
 @container(max-width:420px){#provider{display:none}.block #search{gap:4px;padding:3px 4px 3px 10px}}
 @media(max-height:550px){#studio{position:relative;bottom:auto;margin-top:8px}}
+
+.block:is([data-kind=progressDay],[data-kind=progressYear],[data-kind=utc]){overflow:hidden}
+.block :is(.progressDay,.progressYear){display:grid;gap:8cqh;width:80%;font-size:min(10cqw,26cqh,24px);text-align:left}
+.block progress{width:100%;height:clamp(5px,12cqh,14px);accent-color:var(--accent)}
+.block .utc{font:500 min(16cqw,52cqh)/1.2 Consolas,monospace}
+body:not(.editing) .block[data-v-shapes]{border-radius:var(--radius);background:var(--glass);border:var(--stroke)}

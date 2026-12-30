@@ -1,5 +1,5 @@
 const board=$('#board'),studio=$('#studio'),tileBar=$('#tiles'),searchBox=$('#search')
-const names={clock:'Часы',greeting:'Приветствие',date:'Дата',search:'Поиск',tiles:'Значки',calendar:'Календарь',link:'Ссылка',note:'Заметка',history:'История',bookmarks:'Закладки',downloads:'Загрузки',settings:'Настройки'}
+const names={clock:'Часы',utc:'Время UTC',progressDay:'Прогресс дня',progressYear:'Прогресс года',greeting:'Приветствие',date:'Дата',search:'Поиск',tiles:'Значки',calendar:'Календарь',link:'Ссылка',note:'Заметка',history:'История',bookmarks:'Закладки',downloads:'Загрузки',settings:'Настройки'}
 for(const [key,name] of Object.entries(names))$('#type').add(new Option(name,key))
 const block=(kind,x,y,w,h,text='')=>({kind,x,y,w,h,text,style:'light'})
 const preset=()=>[block('clock',5,2,14,6),block('date',4,8,16,2),block('search',3,11,18,4),block('tiles',2,16,20,8)]
@@ -20,8 +20,22 @@ function schedule(){
  if(document.hidden||board.hidden)return
  const now=new Date(),date=now.toLocaleDateString('ru',{day:'numeric',month:'long',weekday:'long'})
  let seconds=false
- board.querySelectorAll('.clock,.date,.calendar,.greeting').forEach(el=>{
+ board.querySelectorAll('.clock,.date,.calendar,.greeting,.utc,.progressDay,.progressYear').forEach(el=>{
   const style=el.parentNode.dataset.style
+  if(el.className==='utc'){
+   el.textContent=now.toISOString().slice(11,16)+' UTC'
+   return
+  }
+  if(el.className==='progressDay'||el.className==='progressYear'){
+   const day=el.className==='progressDay'
+   const from=day?new Date(now.getFullYear(),now.getMonth(),now.getDate()):new Date(now.getFullYear(),0,1)
+   const to=day?new Date(now.getFullYear(),now.getMonth(),now.getDate()+1):new Date(now.getFullYear()+1,0,1)
+   const progress=node('progress','')
+   progress.value=(now-from)/(to-from)
+   progress.setAttribute('aria-label',day?'День':'Год')
+   el.replaceChildren(node('strong',(day?'День':'Год')+' · '+Math.floor(progress.value*100)+'%'),progress)
+   return
+  }
   if(el.className==='greeting'){el.textContent=salutation(now,displayVisual.name);return}
   if(el.className==='date'){el.textContent=date;return}
   if(el.className==='calendar'){
@@ -48,7 +62,8 @@ function select(i){
  $('#erase').disabled=!r
  $('#undo').disabled=!undo.length
  $('#redo').disabled=!redo.length
- $('#look').hidden=r?.kind!=='clock'
+ $('#look').hidden=!r||['search','tiles'].includes(r.kind)
+ if(r&&r.kind!=='clock')$('#look').textContent='Вид модуля'
  if(r?.kind==='clock')$('#look').textContent='Часы · '+visualCatalog.clock[r.style]
  $('#change').hidden=!['note','link'].includes(r?.kind)
  $('#change').textContent=r?.kind==='link'?'Адрес':'Текст'
@@ -68,14 +83,15 @@ function drawBoard(){
  rows.forEach((r,i)=>{
   const el=node('div','')
   el.className='block';el.dataset.style=r.style;el.dataset.kind=r.kind
+  if(r.kind!=='clock'&&visualCatalog.shapes[r.style])el.dataset.vShapes=r.style
   place(el,r)
   let inner
   if(r.kind==='tiles')inner=tileBar
   else if(r.kind==='search')inner=searchBox
-  else if(['clock','date','calendar','note','greeting'].includes(r.kind)){
+  else if(['clock','date','calendar','note','greeting','utc','progressDay','progressYear'].includes(r.kind)){
    inner=node('div',r.text)
    inner.className=r.kind
-   if(['calendar','note'].includes(r.kind))el.classList.add('glass')
+   if(['calendar','note','progressDay','progressYear','utc'].includes(r.kind))el.classList.add('glass')
   }else{
    inner=node('button',r.kind==='link'?new URL(r.text).hostname:names[r.kind])
    inner.className='glass shortcut'
@@ -182,9 +198,12 @@ $('#change').onclick=()=>{
  ask(r.kind,r.text,text=>{snapshot();r.text=text;drawBoard()})
 }
 $('#erase').onclick=()=>{snapshot();rows.splice(selected,1);drawBoard()}
-$('#look').onclick=()=>chooseClock(rows[selected].style,id=>{
- snapshot();rows[selected].style=id;drawBoard()
-})
+$('#look').onclick=()=>{
+ const r=rows[selected]
+ const apply=id=>{snapshot();r.style=id;drawBoard()}
+ if(r.kind==='clock')chooseClock(r.style,apply)
+ else chooseStyle('shapes',r.style==='light'?'round':r.style,apply)
+}
 function stepLayout(from,to){
  if(!from.length)return
  to.push(structuredClone(rows));rows=from.pop();selected=0;drawBoard()

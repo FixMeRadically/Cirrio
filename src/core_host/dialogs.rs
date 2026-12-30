@@ -5,6 +5,8 @@ pub(crate) const PICK_FOLDER: u32 = WM_APP + 10;
 pub(crate) const PICK_BOOKMARKS: u32 = WM_APP + 11;
 pub(crate) const PICK_BACKUP: u32 = WM_APP + 12;
 pub(crate) const PICK_RESTORE: u32 = WM_APP + 13;
+pub(crate) const PICK_HISTORY: u32 = WM_APP + 14;
+pub(crate) const PICK_PASSWORDS: u32 = WM_APP + 15;
 
 pub(crate) unsafe fn pick_directory(owner: HWND, purpose: u32) -> windows::core::Result<PathBuf> {
     use windows::core::w;
@@ -35,7 +37,7 @@ pub(crate) unsafe fn pick_directory(owner: HWND, purpose: u32) -> windows::core:
     result
 }
 
-pub(crate) unsafe fn pick_file(owner: HWND) -> windows::core::Result<PathBuf> {
+pub(crate) unsafe fn pick_file(owner: HWND, purpose: u32) -> windows::core::Result<PathBuf> {
     use windows::core::w;
     use windows::Win32::{Foundation::HWND as Window, System::Com::*, UI::Shell::*};
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -45,7 +47,11 @@ pub(crate) unsafe fn pick_file(owner: HWND) -> windows::core::Result<PathBuf> {
         dialog.SetOptions(
             dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
         )?;
-        dialog.SetTitle(w!("Файл закладок Cirrio"))?;
+        dialog.SetTitle(match purpose {
+            PICK_HISTORY => w!("История браузера · JSON"),
+            PICK_PASSWORDS => w!("CSV паролей браузера"),
+            _ => w!("Закладки браузера · HTML или JSON"),
+        })?;
         dialog.Show(Some(Window(owner)))?;
         let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let text = path.to_string();

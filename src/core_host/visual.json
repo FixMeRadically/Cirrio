@@ -49,6 +49,9 @@
     "snap": "Быстрые"
   },
   "background": {
+    "satin": "Атлас",
+    "lagoon": "Лагуна",
+    "ember": "Заря",
     "aurora": "Аврора",
     "pearl": "Жемчуг",
     "paper": "Бумага",

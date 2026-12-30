@@ -113,10 +113,11 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
         let find = |c: &Controller| c.snapshot().tabs.into_iter().find(|t| t.id.key() == msg.id);
         match msg.op {
             OPEN | 10 | 16 if c.snapshot().tabs.len() >= LIMIT => return None,
-            13..=15 => {
+            13..=15 | 17 => {
                 let id = if msg.id == 0 { active } else { find(c)?.id };
                 let pos = c.snapshot().tabs.iter().position(|t| t.id == id)?;
                 match msg.op {
+                    17 => c.move_tab(pos, text.parse().ok()?).ok()?,
                     13 => c.toggle_pin(pos).ok()?,
                     14 => c.move_tab(pos, pos.saturating_sub(1)).ok()?,
                     _ => c

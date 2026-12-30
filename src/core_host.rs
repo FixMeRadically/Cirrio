@@ -933,23 +933,23 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
-        PICK_BOOKMARKS => {
+        PICK_BOOKMARKS | PICK_HISTORY | PICK_PASSWORDS => {
             if private_window() {
                 return 0;
             }
-            let result = pick_file(hwnd);
+            let result = pick_file(hwnd, message);
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
                 match result {
                     Ok(path) => state.profile.selected_path(
                         state.controller.engine_mut(),
-                        PICK_BOOKMARKS,
+                        message,
                         &path,
                     ),
                     Err(e) if e.code().0 as u32 != 0x800704c7 => {
                         MessageBoxW(
                             hwnd,
-                            wide(&format!("Не удалось открыть файл закладок. {e}")).as_ptr(),
+                            wide(&format!("Не удалось открыть файл импорта. {e}")).as_ptr(),
                             wide("Cirrio").as_ptr(),
                             MB_ICONERROR,
                         );

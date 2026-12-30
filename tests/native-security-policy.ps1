@@ -6,6 +6,7 @@ foreach ($needle in @(
     'os_crypt_async::Init(local_state_.get())',
     'os_crypt_async::DPAPIKeyProvider',
     'params->enable_encrypted_cookies = true',
+    'params->cookie_manager_params->block_third_party_cookies = true',
     'bool IsOffTheRecord() override { return off_the_record_; }',
     'os_crypt_async::InitWithExistingKey',
     'FLAG_WIN_EXCLUSIVE_WRITE',

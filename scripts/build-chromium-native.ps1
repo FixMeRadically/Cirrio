@@ -12,10 +12,10 @@ $controller = Join-Path $PSScriptRoot '../engine/controller'
 if ($LASTEXITCODE) { throw 'Rust Core bridge build failed' }
 $depot = Join-Path $Root 'depot_tools'
 $src = Join-Path $Root 'checkout\src'
-if ((git -C $depot rev-parse HEAD) -cne 'f16280dcfa3b87960a46ddd57f019f0f6a66c683') {
+if ((git -c "safe.directory=$depot" -C $depot rev-parse HEAD) -cne 'f16280dcfa3b87960a46ddd57f019f0f6a66c683') {
     throw 'Unexpected depot_tools revision'
 }
-if ((git -C $src remote get-url origin) -cne $pin.source) { throw 'Unexpected Chromium remote' }
+if ((git -c "safe.directory=$src" -C $src remote get-url origin) -cne $pin.source) { throw 'Unexpected Chromium remote' }
 $env:PATH = "$depot;$env:PATH"
 $env:DEPOT_TOOLS_UPDATE = '0'
 $env:DEPOT_TOOLS_METRICS = '0'
@@ -27,16 +27,18 @@ $env:GIT_CONFIG_KEY_1 = 'core.longpaths'
 $env:GIT_CONFIG_VALUE_1 = 'true'
 $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules"
 if (!$env:vs2026_install) { $env:vs2026_install = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools' }
+$actualCommit = (& git -c "safe.directory=$src" -C $src rev-parse HEAD).Trim()
+if (!$Sync -and $actualCommit -cne $pin.commit) { throw "Chromium checkout does not match manifest ($actualCommit)" }
 Push-Location $src
 try {
     if ($Sync) {
         if ((Get-CirrioTag $pin.version) -cne $pin.commit) { throw 'Official tag mismatch' }
         & "$depot\gclient.bat" sync --revision "src@$($pin.commit)" --no-history --nohooks --jobs=8
         if ($LASTEXITCODE) { throw 'Chromium sync failed' }
+        if ((git rev-parse HEAD) -cne $pin.commit) { throw 'Chromium sync revision mismatch' }
         & "$depot\gclient.bat" runhooks
         if ($LASTEXITCODE) { throw 'Chromium hooks failed' }
     }
-    if ((git rev-parse HEAD) -cne $pin.commit) { throw 'Chromium checkout does not match manifest' }
     if (!(Test-Path cirrio)) {
         New-Item cirrio -ItemType Directory | Out-Null
         New-Item cirrio\.cirrio-source -ItemType File | Out-Null
@@ -58,7 +60,7 @@ try {
     New-Item $out -ItemType Directory -Force | Out-Null
     $gnArgs = @('is_debug = false','is_component_build = false','symbol_level = 0',
         'blink_symbol_level = 0','target_cpu = "x64"','is_official_build = false',
-        'root_extra_deps = [ "//cirrio:cirrio_native" ]') -join [Environment]::NewLine
+        'root_extra_deps = [ "//cirrio:cirrio_native" ]','use_remoteexec = false') -join [Environment]::NewLine
     $argsPath = "$src\$out\args.gn"
     $argsChanged = !(Test-Path $argsPath) -or [IO.File]::ReadAllText($argsPath).Trim() -cne $gnArgs
     if ($argsChanged) {

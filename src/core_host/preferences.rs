@@ -59,7 +59,10 @@ pub(super) fn valid_board(value: &Value) -> bool {
         else {
             return false;
         };
-        if catalog()["clock"].get(style).is_none() || text.len() > 2048 {
+        if (catalog()["clock"].get(style).is_none()
+            && (kind == "clock" || catalog()["shapes"].get(style).is_none()))
+            || text.len() > 2048
+        {
             return false;
         }
         match kind {
@@ -68,8 +71,8 @@ pub(super) fn valid_board(value: &Value) -> bool {
                 .is_some_and(crate::address::persistable),
             "note" => true,
             "tiles" | "search" => text.is_empty() && unique.insert(kind),
-            "greeting" | "clock" | "date" | "calendar" | "settings" | "downloads" | "history"
-            | "bookmarks" => text.is_empty(),
+            "utc" | "progressDay" | "progressYear" | "greeting" | "clock" | "date" | "calendar"
+            | "settings" | "downloads" | "history" | "bookmarks" => text.is_empty(),
             _ => false,
         }
     })

@@ -56,6 +56,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/pref_service_factory.h"
 #include "services/network/public/cpp/cookie_encryption_provider_impl.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "sandbox/win/src/sandbox_types.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -556,6 +557,9 @@ class Browser final : public content::ContentBrowserClient {
     params->user_agent = GetUserAgent();
     params->accept_language = "ru-RU,ru;q=0.9,en;q=0.8";
     params->enable_zstd = true;
+    if (!params->cookie_manager_params)
+      params->cookie_manager_params = network::mojom::CookieManagerParams::New();
+    params->cookie_manager_params->block_third_party_cookies = true;
 #if defined(CIRRIO_AUTHN_FIXTURE)
     auto extra = cert_verifier::mojom::AdditionalCertificates::New();
     auto leaf = cert_verifier::mojom::CertWithConstraints::New();
