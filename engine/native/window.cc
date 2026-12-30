@@ -99,6 +99,9 @@ class PanelConfig final : public content::WebUIConfig {
   Action action_;
 };
 
+constexpr int kTabRowId = 1001;
+constexpr int kTabStripId = 1002;
+
 class CirrioFrame final : public views::FrameView {
   METADATA_HEADER(CirrioFrame, views::FrameView)
  public:
@@ -114,17 +117,19 @@ class CirrioFrame final : public views::FrameView {
     }
     // Only the empty space in the strip is a caption. Keep the web page,
     // every tab and all toolbar buttons in the client area.
-    auto* root = GetWidget()->GetContentsView();
-    if (!root || root->children().empty())
+    // GetContentsView() includes the non-client frame itself. Resolve our
+    // views in the client tree, even if a Windows hit test arrives mid-layout.
+    auto* root = GetWidget()->GetClientContentsView();
+    auto* row = root ? root->GetViewByID(kTabRowId) : nullptr;
+    if (!row || !row->GetVisible())
       return HTCLIENT;
-    auto* row = root->children().front().get();
     auto local = views::View::ConvertPointToTarget(this, row, point);
     if (!row->GetLocalBounds().Contains(local))
       return HTCLIENT;
     for (views::View* child : row->children()) {
       if (!child->GetVisible() || !child->bounds().Contains(local))
         continue;
-      if (child != row->children().at(1))
+      if (child->GetID() != kTabStripId)
         return HTCLIENT;
       auto pos = views::View::ConvertPointToTarget(row, child, local);
       for (views::View* item : child->children())
@@ -360,6 +365,7 @@ Window::Window(content::BrowserContext* context,
   auto root = std::make_unique<views::BoxLayoutView>();
   root->SetOrientation(views::BoxLayout::Orientation::kVertical);
   tab_row_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
+  tab_row_->SetID(kTabRowId);
   bar_ = root->AddChildView(std::make_unique<views::BoxLayoutView>());
   for (auto* row : {tab_row_.get(), bar_.get()}) {
     row->SetInsideBorderInsets(gfx::Insets::VH(row == bar_ ? 10 : 7, 10));
@@ -392,6 +398,7 @@ Window::Window(content::BrowserContext* context,
   brand->SetMinSize(gfx::Size(private_ ? 118 : 100, 38));
   brand->SetMaxSize(gfx::Size(private_ ? 118 : 100, 38));
   strip_ = tab_row_->AddChildView(std::make_unique<views::BoxLayoutView>());
+  strip_->SetID(kTabStripId);
   strip_->SetBetweenChildSpacing(6);
   tab_row_->SetFlexForView(strip_, 1);
   plus_ = tool(strip_, u"Новая вкладка", u"\ue710", bind(&Window::NewBlank));

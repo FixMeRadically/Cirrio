@@ -14,6 +14,16 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class CirrioTestWindow {
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr wp, IntPtr lp,
+                                            uint flags, uint timeout, out IntPtr result);
+    public static int HitTest(IntPtr window, int x, int y) {
+        IntPtr result;
+        var point = new IntPtr((x & 0xffff) | (y << 16));
+        if (SendMessageTimeoutW(window, 0x84, IntPtr.Zero, point, 2, 2000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("WM_NCHITTEST failed or timed out");
+        return result.ToInt32();
+    }
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint options);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
     delegate bool Callback(IntPtr window, IntPtr context);
@@ -90,8 +100,9 @@ function Open-Page([string]$path) {
     # Resolve the toolbar before entering the address. A background window
     # receives navigation events while UI Automation walks the document.
     $go = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Перейти' } | Select-Object -First 1
+    $invoke = $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
     $address.SetValue("$origin/$path")
-    $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $invoke.Invoke()
     Start-Sleep -Milliseconds 180
 }
 function Request-Download {
@@ -138,7 +149,9 @@ function Start-PreviewSession {
 }
 function Stop-PreviewSession {
     Invoke-Control 'Закрыть'
-    if (!$proc.WaitForExit(8000) -or $proc.ExitCode -or !$err.Wait(3000)) { throw 'Unclean shutdown' }
+    if (!$proc.WaitForExit(8000)) { throw "Window still open after close (HWND $([CirrioTestWindow]::Find($proc.Id)))" }
+    if ($proc.ExitCode) { throw "Unclean shutdown: exit $($proc.ExitCode)" }
+    if (!$err.Wait(3000)) { throw 'Diagnostics pipe still open after shutdown' }
     Assert-NativeDiagnostics
 }
 function Assert-NativeDiagnostics {
@@ -189,7 +202,7 @@ try {
     $start.UseShellExecute = $false
     $start.EnvironmentVariables['LOCALAPPDATA'] = $dir.FullName
     $start.EnvironmentVariables['CIRRIO_SHOW_INACTIVE'] = '1'
-    if ($AuthnOnly) { $start.EnvironmentVariables.Remove('CIRRIO_SHOW_INACTIVE') }
+    if ($AuthnOnly -or $SecurityOnly) { $start.EnvironmentVariables.Remove('CIRRIO_SHOW_INACTIVE') }
     $start.RedirectStandardError = $true
     $start.Arguments = '--unexpected-user-switch'
     $proc = [Diagnostics.Process]::Start($start)
@@ -214,6 +227,28 @@ try {
     }
     if ($FrameOnly) {
         Add-Type -AssemblyName System.Drawing
+        function Assert-FrameHitTests {
+            # UIA Invoke bypasses WM_NCHITTEST. Probe screen coordinates even
+            # if the real cursor never enters the window during this test.
+            $bounds = $ui.Current.BoundingRectangle
+            if ([CirrioTestWindow]::HitTest($hwnd, $bounds.X + $bounds.Width/2, $bounds.Y + $bounds.Height/2) -ne 1) {
+                throw 'Expected HTCLIENT over web content'
+            }
+            $buttons = Get-Controls Button
+            $areas = @{}
+            foreach ($label in 'Cirrio','Закрыть','Новая вкладка','Список вкладок','Закрыть окно','Назад') {
+                $area = ($buttons | Where-Object { $_.Current.Name -ceq $label } | Select-Object -First 1).Current.BoundingRectangle
+                if (!$area -or $area.IsEmpty -or [CirrioTestWindow]::HitTest($hwnd, $area.X + $area.Width/2, $area.Y + $area.Height/2) -ne 1) {
+                    throw "Expected HTCLIENT over $label"
+                }
+                $areas[$label] = $area
+            }
+            $plus = $areas['Новая вкладка']
+            $gap = ($plus.Right + $areas['Список вкладок'].Left)/2
+            if ([CirrioTestWindow]::HitTest($hwnd, $gap, $plus.Y + $plus.Height/2) -ne 2) {
+                throw 'Expected HTCAPTION between new tab and tab list'
+            }
+        }
         function Save-Strip([string]$name) {
             Start-Sleep -Milliseconds 650
             $bmp = [Drawing.Bitmap]::new([int]$ui.Current.BoundingRectangle.Width,155)
@@ -236,9 +271,11 @@ try {
             } finally { $bmp.Dispose() }
         }
         Save-Strip home
+        Assert-FrameHitTests
         Invoke-Control 'Развернуть или восстановить'
         Wait-Native { [CirrioTestWindow]::IsZoomed($hwnd) } 'maximize'
         Save-Strip maximized
+        Assert-FrameHitTests
         Invoke-Control 'Развернуть или восстановить'
         Wait-Native { ![CirrioTestWindow]::IsZoomed($hwnd) } 'restore'
         Open-Page one
@@ -246,6 +283,7 @@ try {
         Wait-Native { Test-Path "$dir\tab-icon" } 'site favicon request'
         if ((Get-Content "$dir\tab-icon" -Raw) -ne 'anonymous') {throw 'Cookie sent with icon'}
         Save-Strip site
+        Assert-FrameHitTests
         Stop-PreviewSession
         'Window controls and tab icon passed'
         return
@@ -517,7 +555,7 @@ try {
     }
     if ($err -and $err.Wait(1500)) { $err.Result -split "\n" | Select-Object -First 6 | Write-Host }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
-    foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request','tab-icon') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
     if (Test-Path -LiteralPath $preview) {
         $chromium = Join-Path $preview 'Chromium'
