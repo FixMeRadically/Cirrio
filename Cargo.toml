@@ -1,6 +1,6 @@
 [package]
 name = "cirrio"
-version = "0.4.2"
+version = "0.4.3"
 autobins = false
 edition = "2021"
 build = "build.rs"
