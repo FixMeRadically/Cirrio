@@ -88,5 +88,6 @@ try {
     }
     (Get-FileHash $patch).Hash | Set-Content "$out/cirrio-patch.sha256"
     Copy-Item -LiteralPath "$controller/target/release/cirrio_controller.dll" -Destination $out -Force
+    Copy-Item -LiteralPath "$controller/target/release/cirrio_update.exe" -Destination $out -Force
     Get-FileHash "$out\cirrio_native.exe","$out\cirrio_controller.dll","$out\cirrio_native.pak","$out\args.gn"
 } finally { Pop-Location }

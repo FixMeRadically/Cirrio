@@ -2,11 +2,16 @@ window.cirrioAction = action => chrome.send('cirrio', [action])
 const downloadPanel = document.documentElement.dataset.page === 'downloads'
 let lastDownloadState
 let initialized = false
+let updateTimer
 window.receiveCirrio = json => {
   // Rebuilding identical rows while a button is pressed loses the click
   // and moves keyboard focus. Only update the journal when it changes.
   if (downloadPanel && json === lastDownloadState) return
-  window.syncCirrio(JSON.parse(json))
+  const data = JSON.parse(json)
+  window.syncCirrio(data)
+  clearTimeout(updateTimer)
+  if (data.checking && !document.hidden)
+    updateTimer = setTimeout(() => window.cirrioAction('sync'), 1000)
   initialized = true
   if (downloadPanel) lastDownloadState = json
 }

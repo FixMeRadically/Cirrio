@@ -37,15 +37,43 @@ Function welcome
   GetDlgItem $0 $HWNDPARENT 1
   SendMessage $0 ${WM_SETTEXT} 0 "STR:Установить"
 FunctionEnd
+Var stage
 Section
-  IfFileExists "$INSTDIR\*.*" 0 empty
-    MessageBox MB_ICONSTOP "Папка уже существует. Удали прежнюю Preview через RemovePreview.exe." /SD IDOK
+  StrCpy $stage "$INSTDIR"
+  StrCmp $INSTDIR "$LOCALAPPDATA\Programs\CirrioNativePreview" 0 checkdir
+    System::Call 'kernel32::GetCurrentProcessId() i .r0'
+    StrCpy $stage "$INSTDIR.stage-$0"
+  checkdir:
+  IfFileExists "$stage\*.*" 0 empty
+    MessageBox MB_ICONSTOP "Папка распаковки занята. Повтори установку." /SD IDOK
     SetErrorLevel 2
     Abort
   empty:
-  SetOutPath "$INSTDIR"
+  SetOutPath "$stage"
   !include "..\dist\native-files.nsh"
-  WriteUninstaller "$INSTDIR\RemovePreview.exe"
+  WriteUninstaller "$stage\RemovePreview.exe"
+  StrCmp $stage $INSTDIR done
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "..\dist\payload.json"
+  File "..\dist\cirrio_update.exe"
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\cirrio_update.exe" --deploy "$stage" "$EXEPATH"' $0
+  IfErrors failed
+  StrCmp $0 0 shortcuts
+  failed:
+    StrCpy $INSTDIR "$stage"
+    !include "..\dist\native-remove.nsh"
+    Delete "$INSTDIR\RemovePreview.exe"
+    RMDir "$INSTDIR"
+    MessageBox MB_ICONSTOP "Не удалось обновить Cirrio. Закрой окна Cirrio, проверь свободное место и повтори установку." /SD IDOK
+    SetErrorLevel 3
+    Abort
+  shortcuts:
+    SetOutPath "$INSTDIR"
+    CreateShortCut "$DESKTOP\Cirrio.lnk" "$INSTDIR\cirrio_native.exe" "" "$INSTDIR\cirrio_native.exe" 0
+    CreateShortCut "$SMPROGRAMS\Cirrio.lnk" "$INSTDIR\cirrio_native.exe" "" "$INSTDIR\cirrio_native.exe" 0
+  done:
 SectionEnd
 Section "Uninstall"
   !include "..\dist\native-remove.nsh"

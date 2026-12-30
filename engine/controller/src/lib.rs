@@ -176,6 +176,7 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
             }
             12 => {
                 c.shutdown();
+                pages::apply_update();
                 *state = None;
                 return Some(());
             }

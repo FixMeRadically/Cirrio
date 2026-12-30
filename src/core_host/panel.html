@@ -228,7 +228,17 @@ window.syncCirrio=data=>{
             }))
             $('#version').textContent='Cirrio '+data.version
             const check=$('[data-action="update"]')
-            check.disabled=data.checking
+            check.disabled=!!(data.checking || data.updateDisabled)
+            check.hidden=!!data.updateDisabled
+            let status=$('#releaseState')
+            if(!status){
+                status=node('div','')
+                status.id='releaseState'
+                status.setAttribute('role','status')
+                $('#version').parentElement.append(status)
+            }
+            status.textContent=data.releaseState || ''
+            status.hidden=!data.releaseState
             check.textContent=data.checking?'Идёт проверка…':'Проверить обновления'
         }
     }

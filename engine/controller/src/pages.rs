@@ -9,6 +9,11 @@ use super::{
 use crate::preferences::{read_limited, save, template, Settings};
 use serde_json::{json, Value};
 use std::{cell::RefCell, fs::File, path::Path};
+use std::{
+    path::PathBuf,
+    process::{Child, Command},
+    time::Instant,
+};
 const MAX_STATE: usize = 512 * 1024;
 const PAGES: [(&str, &str, Panel); 5] = [
     ("home", "Новая вкладка", Panel::Home),
@@ -22,6 +27,59 @@ struct Session {
     _lock: File,
     previous: String,
     welcomed: bool,
+    updater: Option<Child>,
+    last_check: Option<Instant>,
+}
+fn update_paths() -> Option<(PathBuf, PathBuf)> {
+    if private_window() {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let exe = std::env::current_exe().ok()?;
+    if exe != root.join("Programs/CirrioNativePreview/cirrio_native.exe") {
+        return None;
+    }
+    let helper = exe.with_file_name("cirrio_update.exe");
+    helper
+        .is_file()
+        .then(|| (helper, root.join("CirrioNative/Updates")))
+}
+pub fn apply_update() {
+    if let Some((helper, dir)) = update_paths() {
+        if dir.join("ready-native.json").is_file() {
+            let _ = Command::new(helper).arg("--apply").current_dir(dir).spawn();
+        }
+    }
+}
+impl Session {
+    fn checking(&mut self) -> bool {
+        if let Some(child) = self.updater.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                return true;
+            }
+            self.updater = None;
+        }
+        false
+    }
+    fn check(&mut self, manual: bool) -> Option<()> {
+        if self.checking()
+            || (!manual
+                && self
+                    .last_check
+                    .is_some_and(|t| t.elapsed().as_secs() < 21600))
+        {
+            return Some(());
+        }
+        self.last_check = Some(Instant::now());
+        let (helper, _) = update_paths()?;
+        self.updater = Some(
+            Command::new(helper)
+                .arg(if manual { "--check" } else { "--auto" })
+                .spawn()
+                .ok()?,
+        );
+        Some(())
+    }
 }
 thread_local! {static SESSION:RefCell<Option<Session>>=const{RefCell::new(None)};}
 fn session<T>(run: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
@@ -88,6 +146,8 @@ fn open(root: &Path) -> Option<Session> {
         _lock: lock,
         previous: String::new(),
         welcomed: false,
+        updater: None,
+        last_check: None,
     })
 }
 pub fn engine() -> &'static str {
@@ -123,7 +183,7 @@ fn resource(page: usize, script: bool) -> Option<String> {
         ));
     }
     let head = before.replace("script-src 'unsafe-inline'", "script-src 'self'");
-    let head=head.replace("</style>",r#"header [data-action=update],#settings .row:has([data-action=cookies],[data-action=ask-each-time],[data-action=ask]),#settings .row:has(#vault){display:none!important}</style>"#)
+    let head=head.replace("</style>",r#"#settings .row:has([data-action=cookies],[data-action=ask-each-time],[data-action=ask]),#settings .row:has(#vault){display:none!important}</style>"#)
       .replace("Cirrio спрашивает перед доступом к камере, микрофону, геолокации и уведомлениям.","Геолокация разрешается до смены вкладки или страницы. Остальные запросы отклоняются.")
       .replace("Для программ и архивов появится дополнительный запрос.","Доступны TXT, PNG, JPEG и WebM до 100 МиБ с подтверждением.")
       .replace("Заполнение остаётся привязано к активному HTTPS-источнику.","Автозаполнение в Preview отключено.")
@@ -145,6 +205,12 @@ fn valid_links(links: &[Value]) -> bool {
 }
 fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
     let (_, _, panel) = *PAGES.get(page)?;
+    let action = if panel == Panel::Settings && action == "update" {
+        session.check(true)?;
+        "sync"
+    } else {
+        action
+    };
     let p = &mut session.profile;
     let mut engine = ChromiumEngine::default();
     let permitted = if action.starts_with("studio:") {
@@ -248,6 +314,14 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
     }
     if panel == Panel::Settings {
         result["version"] = json!(concat!(env!("CARGO_PKG_VERSION"), " · Native Preview"));
+        let paths = update_paths();
+        result["updateDisabled"] = json!(paths.is_none());
+        result["checking"] = json!(session.checking());
+        if let Some((_, dir)) = paths {
+            if let Ok(bytes) = read_limited(&dir.join("status.txt"), 512) {
+                result["releaseState"] = json!(String::from_utf8_lossy(&bytes));
+            }
+        }
     }
     if let Some(effect) = engine.effect {
         result["effect"] = json!(effect);
@@ -366,6 +440,7 @@ fn command(op: u32, action: &str) -> Option<String> {
             22 if !action.is_empty() && !private_window() => p.suggest(action),
             23 => {
                 protection::poll();
+                let _ = s.check(false);
                 Some("ok".into())
             }
             _ => None,

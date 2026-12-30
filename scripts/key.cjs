@@ -65,6 +65,28 @@ if (process.argv[2] === 'init') {
 } else if (process.argv[2] === 'check') {
   signingKey()
   console.log('Protected signing key matches public.pem')
+} else if (process.argv[2] === 'native') {
+  const { version } = require('../package.json')
+  const pin = require('../engine/chromium.json')
+  const { chromium, revision, installer, commit, version: packaged } = JSON.parse(fs.readFileSync('dist/native-preview.json'))
+  const exe = fs.readFileSync('dist/Cirrio-Native-Preview.exe')
+  const size = exe.length
+  const digest = crypto.createHash('sha256').update(exe).digest('hex')
+  if (size > 240 * 1024 * 1024 || !size || installer !== digest.toUpperCase() ||
+      chromium !== pin.version || revision !== pin.previewRevision || commit !== pin.commit ||
+      packaged !== version)
+    throw Error('Native package mismatch or too large for legacy clients')
+  const key = signingKey()
+  const sign = message => crypto.sign(null, Buffer.from(message), key).toString('base64')
+  const signature = sign(version + ':' + digest)
+  const nativeSignature = sign(
+    `Cirrio/native/windows-x64/v1:${version}:${chromium}:${revision}:${size}:${digest}`,
+  )
+  const data = JSON.stringify({ version, digest, signature, chromium, revision, size, nativeSignature })
+  if (Buffer.byteLength(data) > 4096) throw Error('Manifest too large')
+  for (const suffix of ['', '-offline'])
+    fs.writeFileSync('dist/Cirrio-' + version + suffix + '.exe', exe)
+  fs.writeFileSync('dist/cirrio.json', data)
 } else if (process.argv.length === 2) {
   const { version } = require('../package.json')
   const exe = fs.readFileSync('dist/Cirrio-' + version + '-offline.exe')
@@ -85,5 +107,5 @@ if (process.argv[2] === 'init') {
     throw Error('Invalid signature')
   fs.writeFileSync('dist/cirrio.json', JSON.stringify(manifest))
 } else {
-  throw Error('Usage: node scripts/key.cjs [init|check]')
+  throw Error('Usage: node scripts/key.cjs [init|check|native]')
 }

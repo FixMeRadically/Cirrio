@@ -21,6 +21,8 @@
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
@@ -753,11 +755,14 @@ void Window::FinishRetiring(base::WeakPtr<Page> page) {
 }
 
 // Viz may still sample the outgoing WebUI surface when the next document
-// commits, including fast panel-to-panel changes. Keep the old contents
-// until presentation, preserve history, and never replace a live website.
+// commits. Preserve history and keep the old contents until presentation.
+// Sites with exit handlers always follow Chromium's normal navigation path.
 bool Window::LeavePanel(const GURL& target) {
+  const auto& from = active_->GetLastCommittedURL();
+  const bool to_panel = IsPanelURL(target) && from.SchemeIsHTTPOrHTTPS() &&
+                        !active_->NeedToFireBeforeUnloadOrUnloadEvents();
   if ((!target.SchemeIsHTTPOrHTTPS() && !IsPanelURL(target)) ||
-      !IsPanelURL(active_->GetLastCommittedURL()) ||
+      (!IsPanelURL(from) && !to_panel) ||
       active_->GetController().GetPendingEntry() || !CanNavigate(target))
     return false;
   auto it = std::ranges::find_if(
@@ -781,6 +786,16 @@ bool Window::LeavePanel(const GURL& target) {
   it->page->GetController().LoadURL(target, content::Referrer(),
                                     ui::PAGE_TRANSITION_TYPED, {});
   Select(it->page.get());
+  if (to_panel) {
+    previous_panel_->SetAudioMuted(true);
+    // Bounds retention if a hidden window never presents a new frame.
+    content::GetUIThreadTaskRunner({})->PostDelayedTask(
+        FROM_HERE, base::BindOnce(
+            [](base::WeakPtr<Window> self, uint64_t epoch) {
+              if (self && self->surface_epoch_ == epoch)
+                self->Retire(std::move(self->previous_panel_));
+            }, weak_.GetWeakPtr(), surface_epoch_), base::Seconds(1));
+  }
   return true;
 }
 void Window::DidFirstVisuallyNonEmptyPaint() {
@@ -806,6 +821,14 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   else
     params.desired_renderer_state = Page::CreateParams::kNoRendererProcess;
   auto page = Page::Create(params);
+  auto* item = page.get();
+  AttachTab(std::move(page), id);
+  item->GetController().LoadURL(target, content::Referrer(),
+                                ui::PAGE_TRANSITION_TYPED, {});
+  Select(item);
+}
+
+void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
   page->SetPageBaseBackgroundColor(dark_ ? 0xff232324 : 0xfff4f6fb);
   page->SetDelegate(this);
   auto* item = page.get();
@@ -828,9 +851,78 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   tabs_.push_back({id, std::move(page), label, group, close,
                    std::make_unique<SiteIcon>(item, label, this)});
-  item->GetController().LoadURL(target, content::Referrer(),
-                                ui::PAGE_TRANSITION_TYPED, {});
-  Select(item);
+}
+
+Page* Window::AdoptLink(Page* source, std::unique_ptr<Page> page,
+                        const GURL& target, WindowOpenDisposition disposition,
+                        bool gesture) {
+  if (!source || source != active_ || !gesture || !page ||
+      !source->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+      !target.SchemeIsHTTPOrHTTPS() || !CanNavigate(target) ||
+      page->GetBrowserContext() != context_)
+    return nullptr;
+  using D = WindowOpenDisposition;
+  if (disposition != D::kNewForegroundTab && disposition != D::kNewBackgroundTab &&
+      disposition != D::kNewWindow && disposition != D::kNewPopup)
+    return nullptr;
+  Message msg{0, kOpen, 0, 0, {}};
+  if (!dispatch_(&msg) || msg.op != kOpen)
+    return nullptr;
+  auto* item = page.get();
+  AttachTab(std::move(page), msg.id);
+  if (disposition == D::kNewBackgroundTab) {
+    auto old = std::ranges::find_if(tabs_, [source](const Tab& t) {
+      return t.page.get() == source;
+    });
+    if (old != tabs_.end())
+      Command(kSelect, old->id);
+  } else {
+    Select(item);
+  }
+  return item;
+}
+
+Page* Window::AddNewContents(Page* source, std::unique_ptr<Page> page,
+                             const GURL& target, WindowOpenDisposition disposition,
+                             const blink::mojom::WindowFeatures&, bool gesture,
+                             bool* blocked) {
+  auto* result = AdoptLink(source, std::move(page), target, disposition, gesture);
+  if (blocked)
+    *blocked = !result;
+  return result;
+}
+
+Page* Window::OpenURLFromTab(Page* source, const content::OpenURLParams& params,
+    base::OnceCallback<void(content::NavigationHandle&)> callback) {
+  if (!source || source != active_ || !params.url.SchemeIsHTTPOrHTTPS() ||
+      !CanNavigate(params.url))
+    return nullptr;
+  Page* target = source;
+  if (params.disposition != WindowOpenDisposition::kCurrentTab) {
+    if (!params.user_gesture)
+      return nullptr;
+    Page::CreateParams create(context_);
+    create.initially_hidden = true;
+    create.site_instance = params.source_site_instance;
+    target = AdoptLink(source, Page::Create(create), params.url,
+                       params.disposition, params.user_gesture);
+    if (!target)
+      return nullptr;
+  }
+  auto handle = target->GetController().LoadURLWithParams(
+      content::NavigationController::LoadURLParams(params));
+  if (callback && handle)
+    std::move(callback).Run(*handle);
+  return target;
+}
+
+void Window::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
+  if (!web_ || !active_)
+    return;
+  Dismiss();
+  access_->SetGrant(nullptr);
+  granted_ = {};
+  Sync();
 }
 
 std::string Window::ReadPanel(uint32_t op, const std::string& action) const {
@@ -1024,6 +1116,8 @@ void Window::Sync() {
   for (auto& t : tabs_) {
     strip_->SetFlexForView(t.group, tabs_.size() > 3 ? 1 : 0);
     std::u16string name = t.page->GetTitle().substr(0, 22);
+    if (t.page->IsCrashed())
+      name = u"Сбой вкладки · F5";
     if (name.empty() || t.page->GetVisibleURL().IsAboutBlank())
       name = u"Новая";
     if (static_cast<size_t>(&t - tabs_.data()) < pins_)

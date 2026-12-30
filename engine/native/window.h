@@ -54,6 +54,18 @@ class Window final : public views::TextfieldController,
   void Pick(uint64_t id);
   void Reopen();
   void NewTab(const GURL& url, uint64_t id);
+  void AttachTab(std::unique_ptr<content::WebContents> page, uint64_t id);
+  content::WebContents* AdoptLink(content::WebContents* source,
+      std::unique_ptr<content::WebContents> page, const GURL& target,
+      WindowOpenDisposition disposition, bool gesture);
+  content::WebContents* AddNewContents(content::WebContents* source,
+      std::unique_ptr<content::WebContents> page, const GURL& target,
+      WindowOpenDisposition disposition, const blink::mojom::WindowFeatures&,
+      bool gesture, bool* blocked) override;
+  content::WebContents* OpenURLFromTab(content::WebContents* source,
+      const content::OpenURLParams& params,
+      base::OnceCallback<void(content::NavigationHandle&)> callback) override;
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
   void ShowPage(size_t index);
   void SaveSession();
   void RestoreSession();

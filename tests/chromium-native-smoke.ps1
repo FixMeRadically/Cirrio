@@ -3,6 +3,8 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$SecurityOnly,
       [switch]$LifecycleOnly,
       [switch]$FrameOnly,
+      [switch]$SitesOnly,
+      [switch]$LatestOnly,
       [switch]$AuthnOnly,
       [switch]$PrivateSession,
       [ValidateRange(0,100)][int]$Switches = 0,
@@ -204,6 +206,16 @@ try {
     Wait-Native { Test-Path "$dir\port" } 'loopback fixture'
     $origin = 'http://127.0.0.1:' + [int](Get-Content "$dir\port" -Raw)
     $start = [Diagnostics.ProcessStartInfo]::new()
+    if ($LatestOnly) {
+        $release = Get-Content "$PSScriptRoot/../dist/native-preview.json" -Raw | ConvertFrom-Json
+        $app = "$dir\Programs\CirrioNativePreview"
+        $setup = "$PSScriptRoot/../dist/Cirrio-Native-Preview.exe"
+        if ((Get-FileHash $setup).Hash -cne $release.installer) { throw 'Stale package' }
+        $job = Start-Process -FilePath $setup -ArgumentList "/S /D=$app" -Wait -WindowStyle Hidden -PassThru
+        if ($job.ExitCode) { throw 'Test install failed' }
+        $Browser = "$app\cirrio_native.exe"
+        $updates = "$dir\CirrioNative\Updates"
+    }
     $start.FileName = (Resolve-Path $Browser).Path
     $start.WorkingDirectory = Split-Path $start.FileName
     $start.UseShellExecute = $false
@@ -225,6 +237,57 @@ try {
     }
     Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($LatestOnly) {
+        $marker = "$updates\checked-$($release.version)"
+        Wait-Native { Test-Path -LiteralPath $marker } 'automatic Latest check'
+        $first = (Get-Item $marker).LastWriteTimeUtc
+        Invoke-Control 'Настройки'
+        Invoke-Control 'Проверить обновления'
+        Wait-Native { (Get-Item $marker).LastWriteTimeUtc -gt $first } 'manual Latest check'
+        Wait-Native { (Get-Controls Text).Current.Name -match 'Новых совместимых обновлений нет' } 'visible Latest result'
+        Get-Content "$updates\status.txt"
+        Stop-PreviewSession
+        'Latest settings and automatic verification passed'
+        return
+    }
+    if ($SitesOnly) {
+        "$(Get-Date -Format HHmmss.fff) link fixture"
+        Open-Page compat
+        Wait-Page Compatible compat
+        Wait-Native { (Get-Controls Hyperlink).Current.Name -contains 'New tab fixture' } 'fixture link'
+        $link = (Get-Controls Hyperlink | Where-Object { $_.Current.Name -eq 'New tab fixture' } | Select-Object -First 1)
+        $link.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-Page Second two
+        Invoke-Control 'Закрыть'
+        Wait-Page Compatible compat
+        $bad = @()
+        foreach ($site in 'https://example.com/','https://github.com/','https://www.wikipedia.org/','https://www.youtube.com/','https://developer.mozilla.org/en-US/') {
+            $go = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Перейти' } | Select-Object -First 1
+            $action = $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $address.SetValue($site)
+            $action.Invoke()
+            $limit = [datetime]::UtcNow.AddSeconds(22)
+            $hostName = ([uri]$site).Host
+            do {
+                Start-Sleep -Milliseconds 350
+                if ($proc.HasExited) { throw "Browser exited at $hostName" }
+                $title = (Get-Controls Button).Current.Name | Where-Object { $_ -match '^●  ' } | Select-Object -First 1
+                $loaded = ([uri]$address.Current.Value).Host -eq $hostName -and $title -cmatch '^●  (Example Domain|GitHub|Wikipedia|YouTube|MDN|Mozilla|Ошибка|Сбой)'
+            } until ($loaded -or [datetime]::UtcNow -gt $limit)
+            "$(Get-Date -Format HHmmss.fff) $hostName $title"
+            if (!$loaded -or $title -match 'Ошибка|Сбой') { $bad += $hostName }
+            Invoke-Control 'Главная'
+            Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' -and (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'return to home'
+        }
+        "$(Get-Date -Format HHmmss.fff) closing"
+        Stop-PreviewSession
+        if ($err.Result -match 'GPU process exited unexpectedly|GPU process isn.t usable|FATAL:') {
+            throw 'Unexpected failure during site checks'
+        }
+        if ($bad.Count) { throw "Public site checks failed: $bad" }
+        'Public sites and new tab passed'
+        return
+    }
     if ($AuthnOnly) {
         $origin = 'https://localhost:' + [int](Get-Content "$dir\tls-port" -Raw)
         Open-Page authn
@@ -584,6 +647,15 @@ try {
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
     foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request','tab-icon') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
+    if ($LatestOnly -and $dir.Name -match '^cirrio-native-[0-9a-f-]{36}$') {
+        foreach ($child in 'Programs','CirrioNative\Updates') {
+            $path = Join-Path $dir.FullName $child
+            if (Test-Path -LiteralPath $path) {
+                if ((Resolve-Path -LiteralPath $path).Path -ne "$($dir.FullName)\$child") {throw 'Unexpected test path'}
+                Remove-Item -LiteralPath $path -Recurse -Force
+            }
+        }
+    }
     if (Test-Path -LiteralPath $preview) {
         $chromium = Join-Path $preview 'Chromium'
         if (Test-Path -LiteralPath $chromium) {

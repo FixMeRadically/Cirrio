@@ -97,6 +97,9 @@ function Install-CirrioPreview([string]$Installer, $Package) {
         Repair-CirrioDeployment $state $live
         if (Test-Path -LiteralPath "$state\installed.json") {
             $current = Get-Content -LiteralPath "$state\installed.json" -Raw | ConvertFrom-Json
+            if ($current.version -and (!$Package.version -or [version]$Package.version -lt [version]$current.version)) {
+                throw 'Stale Native app version'
+            }
             if (!(Test-CirrioPreviewVersion $current.chromium $Package.chromium $current.revision $Package.revision)) { throw 'Stale Native package' }
         }
         $id = [guid]::NewGuid().ToString()

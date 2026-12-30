@@ -18,6 +18,14 @@ if (fs.existsSync(pfx)) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/compat') {
+    const ua = req.headers['user-agent'] || ''
+    const lang = req.headers['accept-language'] || ''
+    const valid = ua.includes('Chrome/') && lang.startsWith('ru')
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    return res.end(`<!doctype html><title>${valid?'Compatible':'Bad headers'}</title>
+      <a target="_blank" rel="noopener" href="/two">New tab fixture</a>`)
+  }
   if (url.pathname === '/tab-icon.svg') {
     fs.writeFileSync(path.join(root,'tab-icon'),req.headers.cookie || 'anonymous')
     res.setHeader('Content-Type','image/svg+xml')

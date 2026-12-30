@@ -13,6 +13,7 @@
 #include "base/uuid.h"
 #include "base/win/win_util.h"
 #include "cirrio/window.h"
+#include "components/embedder_support/user_agent_utils.h"
 #include "content/public/app/content_main.h"
 #include "content/public/app/content_main_delegate.h"
 #include "content/public/app/sandbox_helper_win.h"
@@ -461,6 +462,15 @@ class WindowsRequest final : public content::AuthenticatorRequestClientDelegate,
 
 class Browser final : public content::ContentBrowserClient {
  public:
+  std::string GetUserAgent() override {
+    return embedder_support::GetUserAgent();
+  }
+  blink::UserAgentMetadata GetUserAgentMetadata() override {
+    return embedder_support::GetUserAgentMetadata();
+  }
+  std::string GetAcceptLangs(content::BrowserContext*) override {
+    return "ru-RU,ru,en";
+  }
   bool LockProfile() {
     wchar_t local[MAX_PATH] = {};
     const DWORD length = ::GetEnvironmentVariableW(
@@ -543,6 +553,9 @@ class Browser final : public content::ContentBrowserClient {
       const base::FilePath& partition,
       network::mojom::NetworkContextParams* params,
       cert_verifier::mojom::CertVerifierCreationParams* verifier) override {
+    params->user_agent = GetUserAgent();
+    params->accept_language = "ru-RU,ru;q=0.9,en;q=0.8";
+    params->enable_zstd = true;
 #if defined(CIRRIO_AUTHN_FIXTURE)
     auto extra = cert_verifier::mojom::AdditionalCertificates::New();
     auto leaf = cert_verifier::mojom::CertWithConstraints::New();
