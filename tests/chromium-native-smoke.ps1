@@ -7,6 +7,7 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$AllowPointerInput,
       [switch]$CaptureFolderStrip,
       [switch]$RestoreFoldersOnly,
+      [switch]$MultipleFolders,
       [switch]$SitesOnly,
       [switch]$LatestOnly,
       [switch]$AuthnOnly,
@@ -14,6 +15,7 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [ValidateRange(0,100)][int]$Switches = 0,
       [ValidateRange(0,100)][int]$HomeSwitches = 0)
 $ErrorActionPreference = 'Stop'
+if ($MultipleFolders) { $RestoreFoldersOnly = $true }
 if ($Extended -and $PrivateSession) { throw 'Extended fixtures require the persistent Preview profile' }
 if ($FoldersOnly -and !$AllowPointerInput) { throw 'Real tab drags need an idle desktop and -AllowPointerInput. Use -RestoreFoldersOnly for unattended testing.' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -195,6 +197,10 @@ function Stop-PreviewSession {
     Assert-NativeDiagnostics
 }
 function Assert-NativeDiagnostics {
+    if (($RestoreFoldersOnly -or $FoldersOnly) -and
+        $err.Result -match 'GPU state invalid|SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly') {
+        throw 'GPU error after tab restore'
+    }
     if ($err.Result -match 'RenderWidgetHostViewAura::GetNativeViewAccessible') {
         throw 'Web document accessibility requested before its native tree was ready'
     }
@@ -271,7 +277,12 @@ try {
     if ($RestoreFoldersOnly) {
         $previewPath = "$dir\CirrioNative\Preview"
         $null = [IO.Directory]::CreateDirectory($previewPath)
-        [IO.File]::WriteAllText("$previewPath\tabs.json",'{"tabs":["",""],"active":1,"pins":0,"groups":[1,1],"folded":[1]}')
+        $session = if ($MultipleFolders) {
+            '{"tabs":["","","","","",""],"active":2,"pins":1,"groups":[0,1,1,2,2,2],"folded":[1,2]}'
+        } else {
+            '{"tabs":["",""],"active":1,"pins":0,"groups":[1,1],"folded":[1]}'
+        }
+        [IO.File]::WriteAllText("$previewPath\tabs.json",$session)
     }
     if ($FrameOnly -or $FoldersOnly -or $CaptureFolderStrip) {
         Add-Type -AssemblyName System.Drawing
@@ -300,18 +311,30 @@ try {
     Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
     if ($RestoreFoldersOnly) {
-        "home ready $(Get-Date -Format HHmmss.fff)"
+        if ($MultipleFolders) {
+            Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 3' } 'second folder'
+        }
         Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 2' } 'restore preloaded folder'
         if ($CaptureFolderStrip) { Save-Strip folded }
         Invoke-Control 'Развернуть папку · 2'
         Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Свернуть папку · 2' } 'expanded after restore'
         if ($CaptureFolderStrip) { Save-Strip expanded }
+        if ($MultipleFolders) {
+            Stop-PreviewSession
+            Start-PreviewSession
+            Wait-Native {
+                $names = (Get-Controls Button).Current.Name
+                ($names -ccontains 'Развернуть папку · 3') -and
+                    ($names -ccontains 'Свернуть папку · 2') -and ($names -match '^◆ ')
+            } 'two independent groups and pin after restart'
+        }
         Invoke-Control 'Закрыть'
         Wait-Native { (Get-Controls Button).Current.Name -cnotcontains 'Свернуть папку · 2' -and (Get-Controls Button).Current.Name -cnotcontains 'Развернуть папку · 2' } 'remove last group member'
-        "close window $(Get-Date -Format HHmmss.fff)"
+        if ($MultipleFolders) {
+            Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 3' } 'second folder survived'
+        }
         Stop-PreviewSession
-        if ($err.Result -match 'SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly') { throw 'GPU error after tab restore' }
-        'Restored folded group and closed both tabs'
+        'Folder restore, expand, dissolve and shutdown passed'
         return
     }
     if ($LatestOnly) {
@@ -463,7 +486,6 @@ try {
         Invoke-Control 'Закрыть'
         Wait-Native { (Get-Controls Button).Current.Name -cnotcontains 'Свернуть папку · 2' -and (Get-Controls Button).Current.Name -cnotcontains 'Развернуть папку · 2' } 'dissolve group'
         Stop-PreviewSession
-        if ($err.Result -match 'SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly') { throw 'GPU error after tab restore' }
         'Tab drag, fold, expand, join, detach, restore and dissolve passed'
         return
     }

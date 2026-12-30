@@ -521,7 +521,7 @@ Window::Window(content::BrowserContext* context,
           w->widget_->Maximize();
       }, base::Unretained(this)));
   tool(tab_row_, u"Закрыть окно", u"\ue8bb", base::BindRepeating(
-      [](Window* w) { w->widget_->Close(); }, base::Unretained(this)));
+      &Window::RequestClose, weak_.GetWeakPtr()));
   back_ = tool(bar_, u"Назад", u"\ue72b", bind(&Window::Back));
   forward_ = tool(bar_, u"Вперёд", u"\ue72a", bind(&Window::Forward));
   tool(bar_, u"Обновить", u"\ue72c", bind(&Window::Reload));
@@ -649,7 +649,44 @@ Window::~Window() {
     Closing();
 }
 
+// Closing the window immediately after replacing a home tab can destroy
+// the GPU channel while Viz still has commands for the previous surface.
+// Let the new renderer and compositor finish, with a bound for occluded
+// windows. External pages never participate in this handshake.
+void Window::RequestClose() {
+  if (close_deadline_.IsRunning())
+    return;
+  if (!active_ || !IsPanelURL(active_->GetVisibleURL()) ||
+      !active_->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+      !widget_->GetCompositor()) {
+    widget_->Close();
+    return;
+  }
+  close_deadline_.Start(FROM_HERE, base::Milliseconds(650),
+                        base::BindOnce(&Window::CommitClose, weak_.GetWeakPtr()));
+  active_->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
+      [](base::WeakPtr<Window> self, bool rendered) {
+        if (!self || !rendered || !self->web_ ||
+            !self->widget_->GetCompositor())
+          return;
+        self->widget_->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
+            base::BindOnce(
+                [](base::WeakPtr<Window> window, const viz::FrameTimingDetails&) {
+                  if (window && window->close_deadline_.IsRunning())
+                    window->CommitClose();
+                }, self));
+        self->web_->SchedulePaint();
+      }, weak_.GetWeakPtr()));
+}
+
+void Window::CommitClose() {
+  close_deadline_.Stop();
+  if (web_)
+    widget_->Close();
+}
+
 void Window::Closing() {
+  close_deadline_.Stop();
   if (!web_)
     return;
   widget_->GetFocusManager()->UnregisterAccelerators(this);
@@ -741,7 +778,16 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
         if (target.IsAboutBlank())
           field_->RequestFocus();
       } else {
-        web_->RequestFocus();
+        if (restoring_) {
+          // A persisted website replaces the not-yet-loaded home placeholder.
+          auto tab = std::ranges::find_if(tabs_, [this](const Tab& t) {
+            return t.page.get() == active_;
+          });
+          if (tab != tabs_.end())
+            tab->deferred_home = false;
+        } else {
+          web_->RequestFocus();
+        }
         if (!LeavePanel(target))
           active_->GetController().LoadURL(target, content::Referrer(),
                                            ui::PAGE_TRANSITION_TYPED, {});
@@ -751,7 +797,7 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
     case kClose:
     case kSelect: {
       if (msg.op == kClose && tabs_.size() == 1) {
-        widget_->Close();
+        RequestClose();
         return;
       }
       auto next = std::ranges::find(tabs_, msg.id, &Tab::id);
@@ -902,15 +948,21 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   Page::CreateParams params(context_);
   params.initially_hidden = true;
   // Avoid a process swap from an initial blank document to privileged WebUI.
-  if (target == home_url_)
+  if (target == home_url_ && !restoring_)
     params.site_instance = content::SiteInstance::CreateForURL(context_, target);
   else
     params.desired_renderer_state = Page::CreateParams::kNoRendererProcess;
   auto page = Page::Create(params);
   auto* item = page.get();
   AttachTab(std::move(page), id);
-  item->GetController().LoadURL(target, content::Referrer(),
-                                ui::PAGE_TRANSITION_TYPED, {});
+  // Restored placeholders in collapsed groups may never be opened. Avoid
+  // creating a WebUI renderer and compositor surfaces for each one on startup.
+  if (restoring_ && target == home_url_) {
+    tabs_.back().deferred_home = true;
+  } else {
+    item->GetController().LoadURL(target, content::Referrer(),
+                                  ui::PAGE_TRANSITION_TYPED, {});
+  }
   Select(item);
 }
 
@@ -1168,6 +1220,14 @@ void Window::Select(Page* page) {
   active_ = page;
   if (restoring_)
     return;
+  for (auto& tab : tabs_) {
+    if (tab.page.get() == page && tab.deferred_home) {
+      tab.deferred_home = false;
+      page->GetController().LoadURL(home_url_, content::Referrer(),
+                                    ui::PAGE_TRANSITION_TYPED, {});
+      break;
+    }
+  }
   RefreshTabFolders();
   Observe(page);
   // Do not show the transient RenderWidgetHost. UpdateScreenRects can race
@@ -1218,7 +1278,7 @@ void Window::Sync() {
     if (t.page->IsCrashed())
       name = u"Сбой вкладки · F5";
     if (name.empty() || t.page->GetVisibleURL().IsAboutBlank())
-      name = u"Новая";
+      name = t.deferred_home ? u"Новая вкладка" : u"Новая";
     if (static_cast<size_t>(&t - tabs_.data()) < pins_)
       name = u"◆ " + name;
     t.label->SetText(name);

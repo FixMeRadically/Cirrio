@@ -119,6 +119,9 @@ class Window final : public views::TextfieldController,
   void Forward();
   void Reload();
   void Sync();
+  void RequestClose();
+  void CommitClose();
+  base::OneShotTimer close_deadline_;
   void Closing();
   void ShowAccess();
   bool grant_intent_ = false;
@@ -152,6 +155,7 @@ class Window final : public views::TextfieldController,
     std::unique_ptr<SiteIcon> icons;
     int style = -1;
     int folder = 0;
+    bool deferred_home = false;
   };
   base::ScopedNativeLibrary library_;
   bool (*dispatch_)(Message*) = nullptr;
