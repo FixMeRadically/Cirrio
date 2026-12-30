@@ -1,10 +1,11 @@
 const board=$('#board'),studio=$('#studio'),tileBar=$('#tiles'),searchBox=$('#search')
-const names={clock:'Часы',date:'Дата',search:'Поиск',tiles:'Значки',calendar:'Календарь',link:'Ссылка',note:'Заметка',history:'История',bookmarks:'Закладки',downloads:'Загрузки',settings:'Настройки'}
+const names={clock:'Часы',greeting:'Приветствие',date:'Дата',search:'Поиск',tiles:'Значки',calendar:'Календарь',link:'Ссылка',note:'Заметка',history:'История',bookmarks:'Закладки',downloads:'Загрузки',settings:'Настройки'}
 for(const [key,name] of Object.entries(names))$('#type').add(new Option(name,key))
+for(const [key,name] of Object.entries(visualCatalog.clock))$('#look').add(new Option(name,key))
 $('#design').hidden=collectionMode
 const block=(kind,x,y,w,h,text='')=>({kind,x,y,w,h,text,style:'light'})
 const preset=()=>[block('clock',5,2,14,6),block('date',4,8,16,2),block('search',3,11,18,4),block('tiles',2,16,20,8)]
-let saved=[],rows=[],selected=0,undo=[],boardTick,lastBoard='[]'
+let saved=[],rows=[],selected=0,undo=[],redo=[],boardTick,lastBoard='[]'
 const clamp=(n,lo,hi)=>Math.max(lo,Math.min(n,hi))
 function syncBoard(items){
  if(!studio.hidden||lastBoard===JSON.stringify(items))return
@@ -21,8 +22,9 @@ function schedule(){
  if(document.hidden||board.hidden)return
  const now=new Date(),date=now.toLocaleDateString('ru',{day:'numeric',month:'long',weekday:'long'})
  let seconds=false
- board.querySelectorAll('.clock,.date,.calendar').forEach(el=>{
+ board.querySelectorAll('.clock,.date,.calendar,.greeting').forEach(el=>{
   const style=el.parentNode.dataset.style
+  if(el.className==='greeting'){el.textContent=salutation(now,displayVisual.name);return}
   if(el.className==='date'){el.textContent=date;return}
   if(el.className==='calendar'){
    if(el.dataset.day===date)return
@@ -34,14 +36,8 @@ function schedule(){
    for(let i=1-first;i<=days;i++)el.append(node(i===now.getDate()?'b':'span',i>0?i:''))
    return
   }
-  if(style==='dial'){
-   el.style.setProperty('--hour',(now.getHours()*30+now.getMinutes()/2)+'deg')
-   el.style.setProperty('--minute',now.getMinutes()*6+'deg')
-   el.setAttribute('aria-label',now.toLocaleTimeString('ru'))
-  }else{
-   seconds||=style==='mono'
-   el.textContent=now.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit',second:style==='mono'?'2-digit':undefined})
-  }
+  seconds||=style==='mono'
+  renderTime(el,now,style)
  })
  const step=seconds?1000:60000
  boardTick=setTimeout(schedule,step-now.getTime()%step+25)
@@ -53,6 +49,7 @@ function select(i){
  Array.from(board.children).forEach((el,j)=>el.classList.toggle('picked',i===j))
  $('#erase').disabled=!r
  $('#undo').disabled=!undo.length
+ $('#redo').disabled=!redo.length
  $('#look').hidden=r?.kind!=='clock'
  $('#look').value=r?.style||'light'
  $('#change').hidden=!['note','link'].includes(r?.kind)
@@ -68,7 +65,8 @@ function drawBoard(){
  board.hidden=!custom
  board.replaceChildren()
  tileBar.inert=searchBox.inert=editing
- if(!custom){$('#landing').append(searchBox,tileBar);clearTimeout(boardTick);return}
+ if(!custom){$('#landing').append(searchBox,tileBar);clearTimeout(boardTick);clock();return}
+ clearTimeout(tick)
  rows.forEach((r,i)=>{
   const el=node('div','')
   el.className='block';el.dataset.style=r.style;el.dataset.kind=r.kind
@@ -76,7 +74,7 @@ function drawBoard(){
   let inner
   if(r.kind==='tiles')inner=tileBar
   else if(r.kind==='search')inner=searchBox
-  else if(['clock','date','calendar','note'].includes(r.kind)){
+  else if(['clock','date','calendar','note','greeting'].includes(r.kind)){
    inner=node('div',r.text)
    inner.className=r.kind
    if(['calendar','note'].includes(r.kind))el.classList.add('glass')
@@ -89,7 +87,7 @@ function drawBoard(){
   inner.inert=editing
   el.append(inner)
   if(editing){
-   el.tabIndex=0;el.setAttribute('aria-label',names[r.kind])
+   el.tabIndex=0;el.setAttribute('role','group');el.setAttribute('aria-label',names[r.kind])
    el.onfocus=()=>select(i)
    const grip=node('i','')
    grip.className='grip';el.append(grip)
@@ -125,6 +123,7 @@ function adjust(start,dx,dy,resize){
  place(board.children[selected],r);select(selected)
 }
 function snapshot(){
+ redo=[]
  undo.push(structuredClone(rows))
  if(undo.length>40)undo.shift()
 }
@@ -151,8 +150,9 @@ function ask(kind,value,done){
  dialog.showModal()
 }
 $('#design').onclick=()=>{
- studio.hidden=false;undo=[];selected=0
+ studio.hidden=false;undo=[];redo=[];selected=0
  rows=saved.length?structuredClone(saved):preset()
+ if(!saved.length)rows[0].style=displayVisual.clock||'light'
  drawBoard();board.firstChild.focus()
 }
 $('#insert').onclick=()=>{
@@ -162,7 +162,7 @@ $('#insert').onclick=()=>{
  if(rows.length>=24){$('#hint').textContent='Можно разместить до 24 модулей';return}
  function add(text){
   snapshot()
-  const [w,h]=({search:[16,4],tiles:[18,7],clock:[5,6],calendar:[7,10],note:[7,5],date:[8,3]})[kind]||[5,3]
+  const [w,h]=({search:[16,4],tiles:[18,7],clock:[5,6],calendar:[7,10],note:[7,5],date:[8,3],greeting:[10,3]})[kind]||[5,3]
   let best=null,area=0
   for(let j=0;j<=22;j++)for(let i=0;i<=22;i++){
    for(let width=Math.min(w,24-i);width>=2;width--){
@@ -184,7 +184,25 @@ $('#change').onclick=()=>{
 }
 $('#erase').onclick=()=>{snapshot();rows.splice(selected,1);drawBoard()}
 $('#look').onchange=e=>{snapshot();rows[selected].style=e.target.value;drawBoard()}
-$('#undo').onclick=()=>{if(undo.length){rows=undo.pop();selected=0;drawBoard()}}
+function stepLayout(from,to){
+ if(!from.length)return
+ to.push(structuredClone(rows));rows=from.pop();selected=0;drawBoard()
+}
+$('#undo').onclick=()=>stepLayout(undo,redo)
+$('#redo').onclick=()=>stepLayout(redo,undo)
+$('#layout').onchange=e=>{
+ const mode=e.target.value
+ if(!mode)return
+ snapshot()
+ rows=({
+  clear:[],
+  day:[block('greeting',3,1,18,3),block('clock',5,4,14,6),block('date',4,10,16,2),block('search',3,13,18,4),block('tiles',2,17,20,7)],
+  work:[block('greeting',1,1,14,3),block('search',1,5,14,4),block('tiles',1,10,14,7),block('calendar',16,1,7,13),block('downloads',16,15,7,3),block('history',16,19,7,3)],
+  zen:[block('clock',7,5,10,7),block('search',5,14,14,4)]
+ })[mode]
+ for(const r of rows)if(r.kind==='clock')r.style=displayVisual.clock||'light'
+ selected=0;e.target.value='';drawBoard()
+}
 $('#default').onclick=()=>{snapshot();rows=preset();selected=0;drawBoard()}
 $('#discard').onclick=()=>{rows=structuredClone(saved);studio.hidden=true;drawBoard()}
 $('#apply').onclick=()=>{
@@ -195,5 +213,8 @@ $('#apply').onclick=()=>{
  drawBoard()
 }
 document.addEventListener('keydown',e=>{
+ if(!studio.hidden&&!document.querySelector('dialog[open]')&&e.ctrlKey&&['KeyZ','KeyY'].includes(e.code)){
+  e.preventDefault();$(e.code==='KeyY'||e.shiftKey?'#redo':'#undo').click()
+ }
  if(e.key==='Escape'&&!studio.hidden&&!document.querySelector('dialog[open]'))$('#discard').click()
 })

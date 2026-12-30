@@ -65,13 +65,14 @@ small{color:var(--soft)}
 @media(max-width:720px){#tiles{grid-template-columns:repeat(4,1fr)}nav span,#provider{display:none}.tile span{max-width:72px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @boardCSS
+@studioCSS
 </style>
 <body>
 <div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div>
 <main>
 <p id="private" hidden>Приватное окно · История и cookie не сохранятся после закрытия. Скачанные файлы останутся.</p>
 <div id="landing">
-<time></time><div id="date"></div>
+<button id="greeting" type="button" title="Изменить приветствие"></button><time></time><div id="date"></div>
 <form id="search" class="glass">
 <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
 <input aria-label="Поиск или адрес сайта" placeholder="Поиск или адрес сайта" autocomplete="off" spellcheck="false" maxlength="4096" required>
@@ -93,6 +94,7 @@ small{color:var(--soft)}
 <button data-action="history" title="История"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg><span>История</span></button>
 </div>
 <div class="glass">
+<button id="visual" title="Оформление"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c4 0-1-6 4-6h2c5 0 3-12-6-12Z"/><circle cx="7" cy="12" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="15" cy="8" r="1"/></svg><span>Оформление</span></button>
 <button id="design" title="Расставить модули"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="15" y="3" width="6" height="12" rx="2"/><rect x="3" y="15" width="8" height="6" rx="2"/><path d="M15 20h6"/></svg><span>Модули</span></button>
 <button data-action="theme" title="Сменить тему" id="customize"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg></button>
 <button data-action="settings" title="Настройки"><svg viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg><span>Настройки</span></button>
@@ -105,13 +107,15 @@ small{color:var(--soft)}
 </form></dialog>
 <aside class="glass" hidden id="studio" aria-label="Редактор модулей">
 <select id="type" aria-label="Новый модуль"></select><button id="insert">Добавить</button>
-<select id="look" aria-label="Стиль часов"><option value="light">Тонкие</option><option value="bold">Жирные</option><option value="mono">С секундами</option><option value="dial">Со стрелками</option></select>
+<select id="look" aria-label="Стиль часов"></select>
 <button id="change">Текст</button><button id="erase">Убрать</button>
-<button id="undo">Назад</button><button id="default">Сбросить</button>
+<button id="undo" title="Ctrl+Z">Назад</button><button id="redo" title="Ctrl+Y">Повторить</button>
+<select id="layout" aria-label="Варианты раскладки"><option value="">Макеты</option><option value="day">День</option><option value="work">Работа</option><option value="zen">Фокус</option><option value="clear">Очистить</option></select><button id="default">Сбросить</button>
 <button id="discard">Отмена</button><button id="apply" class="primary">Готово</button>
 <small id="hint" role="status"></small>
 </aside>
 <dialog id="details"><form><h2></h2><input aria-label="Текст или адрес" required maxlength="480"><footer><button type="button">Отмена</button><button class="primary">Применить</button></footer></form></dialog>
+@studioHTML
 @brands
 <script>
 'use strict'
@@ -120,16 +124,23 @@ const $=s=>document.querySelector(s),send=s=>window.cirrioAction(s)
 const historyMode=document.documentElement.dataset.page==='history'
 const collectionMode=historyMode||document.documentElement.dataset.page==='bookmarks'
 let links=[],recent=[],index=-1,drag=-1
+@studioJS
+$('#visual').hidden=collectionMode
+$('#greeting').onclick=editVisual
 let tick
 function clock(){
  clearTimeout(tick)
  const now=new Date()
- $('time').textContent=now.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})
+ if(document.hidden||$('#landing').hidden)return
+ $('#greeting').hidden=displayVisual.greeting===false
+ $('#greeting').textContent=salutation(now,displayVisual.name)
+ renderTime($('time'),now,displayVisual.clock||'light')
  const d=now.toLocaleDateString('ru',{weekday:'long',day:'numeric',month:'long'})
  $('#date').textContent=d[0].toUpperCase()+d.slice(1)
- if(!document.hidden)tick=setTimeout(clock,60050-now.getSeconds()*1000-now.getMilliseconds())
+ const step=displayVisual.clock==='mono'?1000:60000
+ tick=setTimeout(clock,step-now.getTime()%step+25)
 }
-if(!collectionMode){clock();document.onvisibilitychange=()=>{if(!document.hidden)clock()}}
+if(!collectionMode)document.onvisibilitychange=clock
 function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
 function edit(i=-1){
  index=i
@@ -163,6 +174,7 @@ function tile(link,i){
  b.draggable=!!link
  if(link){
   const host=new URL(link.url).hostname.replace(/^www\./,'')
+  icon.dataset.letter=Array.from(link.title)[0].toUpperCase()
   const brand=document.getElementById('brand-'+host)
   if(brand)icon.append(brand.content.cloneNode(true))
   else icon.textContent=link.title[0].toUpperCase()
@@ -218,6 +230,7 @@ window.syncCirrio=data=>{
  document.documentElement.classList.toggle('still',!data.motion)
  document.documentElement.style.setProperty('--size',data.size+'px')
  if(!collectionMode)syncBoard(data.board)
+ syncAppearance(data)
  if(!collectionMode && previousLinks!==JSON.stringify(links)){
   previousLinks=JSON.stringify(links)
   const tiles=links.slice(0,8).map(tile)

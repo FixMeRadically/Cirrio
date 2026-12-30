@@ -67,8 +67,19 @@ thread_local! {
 pub(super) fn configure(s: &Settings) {
     STYLE.set(Style {
         compact: s.compact_menu,
-        accent: s.menu_accent,
-        shape: s.menu_shape,
+        accent: [
+            "slate", "mint", "violet", "amber", "ocean", "rose", "cobalt", "moss", "clay", "plum",
+        ]
+        .iter()
+        .position(|v| s.visual["accent"] == *v)
+        .map_or(s.menu_accent, |i| i as u8),
+        shape: [
+            "soft", "plain", "capsule", "line", "edge", "bubble", "panel", "compact", "arc",
+            "round",
+        ]
+        .iter()
+        .position(|v| s.visual["popup"] == *v)
+        .map_or(s.menu_shape, |i| i as u8),
     });
 }
 pub(super) fn measure(m: &mut MEASUREITEMSTRUCT) -> bool {
@@ -231,6 +242,48 @@ pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
                 color(155, 76, 0)
             }
         }
+        4 => {
+            if night {
+                color(125, 221, 234)
+            } else {
+                color(0, 102, 120)
+            }
+        }
+        5 => {
+            if night {
+                color(255, 170, 198)
+            } else {
+                color(166, 40, 87)
+            }
+        }
+        6 => {
+            if night {
+                color(166, 192, 255)
+            } else {
+                color(35, 74, 176)
+            }
+        }
+        7 => {
+            if night {
+                color(200, 235, 145)
+            } else {
+                color(72, 105, 30)
+            }
+        }
+        8 => {
+            if night {
+                color(255, 179, 152)
+            } else {
+                color(159, 65, 38)
+            }
+        }
+        9 => {
+            if night {
+                color(239, 183, 234)
+            } else {
+                color(128, 47, 120)
+            }
+        }
         _ => ink,
     };
     if item.itemState & 1 != 0 && !disabled {
@@ -240,6 +293,13 @@ pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
         let radius = match style.shape {
             1 => 4,
             2 => 36,
+            3 => 1,
+            4 => 7,
+            5 => 30,
+            6 => 13,
+            7 => 10,
+            8 => 26,
+            9 => 21,
             _ => 16,
         };
         RoundRect(

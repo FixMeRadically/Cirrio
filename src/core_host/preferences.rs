@@ -17,6 +17,10 @@ pub(super) fn template(kind: &str, title: &str, dark: bool) -> String {
             "<html lang="
         },
     )
+    .replace("@studioHTML", include_str!("appearance.html"))
+    .replace("@studioJS", include_str!("appearance.js"))
+    .replace("@catalog", include_str!("visual.json"))
+    .replace("@studioCSS", include_str!("appearance.css"))
     .replace("@boardCSS", include_str!("board.css"))
     .replace("@popup", include_str!("popup.js"))
     .replace("@boardJS", include_str!("board.js"))
@@ -55,7 +59,7 @@ pub(super) fn valid_board(value: &Value) -> bool {
         else {
             return false;
         };
-        if !matches!(style, "light" | "bold" | "mono" | "dial") || text.len() > 2048 {
+        if catalog()["clock"].get(style).is_none() || text.len() > 2048 {
             return false;
         }
         match kind {
@@ -64,11 +68,35 @@ pub(super) fn valid_board(value: &Value) -> bool {
                 .is_some_and(crate::address::persistable),
             "note" => true,
             "tiles" | "search" => text.is_empty() && unique.insert(kind),
-            "clock" | "date" | "calendar" | "settings" | "downloads" | "history" | "bookmarks" => {
-                text.is_empty()
-            }
+            "greeting" | "clock" | "date" | "calendar" | "settings" | "downloads" | "history"
+            | "bookmarks" => text.is_empty(),
             _ => false,
         }
+    })
+}
+
+fn catalog() -> &'static Value {
+    static DATA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| serde_json::from_str(include_str!("visual.json")).unwrap())
+}
+
+// Only static token names cross the WebUI boundary. Never deserialize general
+// browser preferences, file paths or CSS from an appearance command.
+pub(super) fn valid_visual(v: &Value) -> bool {
+    v.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| match key.as_str() {
+            "name" => value.as_str().is_some_and(|s| {
+                s.chars().count() <= 60
+                    && !s.chars().any(|c| {
+                        c.is_control()
+                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                    })
+            }),
+            "greeting" | "splash" => value.is_boolean(),
+            _ => value
+                .as_str()
+                .is_some_and(|token| catalog()[key].get(token).is_some()),
+        })
     })
 }
 
@@ -84,6 +112,7 @@ pub(super) struct Settings {
     pub directory: Option<PathBuf>,
     pub allow_downloads: bool,
     pub board: Value,
+    pub visual: Value,
     pub motion: bool,
     pub ask_each_time: bool,
     pub menu_accent: u8,
@@ -114,6 +143,11 @@ impl Settings {
                 .map(PathBuf::from)
                 .filter(|p| local_directory(p)),
             allow_downloads: v["allow_downloads"].as_bool().unwrap_or(true),
+            visual: if valid_visual(&v["visual"]) {
+                v["visual"].clone()
+            } else {
+                json!({})
+            },
             board: if valid_board(&v["board"]) {
                 v["board"].clone()
             } else {
@@ -149,7 +183,7 @@ impl Settings {
     }
     pub(super) fn value(&self) -> Value {
         json!({"search_engine":self.search_engine,"dark_mode":self.dark_mode,"restore":self.restore,
-        "remember":self.remember,"block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory,"tile_columns":self.tile_columns,"corner_style":self.corner_style,"board":self.board,"motion":self.motion,"ask_each_time":self.ask_each_time,"menu_shape":self.menu_shape,"menu_accent":self.menu_accent,"compact_menu":self.compact_menu,"tile_size":self.tile_size,"tint":self.tint,"backdrop":self.backdrop})
+        "remember":self.remember,"block_third_party":self.block_third_party,"allow_downloads":self.allow_downloads,"https_only":self.https_only,"ask":self.ask,"directory":self.directory,"tile_columns":self.tile_columns,"corner_style":self.corner_style,"board":self.board,"visual":self.visual,"motion":self.motion,"ask_each_time":self.ask_each_time,"menu_shape":self.menu_shape,"menu_accent":self.menu_accent,"compact_menu":self.compact_menu,"tile_size":self.tile_size,"tint":self.tint,"backdrop":self.backdrop})
     }
     pub(super) fn changed(&self, action: &str) -> Option<Self> {
         let mut next = self.clone();
@@ -182,6 +216,14 @@ impl Settings {
             "bg-pearl" => next.backdrop = "pearl",
             "bg-plain" => next.backdrop = "plain",
             "bg-mist" => next.backdrop = "mist",
+            s if s.starts_with("visual:") && s.len() <= 2048 => {
+                let v: Value = serde_json::from_str(&s[7..]).ok()?;
+                if !valid_visual(&v) {
+                    return None;
+                }
+                next.visual = v;
+                next.backdrop = "pearl";
+            }
             s if s.starts_with("board:") => {
                 let board = serde_json::from_str(&s[6..]).ok()?;
                 if !valid_board(&board) {
@@ -197,6 +239,20 @@ impl Settings {
             "corner-square" => next.corner_style = "square",
             "reset" => next = Self::from(&Value::Null),
             _ => return None,
+        }
+        // Legacy individual controls take precedence when edited after a theme.
+        for (prefix, token) in [
+            ("bg-", "background"),
+            ("corner-", "shapes"),
+            ("accent", "accent"),
+            ("shape", "popup"),
+            ("tint-", "icons"),
+        ] {
+            if action.starts_with(prefix) {
+                if let Some(fields) = next.visual.as_object_mut() {
+                    fields.remove(token);
+                }
+            }
         }
         Some(next)
     }

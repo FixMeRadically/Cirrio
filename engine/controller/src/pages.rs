@@ -21,6 +21,7 @@ struct Session {
     profile: Profile,
     _lock: File,
     previous: String,
+    welcomed: bool,
 }
 thread_local! {static SESSION:RefCell<Option<Session>>=const{RefCell::new(None)};}
 fn session<T>(run: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
@@ -86,6 +87,7 @@ fn open(root: &Path) -> Option<Session> {
         profile: Profile::open(root).ok()?,
         _lock: lock,
         previous: String::new(),
+        welcomed: false,
     })
 }
 pub fn engine() -> &'static str {
@@ -145,75 +147,83 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
     let (_, _, panel) = *PAGES.get(page)?;
     let p = &mut session.profile;
     let mut engine = ChromiumEngine::default();
-    let permitted = match panel {
-        Panel::Settings => {
-            matches!(
-                action,
-                "clear-cache"
-                    | "clear-cookies"
-                    | "permissions-reset"
-                    | "folder"
-                    | "default-folder"
-                    | "allow"
-                    | "remember"
-                    | "restore"
-                    | "reset"
-                    | "https"
-                    | "theme"
-                    | "motion"
-                    | "compact_menu"
-                    | "duck"
-                    | "google"
-                    | "yandex"
-                    | "columns4"
-                    | "columns6"
-                    | "columns8"
-                    | "size52"
-                    | "size68"
-                    | "size84"
-                    | "corner-round"
-                    | "corner-square"
-                    | "corner-soft"
-                    | "bg-pearl"
-                    | "bg-plain"
-                    | "bg-mist"
-                    | "tint-brand"
-                    | "tint-mint"
-                    | "tint-mono"
-                    | "tint-violet"
-                    | "accent0"
-                    | "accent1"
-                    | "accent2"
-                    | "accent3"
-                    | "shape0"
-                    | "shape1"
-                    | "shape2"
-            ) || (!private_window()
-                && (matches!(action, "update-threats" | "forget-all-logins")
-                    || action.starts_with("forget-login:")))
-        }
-        Panel::History => action == "clear-history" || action.starts_with("remove-history:"),
-        Panel::Downloads => {
-            matches!(action, "clear" | "folder")
-                || matches!(
-                    action.split_once(':'),
-                    Some((
-                        "pause" | "resume" | "cancel" | "show" | "forget" | "retry",
-                        _
-                    ))
-                )
-        }
-        Panel::Home | Panel::Bookmarks => {
-            if let Some(data) = action.strip_prefix("links:") {
-                valid_links(&serde_json::from_str::<Vec<Value>>(data).ok()?)
-            } else {
-                panel == Panel::Home
-                    && (action == "theme"
-                        || action.strip_prefix("board:").is_some_and(|s| {
-                            serde_json::from_str(s)
-                                .ok()
-                                .is_some_and(|v| crate::preferences::valid_board(&v))
-                        }))
+    let permitted = if let Some(raw) = action.strip_prefix("visual:") {
+        matches!(panel, Panel::Home | Panel::Settings)
+            && action.len() <= 2048
+            && serde_json::from_str(raw)
+                .ok()
+                .is_some_and(|v| crate::preferences::valid_visual(&v))
+    } else {
+        match panel {
+            Panel::Settings => {
+                matches!(
+                    action,
+                    "clear-cache"
+                        | "clear-cookies"
+                        | "permissions-reset"
+                        | "folder"
+                        | "default-folder"
+                        | "allow"
+                        | "remember"
+                        | "restore"
+                        | "reset"
+                        | "https"
+                        | "theme"
+                        | "motion"
+                        | "compact_menu"
+                        | "duck"
+                        | "google"
+                        | "yandex"
+                        | "columns4"
+                        | "columns6"
+                        | "columns8"
+                        | "size52"
+                        | "size68"
+                        | "size84"
+                        | "corner-round"
+                        | "corner-square"
+                        | "corner-soft"
+                        | "bg-pearl"
+                        | "bg-plain"
+                        | "bg-mist"
+                        | "tint-brand"
+                        | "tint-mint"
+                        | "tint-mono"
+                        | "tint-violet"
+                        | "accent0"
+                        | "accent1"
+                        | "accent2"
+                        | "accent3"
+                        | "shape0"
+                        | "shape1"
+                        | "shape2"
+                ) || (!private_window()
+                    && (matches!(action, "update-threats" | "forget-all-logins")
+                        || action.starts_with("forget-login:")))
+            }
+            Panel::History => action == "clear-history" || action.starts_with("remove-history:"),
+            Panel::Downloads => {
+                matches!(action, "clear" | "folder")
+                    || matches!(
+                        action.split_once(':'),
+                        Some((
+                            "pause" | "resume" | "cancel" | "show" | "forget" | "retry",
+                            _
+                        ))
+                    )
+            }
+            Panel::Home | Panel::Bookmarks => {
+                if let Some(data) = action.strip_prefix("links:") {
+                    valid_links(&serde_json::from_str::<Vec<Value>>(data).ok()?)
+                } else {
+                    panel == Panel::Home
+                        && (action == "theme"
+                            || action.strip_prefix("board:").is_some_and(|s| {
+                                serde_json::from_str(s)
+                                    .ok()
+                                    .is_some_and(|v| crate::preferences::valid_board(&v))
+                            }))
+                }
             }
         }
     };
@@ -230,8 +240,12 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
         p.poll_update()
     }
     let mut result = p.view(panel, &Default::default());
+    if panel == Panel::Home && action == "sync" && !session.welcomed && !private_window() {
+        result["welcome"] = json!(true);
+        session.welcomed = true;
+    }
     if panel == Panel::Settings {
-        result["version"] = json!("Native Preview");
+        result["version"] = json!(concat!(env!("CARGO_PKG_VERSION"), " · Native Preview"));
     }
     if let Some(effect) = engine.effect {
         result["effect"] = json!(effect);
@@ -315,6 +329,7 @@ fn command(op: u32, action: &str) -> Option<String> {
                     "path": p.directory(),
                     "allow": p.settings.allow_downloads,
                     "dark": p.settings.dark_mode,
+                    "tabs": p.settings.visual["tabs"], "shapes": p.settings.visual["shapes"], "accent":p.settings.visual["accent"], "buttons":p.settings.visual["buttons"],
                     "https": p.settings.https_only,
                     "restore": p.settings.restore,
                     "private": private_window()
@@ -453,6 +468,18 @@ mod tests {
         }
         assert!(state(&mut session, 2, "theme").is_none());
         assert!(state(&mut session, 0, "board:[{}]").is_none());
+        let visual = r#"visual:{"name":"Тест","buttons":"glow","tabs":"glass","greeting":true}"#;
+        for page in [1, 2, 4] {
+            assert!(state(&mut session, page, visual).is_none());
+        }
+        for page in [0, 3] {
+            assert!(state(&mut session, page, r#"visual:{"https_only":false}"#).is_none());
+            state(&mut session, page, visual).unwrap();
+        }
+        drop(session);
+        let mut session = open(&root).unwrap();
+        assert_eq!(session.profile.settings.visual["name"], "Тест");
+        assert!(session.profile.settings.https_only);
         assert!(state(
             &mut session,
             0,

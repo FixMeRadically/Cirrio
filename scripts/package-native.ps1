@@ -37,8 +37,11 @@ if (!$compiler) { throw 'NSIS compiler not found' }
 @($payload | ForEach-Object { 'File "' + $out + '\' + $_ + '"' }) | Set-Content "$dist\native-files.nsh" -Encoding utf8BOM
 @($payload | ForEach-Object { 'Delete "$INSTDIR\' + $_ + '"' }) | Set-Content "$dist\native-remove.nsh" -Encoding utf8BOM
 $installer=Join-Path $dist 'Cirrio-Native-Preview.exe'
-& $compiler /V2 /INPUTCHARSET UTF8 "/DENGINE=$($pin.version)" "$PSScriptRoot\native-preview.nsi"
+$version=(Get-Content "$PSScriptRoot/../package.json" -Raw | ConvertFrom-Json).version
+if ($version -notmatch '^\d+\.\d+\.\d+$' -or
+    (Get-Content "$PSScriptRoot/../engine/controller/Cargo.toml" -Raw) -notmatch ('(?m)^version = "'+[regex]::Escape($version)+'"')) { throw 'Native app version mismatch' }
+& $compiler /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DENGINE=$($pin.version)" "$PSScriptRoot\native-preview.nsi"
 if($LASTEXITCODE) {throw 'NSIS failed'}
-[ordered]@{chromium=$pin.version;revision=$pin.previewRevision;commit=$pin.commit;patch=$patchHash;files=$hashes;installer=(Get-FileHash $installer).Hash} |
+[ordered]@{version=$version;chromium=$pin.version;revision=$pin.previewRevision;commit=$pin.commit;patch=$patchHash;files=$hashes;installer=(Get-FileHash $installer).Hash} |
     ConvertTo-Json | Set-Content "$dist\native-preview.json" -Encoding utf8
 Get-Item $installer | Select-Object FullName,Length

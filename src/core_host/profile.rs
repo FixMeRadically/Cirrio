@@ -488,7 +488,7 @@ impl Profile {
         permissions: &std::collections::BTreeMap<String, bool>,
     ) -> Value {
         if matches!(panel, Panel::Home | Panel::Bookmarks | Panel::History) {
-            return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"columns":self.settings.tile_columns,"corner":self.settings.corner_style,"motion":self.settings.motion,"menu_accent":self.settings.menu_accent,"menu_shape":self.settings.menu_shape,"compact_menu":self.settings.compact_menu,"backdrop":self.settings.backdrop,"size":self.settings.tile_size,"tint":self.settings.tint,"board":if panel==Panel::Home {Some(&self.settings.board)}else{None},"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
+            return json!({"private":super::private_window(),"dark":self.settings.dark_mode,"engine":self.settings.search_engine,"columns":self.settings.tile_columns,"corner":self.settings.corner_style,"motion":self.settings.motion,"menu_accent":self.settings.menu_accent,"menu_shape":self.settings.menu_shape,"compact_menu":self.settings.compact_menu,"backdrop":self.settings.backdrop,"size":self.settings.tile_size,"tint":self.settings.tint,"visual":self.settings.visual,"board":if panel==Panel::Home {Some(&self.settings.board)}else{None},"links":self.links,"history":if panel==Panel::History{Some(&self.recent)}else{None},"message":if panel==self.message.0{&self.message.1}else{""}});
         }
         let mut data = json!({"private":super::private_window(),"settings":self.settings.value(),"message":if panel==self.message.0{&self.message.1}else{""},
           "path":self.directory().display().to_string()});
@@ -611,7 +611,10 @@ impl Profile {
                 self.save_links(next)?;
                 return Ok("");
             }
-            if action != "theme" && !(panel == Panel::Home && action.starts_with("board:")) {
+            if action != "theme"
+                && !(panel == Panel::Home
+                    && (action.starts_with("board:") || action.starts_with("visual:")))
+            {
                 return Err("Неизвестная команда");
             }
         }
@@ -906,6 +909,8 @@ mod tests {
             .changed("tint-mint")
             .unwrap();
         assert_eq!(Settings::from(&b.value()), b);
+        assert!(a.changed(r#"visual:{"directory":"bad"}"#).is_none());
+        assert!(a.changed(r#"visual:{"motion":"url()"}"#).is_none());
         for (key, bad) in [
             ("x", json!(u64::MAX)),
             ("h", json!(0)),

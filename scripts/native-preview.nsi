@@ -4,8 +4,9 @@ RequestExecutionLevel user
 Name "Cirrio Native Preview"
 OutFile "..\dist\Cirrio-Native-Preview.exe"
 InstallDir "$LOCALAPPDATA\Programs\CirrioNativePreview"
-Caption "Cirrio Native Preview"
-BrandingText "Cirrio    ·    Chromium ${ENGINE}    /    x64"
+Caption "Cirrio    /    ${VERSION}    ·    Native Preview"
+BrandingText "Cirrio    ·    ${VERSION}    /    Chromium ${ENGINE}    /    x64"
+ShowInstDetails nevershow
 SetCompressor zlib
 !define MUI_ICON "..\ui\icon.ico"
 !define MUI_UNICON "..\ui\icon.ico"
@@ -13,19 +14,29 @@ SetCompressor zlib
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "banner.bmp"
-!define MUI_BGCOLOR "F4F7FC"
-!define MUI_TEXTCOLOR "1B263B"
-!define MUI_WELCOMEPAGE_TITLE "Cirrio Native Preview"
-!define MUI_WELCOMEPAGE_TEXT "Отдельная сборка для проверки Chromium и Rust Core. Установщик сохранит основную версию Cirrio.$\r$\n$\r$\nНе вводи реальные пароли. Обычное окно сохраняет данные сайтов в отдельном профиле. Приватное окно использует временный профиль."
+!define MUI_BGCOLOR "F1F4F8"
+!define MUI_TEXTCOLOR "192334"
+!define MUI_INSTFILESPAGE_PROGRESSBAR smooth
+!define MUI_WELCOMEPAGE_TITLE "Добро пожаловать в Cirrio"
+!define MUI_WELCOMEPAGE_TEXT "Оформи новую вкладку по-своему. Выбери тему, добавь часы и расставь модули на сетке.$\r$\n$\r$\nNative Preview использует отдельный профиль. Все файлы для установки уже в комплекте.$\r$\n$\r$\nДля проверки используй тестовые данные. Не вводи реальные пароли."
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW welcome
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_HEADER_TEXT "Установка Cirrio"
+!define MUI_PAGE_HEADER_SUBTEXT "Распаковываем Chromium и компоненты браузера"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\cirrio_native.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
-!define MUI_FINISHPAGE_TEXT "Отдельная сборка находится в $INSTDIR. Для удаления запусти RemovePreview.exe из этой папки."
+!define MUI_FINISHPAGE_TITLE "Cirrio установлен"
+!define MUI_FINISHPAGE_TEXT "Открой новую вкладку. Внизу справа выбери «Оформление», чтобы настроить тему и приветствие, или «Модули», чтобы изменить раскладку.$\r$\n$\r$\nПапка приложения$\r$\n$INSTDIR"
+!define MUI_FINISHPAGE_RUN_TEXT "Открыть Cirrio"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Russian"
+Function welcome
+  GetDlgItem $0 $HWNDPARENT 1
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:Установить"
+FunctionEnd
 Section
   IfFileExists "$INSTDIR\*.*" 0 empty
     MessageBox MB_ICONSTOP "Папка уже существует. Удали прежнюю Preview через RemovePreview.exe." /SD IDOK

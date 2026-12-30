@@ -1,0 +1,95 @@
+// Exercise the exact bundled templates with an isolated, in-memory profile.
+const fs=require('node:fs')
+const path=require('node:path')
+const assert=require('node:assert/strict')
+const read=file=>fs.readFileSync(path.join(__dirname,'../src/core_host',file),'utf8')
+function template(kind){
+ let text=read(kind==='home'?'home.html':'panel.html')
+ for(const [key,file] of Object.entries({studioHTML:'appearance.html',studioJS:'appearance.js',catalog:'visual.json',studioCSS:'appearance.css',boardCSS:'board.css',popup:'popup.js',boardJS:'board.js',wall:'wall.css',brands:'brands.html'}))
+  text=text.replaceAll('@'+key,()=>read(file))
+ return text.replaceAll('@kind',kind).replaceAll('@title','Cirrio')
+}
+async function run(){
+ const {launch}=await import('puppeteer-core')
+ const browser=await launch({executablePath:process.env.CIRRIO_TEST_CHROME||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,pipe:true,args:['--disable-background-networking']})
+ try{
+  const page=await browser.newPage(),errors=[]
+  page.on('pageerror',e=>errors.push(String(e)))
+  const open=async(kind,width,height)=>{
+   await page.goto('about:blank')
+   await page.setViewport({width,height})
+   await page.setContent(template(kind))
+   await page.evaluate(kind=>{
+    const settings={visual:{},motion:true,backdrop:'pearl',dark_mode:false}
+    const items=kind==='downloads'?[]:undefined
+    const data={dark:false,...settings,settings,items,permissions:[],logins:[],board:[],engine:'DuckDuckGo',size:68,columns:8,links:['youtube.com','web.telegram.org','github.com','chatgpt.com','figma.com','music.yandex.ru','mail.google.com'].map((host,i)=>({url:'https://'+host,title:['YouTube','Telegram','GitHub','ChatGPT','Figma','Музыка','Почта'][i]}))}
+    window.cirrioAction=action=>{
+     const index=action.indexOf(':')
+     const key=action.slice(0,index)
+     if(key==='visual'||key==='board')data[key]=settings[key]=JSON.parse(action.slice(index+1))
+     window.syncCirrio(data)
+    }
+    window.syncCirrio(data)
+   },kind)
+  }
+  await open('home',1360,780)
+  await page.evaluate(()=>syncAppearance({welcome:true,motion:true,visual:{}}))
+  assert.ok(await page.$('#salute'))
+  await page.keyboard.press('Escape')
+  assert.equal(await page.$('#salute'),null)
+  await page.evaluate(()=>{
+   for(const choices of Object.values(visualCatalog))if(Object.keys(choices).length<10)throw Error('Missing styles')
+   for(const theme of visualThemes)for(const [k,v] of Object.entries(presetTokens(theme)))if(!visualCatalog[k][v])throw Error(k+':'+v)
+  })
+  const shot=async label=>{
+   if(!process.env.CIRRIO_SCREENSHOTS)return
+   await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>isFinite(a.effect.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{}))))
+   await page.screenshot({path:'dist/visual-'+label+'.png'})
+  }
+  await page.click('#visual')
+  await page.type('#visualName','Миша')
+  await page.click('#themes button:nth-child(2)')
+  await shot('editor')
+  await page.click('#visualForm .primary')
+  await page.waitForFunction(()=>document.querySelector('#greeting').textContent.endsWith('Миша'))
+  await shot('home')
+  await page.click('#visual')
+  await page.click('#themes button:nth-child(3)')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(()=>document.documentElement.dataset.vBackground==='aurora')
+  for(let i=0;i<10;i++){
+   await page.click('#visual')
+   await page.click('#themes button:nth-child('+(i+1)+')')
+   await page.click('#visualForm .primary')
+   assert.equal(await page.evaluate(i=>Object.entries(presetTokens(visualThemes[i])).every(([key,v])=>currentVisual[key]===v)&&currentVisual.name==='Миша',i),true)
+   await page.evaluate(i=>document.documentElement.classList.toggle('dark',i===4||i===9),i)
+   if([0,2,4,9].includes(i))await shot('theme'+i)
+  }
+  await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}])
+  await page.evaluate(()=>syncAppearance({welcome:true,motion:true,visual:currentVisual}))
+  assert.equal(await page.$('#salute'),null)
+  assert.equal(await page.evaluate(()=>document.getAnimations().length),0)
+  await page.click('#design')
+  await page.select('#layout','work')
+  await page.click('#undo')
+  await page.click('#redo')
+  await page.click('#apply')
+  assert.equal(await page.evaluate(()=>document.querySelectorAll('.block').length),6)
+  await page.click('#design')
+  for(const [width,height] of [[1360,780],[860,500],[620,390]]){
+   await page.setViewport({width,height})
+   assert.ok(await page.evaluate(()=>board.getBoundingClientRect().bottom<=studio.getBoundingClientRect().top+1&&studio.getBoundingClientRect().bottom<=innerHeight+1))
+   if(width===1360)await shot('grid')
+  }
+  await page.click('#discard')
+  await open('settings',1120,750)
+  await page.click('#visual')
+  await page.click('#themes button:nth-child(5)')
+  await page.click('#visualForm .primary')
+  assert.equal(await page.evaluate(()=>document.documentElement.dataset.vClock),'dial')
+  await open('downloads',960,640)
+  assert.deepEqual(errors,[])
+  console.log('10 themes, name, cancel, reduced motion, undo/redo, responsive grid and panels passed')
+ }finally{await browser.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1})

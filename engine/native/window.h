@@ -65,6 +65,8 @@ class Window final : public views::TextfieldController,
   void LoadingStateChanged(content::WebContents* source, bool) override;
   void FinishRetiring(base::WeakPtr<content::WebContents> page);
   void DidFirstVisuallyNonEmptyPaint() override;
+  void PrimaryPageChanged(content::Page& page) override;
+  bool awaiting_home_ = false;
   void Popup(bool list);
   void MenuAction(uint32_t command);
   void OpenMenu();
@@ -157,6 +159,10 @@ class Window final : public views::TextfieldController,
   size_t (*panel_)(uint32_t, const char*, size_t, char*, size_t) = nullptr;
   raw_ptr<views::BoxLayoutView> bar_ = nullptr;
   raw_ptr<views::BoxLayoutView> tab_row_ = nullptr;
+  int tab_style_ = 0;
+  int tool_radius_ = 17;
+  int palette_ = 0;
+  bool outline_ = false;
   bool dark_ = false;
   bool https_only_ = true;
   bool restore_ = false;

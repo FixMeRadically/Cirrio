@@ -1,6 +1,7 @@
 #include "cirrio/window.h"
 #include <windows.h>
 #include <algorithm>
+#include <array>
 #include <map>
 
 #include "base/command_line.h"
@@ -332,6 +333,7 @@ Window::Window(content::BrowserContext* context,
   add(find_row_, u"Готово", &Window::EndSearch);
   find_row_->SetVisible(false);
   web_ = root->AddChildView(std::make_unique<views::WebView>(context));
+  web_->SetBackground(views::CreateSolidBackground(dark_ ? 0xff1b1b1c : 0xfffcfdff));
   root->SetFlexForView(web_, 1);
   delegate_.SetContentsView(std::move(root));
   delegate_.SetHasWindowSizeControls(true);
@@ -625,10 +627,13 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   const GURL target = url.IsAboutBlank() ? home_url_ : url;
   Page::CreateParams params(context_);
   params.initially_hidden = true;
-  // Let the first navigation select its own process and bindings. Showing
-  // an initial blank renderer before a WebUI navigation races widget setup.
-  params.desired_renderer_state = Page::CreateParams::kNoRendererProcess;
+  // Avoid a process swap from an initial blank document to privileged WebUI.
+  if (target == home_url_)
+    params.site_instance = content::SiteInstance::CreateForURL(context_, target);
+  else
+    params.desired_renderer_state = Page::CreateParams::kNoRendererProcess;
   auto page = Page::Create(params);
+  page->SetPageBaseBackgroundColor(dark_ ? 0xff232324 : 0xfff4f6fb);
   page->SetDelegate(this);
   auto* item = page.get();
   auto* group = strip_->AddChildViewAt(std::make_unique<views::BoxLayoutView>(),
@@ -727,7 +732,7 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
   auto state = base::JSONReader::Read(json, base::JSON_PARSE_RFC);
   if (!state || !state->is_dict())
     return;
-  if (index >= 3 && action != "sync")
+  if ((index >= 3 && action != "sync") || action.starts_with("visual:"))
     RefreshSettings();
   if (const auto* effect = state->GetDict().FindString("effect")) {
     ApplyEffect(*effect);
@@ -738,13 +743,23 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
       state->GetDict()
           .FindBoolByDottedPath(index >= 3 ? "settings.dark_mode" : "dark")
           .value_or(false);
-  if (night != dark_)
+  if (night != dark_ || action.starts_with("visual:") || action == "reset" || pick)
     ToggleTheme(night);
   ui->CallJavascriptFunctionUnsafe("receiveCirrio", base::ValueView(json));
 }
 void Window::ToggleTheme(bool night) {
   dark_ = night;
   auto ink = night ? 0xfff2f2f0 : 0xff1d2430;
+  // Match the built-in page palette without accepting renderer-provided colors.
+  constexpr std::array<std::array<SkColor,2>,10> accents = {{
+      {0xff1d2430, 0xfff2f2f0}, {0xff00684b, 0xff75efc6},
+      {0xff6134a2, 0xffc9b0ff}, {0xff9b4c00, 0xfffcc171},
+      {0xff006678, 0xff7dddea}, {0xffa62857, 0xffffaac6},
+      {0xff234ab0, 0xffa6c0ff}, {0xff48691e, 0xffc8eb91},
+      {0xff9f4126, 0xffffb398}, {0xff802f78, 0xffefb7ea}}};
+  const auto accent = accents.at(palette_).at(night);
+  for (auto& t : tabs_)
+    t.style = -1;
   auto paper = night ? 0xff1b1b1c : 0xfffcfdff;
   for (auto* row : {bar_.get(), tab_row_.get()}) {
     const bool top = row == tab_row_;
@@ -756,18 +771,22 @@ void Window::ToggleTheme(bool night) {
         continue;
       auto* button = static_cast<Tool*>(child);
       const bool go = child == go_;
-      auto bg = go ? ink : (top ? (night ? 0xff373738 : 0xfff2f5fa) : color);
+      auto bg = go ? accent : (top ? (night ? 0xff373738 : 0xfff2f5fa) : color);
       button->SetBgColorOverride(bg);
-      button->SetStrokeColorOverride(bg);
+      button->SetCornerRadius(tool_radius_);
+      button->SetStrokeColorOverride(outline_ ? accent : bg);
       button->SetInk(go ? paper : ink);
     }
   }
   field_->SetBackgroundColor(paper);
+  if (web_)
+    web_->SetBackground(views::CreateSolidBackground(paper));
   field_->SetColor(ink);
   field_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(8, 16)));
-  field_->SetBackground(views::CreateRoundedRectBackground(paper, 20));
+  field_->SetBackground(views::CreateRoundedRectBackground(paper, tool_radius_ + 2));
   auto* plus = static_cast<Tool*>(plus_.get());
-  plus->SetInk(ink);
+  plus->SetCornerRadius(tool_radius_);
+  plus->SetInk(accent);
   plus->SetBgColorOverride(night ? 0xff373738 : 0xfff2f5fa);
   plus->SetStrokeColorOverride(night ? 0xff434344 : 0xfff9fbff);
   Sync();
@@ -781,13 +800,27 @@ void Window::Select(Page* page) {
   }
   active_ = page;
   Observe(page);
-  web_->SetWebContents(page);
+  // Do not show the transient RenderWidgetHost. UpdateScreenRects can race
+  // with its teardown before the initial WebUI commit. Observe() follows only
+  // the selected tab, including when Home is superseded by typed navigation.
+  awaiting_home_ = page->GetVisibleURL() == home_url_ &&
+                   page->GetLastCommittedURL().is_empty();
+  web_->SetWebContents(awaiting_home_ ? nullptr : page);
 
   field_->SetText((page->GetVisibleURL() == home_url_ ||
                    page->GetVisibleURL().IsAboutBlank())
                       ? std::u16string()
                       : base::UTF8ToUTF16(page->GetVisibleURL().spec()));
-  web_->RequestFocus();
+  if (!awaiting_home_)
+    web_->RequestFocus();
+  Sync();
+}
+
+void Window::PrimaryPageChanged(content::Page&) {
+  if (!awaiting_home_ || !active_ || !web_)
+    return;
+  awaiting_home_ = false;
+  web_->SetWebContents(active_);
   Sync();
 }
 
@@ -822,15 +855,34 @@ void Window::Sync() {
     if (t.style == style)
       continue;
     t.style = style;
-    const auto fill = dark_ ? (active ? 0xff3a3a3c : 0xff2e2e2f)
-                            : (active ? 0xfffdfeff : 0xffecf0f6);
-    const auto ink = dark_ ? 0xfff2f2f0 : 0xff1d2430;
-    t.group->SetBackground(views::CreateRoundedRectBackground(fill, 19));
+    // Each tab design has its own radius and selected/unselected surfaces.
+    struct TabSkin {
+      int radius;
+      SkColor normal, selected, dark, dark_selected;
+    };
+    constexpr std::array<TabSkin,10> skins = {{
+        {16,0xffecf0f6,0xfffdfeff,0xff2e2e2f,0xff444446},
+        {0,0xffdde3eb,0xffc2d5ee,0xff1d1d1e,0xff414853},
+        {18,0xffdde3eb,0xffffffff,0xff1d1d1e,0xff444446},
+        {7,0xffd0d7e0,0xfffbfbfc,0xff282829,0xff515152},
+        {3,0xffdde3eb,0xffeef2f6,0xff1d1d1e,0xff343435},
+        {5,0xffd4dae2,0xff303640,0xff262627,0xffefefee},
+        {12,0xffcdd6e0,0xffedf5ff,0xff282828,0xff464951},
+        {19,0xffebeff5,0xff2c3240,0xff383839,0xffececee},
+        {10,0xffcfd9ec,0xff26344a,0xff272932,0xff445570},
+        {14,0xffe6eef7,0xffc1e6f4,0xff2a2e32,0xff375763}}};
+    const auto& skin = skins.at(tab_style_);
+    const auto fill = dark_ ? (active ? skin.dark_selected : skin.dark)
+                            : (active ? skin.selected : skin.normal);
+    const auto ink = SkColorGetR(fill) < 128 ? 0xfff2f2f0 : 0xff1d2430;
+    t.group->SetBackground(views::CreateRoundedRectBackground(fill, skin.radius));
     auto* label = static_cast<views::MdTextButton*>(t.label.get());
+    label->SetCornerRadius(skin.radius);
     label->SetBgColorOverride(fill);
     label->SetStrokeColorOverride(fill);
     label->SetEnabledTextColors(ink);
     auto* close = static_cast<Tool*>(t.close.get());
+    close->SetCornerRadius(skin.radius);
     close->SetBgColorOverride(fill);
     close->SetStrokeColorOverride(fill);
     close->SetInk(ink);
@@ -1323,6 +1375,21 @@ void Window::RefreshSettings() {
   if (!config || !config->is_dict())
     return;
   const auto& d = config->GetDict();
+  auto choice = [&d](const char* key, std::initializer_list<std::string_view> names) {
+    const auto* token = d.FindString(key);
+    int index = 0;
+    for (auto name : names) {
+      if (token && *token == name)
+        return index;
+      ++index;
+    }
+    return 0;
+  };
+  tab_style_ = choice("tabs", {"card","underline","floating","segmented","minimal","rail","stack","dots","wide","glass"});
+  palette_ = choice("accent", {"slate","mint","violet","amber","ocean","rose","cobalt","moss","clay","plum"});
+  constexpr std::array<int,10> radii = {17,11,0,18,4,6,9,2,14,7};
+  tool_radius_ = radii.at(choice("shapes", {"round","soft","square","pill","cut","hex","leaf","diamond","blob","notch"}));
+  outline_ = choice("buttons", {"glass","outline","neon"}) != 0;
   private_ = d.FindBool("private").value_or(false);
   https_only_ = d.FindBool("https").value_or(true);
   restore_ = d.FindBool("restore").value_or(false) && !private_;

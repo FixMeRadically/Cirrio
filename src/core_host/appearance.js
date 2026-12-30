@@ -1,0 +1,127 @@
+// The same fixed catalog drives the form and the Rust allowlist.
+const visualCatalog = @catalog
+const visualThemes = [
+ ['Жемчуг','pearl','glass','round','card','gentle','slate','silk','system','light','brand','soft'],
+ ['Север','aurora','frost','pill','glass','float','ocean','halo','light','accent','coin','round'],
+ ['Бумага','paper','outline','soft','segmented','drift','clay','hair','book','serif','stamp','panel'],
+ ['Графит','mono','minimal','square','rail','snap','slate','ink','mono','mono','mono','plain'],
+ ['Орбита','orbit','glow','blob','dots','orbit','violet','inset','wide','dial','disc','bubble'],
+ ['Закат','sunset','gradient','leaf','floating','wave','rose','none','round','split','shadow','arc'],
+ ['Роща','forest','soft','notch','stack','spring','moss','dot','human','bold','letter','edge'],
+ ['Схема','mesh','contrast','cut','underline','pulse','cobalt','double','heavy','digital','ink','line'],
+ ['Дымка','mist','ghost','diamond','minimal','none','plum','dash','classic','outline','bare','compact'],
+ ['Призма','neon','neon','hex','wide','shimmer','amber','bold','narrow','stack','accent','capsule']
+]
+const visualFields = {background:'Фон',buttons:'Кнопки',shapes:'Форма',tabs:'Вкладки',motion:'Движение',accent:'Цвет',border:'Обводка',type:'Шрифт',clock:'Часы',icons:'Значки',popup:'Меню и окна'}
+function presetTokens(theme) {
+ return Object.fromEntries(Object.keys(visualFields).map((field,i)=>[field,theme[i+1]]))
+}
+function salutation(now,name) {
+ const h=now.getHours()
+ return (h<5?'Доброй ночи':h<12?'Доброе утро':h<18?'Добрый день':'Добрый вечер')+(name?', '+name:'')
+}
+function renderTime(el,now,style){
+ const hours=now.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit',second:style==='mono'?'2-digit':undefined})
+ el.dataset.clock=style
+ const readable=node('span',hours)
+ readable.className='spoken-time'
+ if(style==='dial'){
+  el.replaceChildren(readable)
+  el.style.setProperty('--hour',(now.getHours()*30+now.getMinutes()/2)+'deg')
+  el.style.setProperty('--minute',now.getMinutes()*6+'deg')
+ }else if(['split','accent','stack'].includes(style)){
+  el.replaceChildren(...hours.split(':').map(value=>{
+   const part=node('span',value)
+   part.setAttribute('aria-hidden','true')
+   return part
+  }),readable)
+ }else el.textContent=hours
+}
+const appearance=$('#appearance')
+let currentVisual={},displayVisual={},baseBg='pearl'
+function previewVisual(v){
+ displayVisual=v
+ const root=document.documentElement
+ for(const field of Object.keys(visualFields)){
+  const attr='v'+field[0].toUpperCase()+field.slice(1)
+  if(v[field])root.dataset[attr]=v[field]
+  else delete root.dataset[attr]
+ }
+ root.dataset.bg=v.background?'pearl':baseBg
+ if($('#landing') && !collectionMode){
+  clock()
+  if(!board.hidden)schedule()
+ }
+}
+function syncAppearance(prefs){
+ currentVisual=prefs.visual||{}
+ baseBg=prefs.backdrop||'pearl'
+ if(!appearance.open)previewVisual(currentVisual)
+ if(prefs.welcome && currentVisual.splash!==false && prefs.motion &&
+    currentVisual.motion!=='none' && !document.hidden &&
+    !matchMedia('(prefers-reduced-motion: reduce)').matches){
+  const welcome=node('div',salutation(new Date(),currentVisual.name))
+  welcome.id='salute'
+  welcome.setAttribute('aria-hidden','true')
+  const remove=()=>{
+   welcome.remove()
+   for(const event of ['pointerdown','keydown','visibilitychange'])document.removeEventListener(event,remove,true)
+  }
+  for(const event of ['pointerdown','keydown','visibilitychange'])document.addEventListener(event,remove,true)
+  welcome.onanimationend=remove
+  document.body.append(welcome)
+  setTimeout(remove,1500)
+ }
+}
+function editVisual(){
+ let draft={...presetTokens(visualThemes[0]),greeting:true,splash:true,name:'',...currentVisual}
+ const name=$('#visualName'),greeting=$('#visualGreeting'),splash=$('#visualSplash')
+ name.value=draft.name
+ greeting.checked=draft.greeting
+ splash.checked=draft.splash
+ const selects={}
+ const refresh=()=>{
+  for(const [key,input] of Object.entries(selects))input.value=draft[key]
+  Array.from($('#themes').children).forEach((btn,i)=>{
+   const matches=Object.entries(presetTokens(visualThemes[i])).every(([k,v])=>v===draft[k])
+   btn.setAttribute('aria-pressed',matches)
+  })
+  previewVisual(draft)
+ }
+ $('#themes').replaceChildren(...visualThemes.map(theme=>{
+  const btn=node('button',theme[0])
+  btn.type='button'
+  btn.dataset.swatch=theme[1]
+  btn.onclick=()=>{Object.assign(draft,presetTokens(theme));refresh()}
+  return btn
+ }))
+ $('#styles').replaceChildren(node('legend','Детали'))
+ for(const [key,label] of Object.entries(visualFields)){
+  const wrap=node('label',label)
+  const input=selects[key]=node('select','')
+  for(const [value,title] of Object.entries(visualCatalog[key]))input.add(new Option(title,value))
+  input.onchange=()=>{draft[key]=input.value;refresh()}
+  wrap.append(input)
+  $('#styles').append(wrap)
+ }
+ name.oninput=()=>{draft.name=name.value.trim();previewVisual(draft)}
+ greeting.onchange=()=>{draft.greeting=greeting.checked;previewVisual(draft)}
+ $('#visualReset').onclick=()=>{
+  draft={...presetTokens(visualThemes[0]),name:'',greeting:true,splash:true}
+  name.value='';greeting.checked=splash.checked=true;refresh()
+ }
+ $('#visualCancel').onclick=()=>appearance.close()
+ appearance.onclose=()=>previewVisual(currentVisual)
+ $('#visualForm').onsubmit=e=>{
+  e.preventDefault()
+  draft.name=name.value.trim().replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'')
+  draft.greeting=greeting.checked
+  draft.splash=splash.checked
+  appearance.close()
+  window.cirrioAction('visual:'+JSON.stringify(draft))
+ }
+ appearance.showModal()
+ $('#visualScroll').scrollTop=0
+ refresh()
+}
+$('#visual').onclick=editVisual

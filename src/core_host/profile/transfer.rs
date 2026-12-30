@@ -28,9 +28,10 @@ const FILES: [&str; 4] = [
     "downloads.json",
     "settings.json",
 ];
-const APPEARANCE: [&str; 11] = [
+const APPEARANCE: [&str; 12] = [
     "dark_mode",
     "board",
+    "visual",
     "motion",
     "menu_accent",
     "menu_shape",
@@ -153,6 +154,9 @@ impl Profile {
         for key in APPEARANCE {
             prefs[key] = settings[key].clone();
         }
+        if let Some(v) = prefs["visual"].as_object_mut() {
+            v.remove("name");
+        }
         if let Some(rows) = prefs["board"].as_array_mut() {
             rows.retain(|row| {
                 row["kind"] != "note" && (row["kind"] != "link" || portable(&row["text"]).is_some())
@@ -233,9 +237,16 @@ impl Profile {
         }
         // Copy only appearance keys. In particular do not probe any imported directory.
         let mut settings = self.settings.value();
+        let local_name = self.settings.visual.get("name");
         for key in APPEARANCE {
             if let Some(v) = raw.get(key) {
                 settings[key] = v.clone();
+            }
+        }
+        if let Some(fields) = settings["visual"].as_object_mut() {
+            fields.remove("name");
+            if let Some(name) = local_name {
+                fields.insert("name".into(), name.clone());
             }
         }
         let mut next = Transfer {
@@ -605,6 +616,7 @@ mod tests {
             json!({"url":"https://safe.test/?q=PRIVATE","title":"drop"}),
         ];
         p.settings.board = json!([{"kind":"note","text":"PRIVATE"}]);
+        p.settings.visual = json!({"name":"PRIVATE","background":"aurora"});
         p.items = vec![
             json!({"name":"file","guid":"1","source":"https://safe.test/PRIVATE","token":"PRIVATE","path":"PRIVATE"}),
         ];
@@ -612,6 +624,7 @@ mod tests {
         let exported = json!(p.export_records()).to_string();
         assert!(!exported.contains("PRIVATE"));
         assert!(exported.contains("safe.test/read"));
+        assert!(exported.contains("aurora"));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

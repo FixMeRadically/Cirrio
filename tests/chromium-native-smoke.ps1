@@ -74,7 +74,13 @@ function Invoke-Control([string]$label) {
         $null -ne $target.Value
     } "enabled button $label"
     $button = $target.Value
-    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    # Chromium exposes buttons with aria-pressed as toggles in UIA.
+    $pattern = $null
+    if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Toggle()
+    } else { throw "No click pattern for $label" }
     Start-Sleep -Milliseconds 180
 }
 function Open-Page([string]$path) {
@@ -297,6 +303,19 @@ try {
         Wait-Native { (Test-Path -LiteralPath $layout) -and (Read-FixtureSettings).dark_mode } 'dark mode persisted'
         Invoke-Control 'Сменить тему'
         Wait-Native { !(Read-FixtureSettings).dark_mode } 'light mode restored'
+        Invoke-Control 'Оформление'
+        Invoke-Control 'Север'
+        Invoke-Control 'Сохранить стиль'
+        Wait-Native { (Read-FixtureSettings).visual.background -ceq 'aurora' } 'saved visual theme'
+        Invoke-Control 'Оформление'
+        Invoke-Control 'Бумага'
+        Invoke-Control 'Отмена'
+        if ((Read-FixtureSettings).visual.background -cne 'aurora') { throw 'Cancel modified the saved theme' }
+        Invoke-Control 'Оформление'
+        Invoke-Control 'Жемчуг'
+        Invoke-Control 'Сохранить стиль'
+        Wait-Native { (Read-FixtureSettings).visual.clock -ceq 'light' } 'pearl preset'
+        'Visual style save and cancel passed'
         Open-Editor
         Invoke-Control 'Убрать'
         Invoke-Control 'Готово'

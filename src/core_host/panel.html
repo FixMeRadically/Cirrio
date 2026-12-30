@@ -49,6 +49,7 @@ input::placeholder{color:var(--sub)}
 input{flex:1;min-width:160px}
 [hidden],[data-page=settings] #downloads,[data-page=downloads] #settings,[data-page=downloads] [data-action=update],[data-page=settings] header [data-action=folder]{display:none}
 @media(max-width:600px){section{padding:4px 14px}.row{flex-wrap:wrap}select{font-size:14px}}
+@studioCSS
 </style>
 <div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div><main>
 <header><div><small id="version">Cirrio</small><h1>@title</h1></div><input id="settings-search" type="search" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам"><button data-action="folder" class="primary">Открыть папку загрузок</button><button class="primary" data-action="update">Проверить обновления</button></header>
@@ -59,6 +60,7 @@ input{flex:1;min-width:160px}
 <select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
 <div class="row"><div><b>Восстанавливать вкладки</b><p>Если отключить, при запуске откроется новая вкладка.</p></div><button role="switch" aria-label="Восстанавливать вкладки" data-action="restore"></button></div>
 <div class="row"><div><b>Тёмная тема</b><p>Для окна, вкладок и внутренних страниц</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
+<div class="row"><div><b>Оформление</b><p>Темы, значки, приветствие, вкладки и меню</p></div><button id="visual">Настроить стиль</button></div>
 <div class="row"><div><b>Сетка главной страницы</b><p>Количество модулей в одном ряду</p></div><select aria-label="Сетка главной страницы" data-setting><option value="columns4">4 модуля</option><option value="columns6">6 модулей</option><option value="columns8">8 модулей</option></select></div>
 <div class="row"><div><b>Форма модулей</b><p>Скругление карточек и кнопок на новой вкладке</p></div><select aria-label="Форма модулей" data-setting><option value="corner-round">Круглая</option><option value="corner-soft">Мягкая</option><option value="corner-square">Прямая</option></select></div>
 <div class="row"><b>Размер значков</b><select aria-label="Размер значков" id="size"><option value="size52">Мелкие</option><option value="size68">Средние</option><option value="size84">Крупные</option></select></div>
@@ -100,10 +102,12 @@ input{flex:1;min-width:160px}
 </div>
 <output role="status"></output>
 </main>
+@studioHTML
 <script>
 'use strict'
 @popup
 const $ = s=>document.querySelector(s)
+@studioJS
 let items=[]
 function request(action){window.cirrioAction(action)}
 document.addEventListener('click',e=>{
@@ -115,7 +119,7 @@ document.addEventListener('click',e=>{
     }
     request(action)
 })
-document.querySelectorAll('select').forEach(select=>select.onchange=e=>{if(e.isTrusted) request(e.target.value)})
+document.querySelectorAll('#settings select').forEach(select=>select.onchange=e=>{if(e.isTrusted) request(e.target.value)})
 function size(n){
     const i=n>=1048576?2:n>=1024?1:0
     return (n/1024**i).toLocaleString('ru',{maximumFractionDigits:1})+' '+['Б','КБ','МБ'][i]
@@ -191,7 +195,8 @@ window.syncCirrio=data=>{
     if(data){
         const s=data.settings
         popupStyle(s)
-        document.documentElement.dataset.bg=s.backdrop
+        syncAppearance(s)
+
         document.documentElement.classList.toggle("still",!s.motion)
         document.documentElement.classList.toggle('dark',s.dark_mode)
         $('output').textContent=data.message
