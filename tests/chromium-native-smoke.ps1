@@ -4,6 +4,8 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$LifecycleOnly,
       [switch]$FrameOnly,
       [switch]$FoldersOnly,
+      [switch]$AllowPointerInput,
+      [switch]$CaptureFolderStrip,
       [switch]$RestoreFoldersOnly,
       [switch]$SitesOnly,
       [switch]$LatestOnly,
@@ -13,6 +15,7 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [ValidateRange(0,100)][int]$HomeSwitches = 0)
 $ErrorActionPreference = 'Stop'
 if ($Extended -and $PrivateSession) { throw 'Extended fixtures require the persistent Preview profile' }
+if ($FoldersOnly -and !$AllowPointerInput) { throw 'Real tab drags need an idle desktop and -AllowPointerInput. Use -RestoreFoldersOnly for unattended testing.' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;
@@ -185,7 +188,7 @@ function Start-PreviewSession {
     $script:address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
 }
 function Stop-PreviewSession {
-    Invoke-Control 'Закрыть'
+    Invoke-Control 'Закрыть окно'
     if (!$proc.WaitForExit(8000)) { throw "Window still open after close (HWND $([CirrioTestWindow]::Find($proc.Id)))" }
     if ($proc.ExitCode) { throw "Unclean shutdown: exit $($proc.ExitCode)" }
     if (!$err.Wait(3000)) { throw 'Diagnostics pipe still open after shutdown' }
@@ -251,10 +254,9 @@ try {
     $start.WorkingDirectory = Split-Path $start.FileName
     $start.UseShellExecute = $false
     $start.EnvironmentVariables['LOCALAPPDATA'] = $dir.FullName
-    # Keep an inactive frame case, but exercise normal foreground activation
-    # for command routing, focus changes and keyboard accessibility.
+    # Keep test windows visible for Chromium while leaving keyboard focus alone.
     $start.EnvironmentVariables.Remove('CIRRIO_SHOW_INACTIVE')
-    if ($FrameOnly) { $start.EnvironmentVariables['CIRRIO_SHOW_INACTIVE'] = '1' }
+    if (!$FoldersOnly -and !$env:CIRRIO_TEST_FOREGROUND) { $start.EnvironmentVariables['CIRRIO_SHOW_INACTIVE'] = '1' }
     $start.RedirectStandardError = $true
     $start.Arguments = '--unexpected-user-switch'
     $proc = [Diagnostics.Process]::Start($start)
@@ -271,15 +273,39 @@ try {
         $null = [IO.Directory]::CreateDirectory($previewPath)
         [IO.File]::WriteAllText("$previewPath\tabs.json",'{"tabs":["",""],"active":1,"pins":0,"groups":[1,1],"folded":[1]}')
     }
+    if ($FrameOnly -or $FoldersOnly -or $CaptureFolderStrip) {
+        Add-Type -AssemblyName System.Drawing
+        function Save-Strip([string]$name) {
+            Start-Sleep -Milliseconds 650
+            $bmp = [Drawing.Bitmap]::new([int]$ui.Current.BoundingRectangle.Width,155)
+            $graphics = [Drawing.Graphics]::FromImage($bmp)
+            $dc = $graphics.GetHdc()
+            try { if (![CirrioTestWindow]::PrintWindow($hwnd,$dc,3)) {throw 'Frame capture failed'} }
+            finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+            try {
+                $bmp.Save("$PSScriptRoot\..\dist\native-$name.png")
+                if ($name -eq 'site') {
+                    $count=0
+                    for ($y=0;$y -lt 80;$y+=2) {
+                        for ($x=90;$x -lt 400;$x+=2) {
+                            $c=$bmp.GetPixel($x,$y)
+                            if ($c.R -gt 220 -and $c.G -lt 40 -and $c.B -gt 85 -and $c.B -lt 120) { $count++ }
+                        }
+                    }
+                    if ($count -lt 10) { throw 'Site icon not visible in tab' }
+                }
+            } finally { $bmp.Dispose() }
+        }
+    }
     Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
     if ($RestoreFoldersOnly) {
         "home ready $(Get-Date -Format HHmmss.fff)"
         Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 2' } 'restore preloaded folder'
-        "expand $(Get-Date -Format HHmmss.fff)"
+        if ($CaptureFolderStrip) { Save-Strip folded }
         Invoke-Control 'Развернуть папку · 2'
         Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Свернуть папку · 2' } 'expanded after restore'
-        "close tab $(Get-Date -Format HHmmss.fff)"
+        if ($CaptureFolderStrip) { Save-Strip expanded }
         Invoke-Control 'Закрыть'
         Wait-Native { (Get-Controls Button).Current.Name -cnotcontains 'Свернуть папку · 2' -and (Get-Controls Button).Current.Name -cnotcontains 'Развернуть папку · 2' } 'remove last group member'
         "close window $(Get-Date -Format HHmmss.fff)"
@@ -349,7 +375,6 @@ try {
         return
     }
     if ($FrameOnly -or $FoldersOnly) {
-        Add-Type -AssemblyName System.Drawing
         function Assert-FrameHitTests {
             # UIA Invoke bypasses WM_NCHITTEST. Probe screen coordinates even
             # if the real cursor never enters the window during this test.
@@ -371,27 +396,6 @@ try {
             if ([CirrioTestWindow]::HitTest($hwnd, $gap, $plus.Y + $plus.Height/2) -ne 2) {
                 throw 'Expected HTCAPTION between new tab and tab list'
             }
-        }
-        function Save-Strip([string]$name) {
-            Start-Sleep -Milliseconds 650
-            $bmp = [Drawing.Bitmap]::new([int]$ui.Current.BoundingRectangle.Width,155)
-            $graphics = [Drawing.Graphics]::FromImage($bmp)
-            $dc = $graphics.GetHdc()
-            try { if (![CirrioTestWindow]::PrintWindow($hwnd,$dc,3)) {throw 'Frame capture failed'} }
-            finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
-            try {
-                $bmp.Save("$PSScriptRoot\..\dist\native-$name.png")
-                if ($name -eq 'site') {
-                    $count=0
-                    for ($y=0;$y -lt 80;$y+=2) {
-                        for ($x=90;$x -lt 400;$x+=2) {
-                            $c=$bmp.GetPixel($x,$y)
-                            if ($c.R -gt 220 -and $c.G -lt 40 -and $c.B -gt 85 -and $c.B -lt 120) { $count++ }
-                        }
-                    }
-                    if ($count -lt 10) { throw 'Site icon not visible in tab' }
-                }
-            } finally { $bmp.Dispose() }
         }
     }
     if ($FrameOnly) {
