@@ -9,6 +9,7 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$RestoreFoldersOnly,
       [switch]$MultipleFolders,
       [switch]$SitesOnly,
+      [switch]$PublicInteraction,
       [switch]$LatestOnly,
       [switch]$AuthnOnly,
       [switch]$PrivateSession,
@@ -335,6 +336,38 @@ try {
         }
         Stop-PreviewSession
         'Folder restore, expand, dissolve and shutdown passed'
+        return
+    }
+    if ($PublicInteraction) {
+        $public = @(
+            @{ url = 'https://example.com'; title = 'Example Domain' },
+            @{ url = 'https://github.com'; title = 'GitHub' },
+            @{ url = 'https://www.wikipedia.org'; title = 'Wikipedia' },
+            @{ url = 'https://www.youtube.com'; title = 'YouTube' },
+            @{ url = 'https://developer.mozilla.org'; title = 'MDN' }
+        )
+        foreach ($site in $public) {
+            $address.SetValue($site.url)
+            Invoke-Control 'Перейти'
+            Wait-Native {
+                $names = (Get-Controls Button).Current.Name
+                !$proc.HasExited -and ($names | Where-Object { $_ -match [regex]::Escape($site.title) }).Count -gt 0
+            } "public page $($site.title)"
+            $links = @(Get-Controls Hyperlink | Where-Object { !$_.Current.BoundingRectangle.IsEmpty -and $_.Current.Name })
+            if ($links.Count -gt 0) {
+                $pattern = $null
+                if ($links[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                    $pattern.Invoke()
+                    Start-Sleep -Milliseconds 700
+                }
+            }
+            if ($proc.HasExited) { throw "Native process exited after click on $($site.title)" }
+            Invoke-Control 'Обновить'
+            Wait-Native { !$proc.HasExited } "reload $($site.title)"
+            if ($proc.HasExited) { throw "Native process exited after reload on $($site.title)" }
+        }
+        Stop-PreviewSession
+        'Public sites click, reload and process lifetime passed'
         return
     }
     if ($LatestOnly) {
