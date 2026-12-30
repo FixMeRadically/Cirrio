@@ -459,13 +459,14 @@ impl ChromiumEngine {
                         && !super::private_window()
                         && matches!(
                             action.as_str(),
-                            "import-bookmarks" | "import-history" | "import-passwords" | "backup-profile" | "restore-profile"
+                            "import-bookmarks" | "import-history" | "import-passwords" | "import-browser-profile" | "backup-profile" | "restore-profile"
                         ))
                 {
                     let message = match action.as_str() {
                         "import-bookmarks" => super::PICK_BOOKMARKS,
                         "import-history" => super::PICK_HISTORY,
                         "import-passwords" => super::PICK_PASSWORDS,
+                        "import-browser-profile" => super::PICK_BROWSER_PROFILE,
                         "backup-profile" => super::PICK_BACKUP,
                         "restore-profile" => super::PICK_RESTORE,
                         _ => super::PICK_FOLDER,

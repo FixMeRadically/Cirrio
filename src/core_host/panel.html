@@ -97,7 +97,7 @@ input{flex:1;min-width:160px}
 <section class="sheet">
 <div class="row"><div><b>Защита от опасных сайтов</b><p id="threats"></p><p>В обычном окне Cirrio обновляет базу HaGeZi TIF Medium с GitHub каждые 8 часов. Проверка адресов выполняется на устройстве. Приватные окна используют сохранённую копию.</p></div><button data-action="update-threats">Обновить список</button></div>
 <div class="row"><div><b>Пароли</b><p id="vault">На сайте выбери в меню «Сохранить логин и пароль». Для заполнения используй Ctrl+Shift+L. Одна запись на HTTPS-источник, защита Windows DPAPI.</p></div></div>
-<div class="row"><div><b>Профиль</b><p>Импортируй закладки из HTML или JSON Chromium и Firefox, историю из JSON (включая Google Takeout) и пароли из CSV Chrome, Edge или Firefox. До 400 закладок и 2000 адресов истории. Для паролей читаются первые 2000 строк CSV. Одна запись на HTTPS-сайт, без замены сохранённых паролей. Автозаполнение в Native отключено. Cookies, сессии и разрешения не переносятся. Резервная копия Cirrio не содержит пароли, cookies или разрешения.</p></div><div class="actions"><button data-action="import-bookmarks">Импортировать закладки</button><button data-action="import-history">Импортировать историю</button><button data-action="import-passwords">Импортировать пароли CSV</button><button data-action="backup-profile">Создать резервную копию</button><button data-action="restore-profile">Восстановить из копии</button></div></div>
+<div class="row"><div><b>Профиль</b><p>Импортируй папку профиля или отдельные экспортированные файлы. Cirrio ищет безопасные HTML/JSON закладок, JSON истории и CSV паролей только внутри выбранной папки. До 400 закладок, 2000 адресов истории и 2000 строк CSV. Существующие пароли не заменяются. Cookies, сессии, разрешения и закрытые базы Chromium не читаются.</p></div><div class="actions"><button data-action="import-browser-profile">Импортировать папку браузера</button><button data-action="import-bookmarks">Импортировать закладки</button><button data-action="import-history">Импортировать историю</button><button data-action="import-passwords">Импортировать пароли CSV</button><button data-action="backup-profile">Создать резервную копию</button><button data-action="restore-profile">Восстановить из копии</button></div></div>
 <div class="row"><div><b>Хранилище паролей</b><p>Все сохранённые записи можно удалить одним действием. Заполнение остаётся привязано к активному HTTPS-источнику.</p></div><button data-action="forget-all-logins">Удалить все записи</button></div>
 <div id="logins"></div></section>
 <section class="sheet">
@@ -126,8 +126,8 @@ function request(action){window.cirrioAction(action)}
 document.addEventListener('click',e=>{
     const action=e.target.closest('button')?.dataset.action
     if(!e.isTrusted||!action)return
-    if(action==='clear-cookies'||action.startsWith('forget-login:')||action==='forget-all-logins'||action==='reset'||action==='import-passwords'){
-        askCirrio(action==='reset'?'Сбросить настройки и макет главной страницы?':action==='forget-all-logins'?'Удалить все сохранённые записи паролей без возможности отмены?':action==='import-passwords'?'Импортировать CSV паролей? Cirrio зашифрует записи через Windows DPAPI. Исходный CSV останется на диске в открытом виде. Удали его после проверки.':'Удалить эти данные без возможности отмены?',()=>request(action))
+    if(action==='clear-cookies'||action.startsWith('forget-login:')||action==='forget-all-logins'||action==='reset'||action==='import-passwords'||action==='import-browser-profile'){
+        askCirrio(action==='reset'?'Сбросить настройки и макет главной страницы?':action==='forget-all-logins'?'Удалить все сохранённые записи паролей без возможности отмены?':action==='import-passwords'?'Импортировать CSV паролей? Cirrio зашифрует записи через Windows DPAPI. Исходный CSV останется на диске в открытом виде. Удали его после проверки.':action==='import-browser-profile'?'Импортировать безопасные HTML/JSON/CSV файлы из выбранной папки? Cookies, сессии и разрешения не будут прочитаны.':'Удалить эти данные без возможности отмены?',()=>request(action))
         return
     }
     request(action)
@@ -249,7 +249,7 @@ window.syncCirrio=data=>{
             renderPermissions(data.permissions||[])
             filterSettings()
             $('#threats').textContent=data.threats
-            for(const key of ['restore','ask','remember','update-threats','backup-profile','restore-profile','import-bookmarks','import-history','import-passwords'])$('[data-action="'+key+'"]').disabled=data.private
+            for(const key of ['restore','ask','remember','update-threats','backup-profile','restore-profile','import-browser-profile','import-bookmarks','import-history','import-passwords'])$('[data-action="'+key+'"]').disabled=data.private
             if(data.private)$('#vault').textContent='Сохранённые пароли недоступны в приватном окне.'
             $('#logins').replaceChildren(...(data.logins||[]).map(origin=>{
                 const row=node('div',''),button=node('button','Удалить')

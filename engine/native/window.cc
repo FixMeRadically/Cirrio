@@ -656,6 +656,33 @@ Window::~Window() {
 void Window::RequestClose() {
   if (close_deadline_.IsRunning())
     return;
+  closing_ = true;
+  if (!tabs_.empty()) {
+    // Detach every tab before destroying the native widget. Closing only the
+    // active tab leaves hidden folder members with live compositor surfaces.
+    if (web_)
+      web_->SetWebContents(nullptr);
+    for (auto& tab : tabs_) {
+      if (!tab.page)
+        continue;
+      tab.page->SetDelegate(this);
+      retiring_.push_back(std::move(tab.page));
+    }
+    tabs_.clear();
+    active_ = nullptr;
+  }
+  if (!retiring_.empty()) {
+    // A tab closed immediately before the window can still own a renderer
+    // surface. Ask those contents to finish their close handshake before the
+    // browser widget is destroyed, otherwise Viz may observe a stale mailbox.
+    // Close one retired document at a time. Closing several renderer surfaces
+    // in the same task can make Viz observe mailboxes out of order.
+    retiring_.front()->ClosePage();
+    close_deadline_.Start(
+        FROM_HERE, base::Milliseconds(100),
+        base::BindOnce(&Window::RequestClose, weak_.GetWeakPtr()));
+    return;
+  }
   if (!active_ || !IsPanelURL(active_->GetVisibleURL()) ||
       !active_->GetPrimaryMainFrame()->IsRenderFrameLive() ||
       !widget_->GetCompositor()) {
@@ -666,7 +693,7 @@ void Window::RequestClose() {
                         base::BindOnce(&Window::CommitClose, weak_.GetWeakPtr()));
   active_->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
       [](base::WeakPtr<Window> self, bool rendered) {
-        if (!self || !rendered || !self->web_ ||
+        if (!self || self->closing_ || !rendered || !self->web_ ||
             !self->widget_->GetCompositor())
           return;
         self->widget_->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
@@ -686,6 +713,7 @@ void Window::CommitClose() {
 }
 
 void Window::Closing() {
+  closing_ = true;
   close_deadline_.Stop();
   if (!web_)
     return;
@@ -859,7 +887,7 @@ void Window::Retire(std::unique_ptr<Page> page) {
   active_->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
       [](base::WeakPtr<Window> self, base::WeakPtr<Page> outgoing,
          bool rendered) {
-        if (!self || !outgoing || !rendered || !self->web_ ||
+        if (!self || self->closing_ || !outgoing || !rendered || !self->web_ ||
             !self->widget_->GetCompositor())
           return;
         self->widget_->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
@@ -924,7 +952,7 @@ bool Window::LeavePanel(const GURL& target) {
     content::GetUIThreadTaskRunner({})->PostDelayedTask(
         FROM_HERE, base::BindOnce(
             [](base::WeakPtr<Window> self, uint64_t epoch) {
-              if (self && self->surface_epoch_ == epoch)
+              if (self && !self->closing_ && self->surface_epoch_ == epoch)
                 self->Retire(std::move(self->previous_panel_));
             }, weak_.GetWeakPtr(), surface_epoch_), base::Seconds(1));
   }
@@ -937,7 +965,7 @@ void Window::DidFirstVisuallyNonEmptyPaint() {
       base::BindOnce(
           [](base::WeakPtr<Window> self, uint64_t epoch,
              const viz::FrameTimingDetails&) {
-            if (self && self->surface_epoch_ == epoch)
+            if (self && !self->closing_ && self->surface_epoch_ == epoch)
               self->Retire(std::move(self->previous_panel_));
           },
           weak_.GetWeakPtr(), surface_epoch_));

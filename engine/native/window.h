@@ -196,6 +196,7 @@ class Window final : public views::TextfieldController,
   bool restore_ = false;
   bool restoring_ = false;
   bool private_ = false;
+  bool closing_ = false;
   base::FilePath folder_;
   base::RepeatingTimer upkeep_;
   std::map<std::string, std::string> tracked_;

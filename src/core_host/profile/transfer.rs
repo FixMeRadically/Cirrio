@@ -1,5 +1,7 @@
 use super::*;
-use crate::core_host::{PICK_BACKUP, PICK_BOOKMARKS, PICK_HISTORY, PICK_PASSWORDS, PICK_RESTORE};
+use crate::core_host::{
+    PICK_BACKUP, PICK_BOOKMARKS, PICK_BROWSER_PROFILE, PICK_HISTORY, PICK_PASSWORDS, PICK_RESTORE,
+};
 use std::os::windows::fs::MetadataExt;
 
 const INVALID: &str = "Копия повреждена или неполна. Выбери папку с четырьмя файлами профиля.";
@@ -207,6 +209,7 @@ impl Profile {
                 .map(|n| format!("Добавлено записей истории: {n}")),
             PICK_PASSWORDS => super::super::vault::import_passwords(&self.root, path)
                 .map(|n| format!("Импортировано записей паролей: {n}")),
+            PICK_BROWSER_PROFILE => self.import_browser_profile(path),
             PICK_BACKUP => self
                 .backup_to(path)
                 .map(|_| "Резервная копия профиля создана".to_owned()),
@@ -222,6 +225,64 @@ impl Profile {
         };
         self.message = (Panel::Settings, result.unwrap_or_else(str::to_owned));
         self.revision += 1;
+    }
+
+    fn browser_file(root: &Path, names: &[&str]) -> Option<PathBuf> {
+        let mut queue = vec![(root.to_path_buf(), 0u8)];
+        let mut visited = 0usize;
+        while let Some((dir, depth)) = queue.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > 256 { return None; }
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+                if meta.file_attributes() & 0x400 != 0 { continue; }
+                if meta.is_file() {
+                    let name = entry.file_name();
+                    if names.iter().any(|wanted| name.eq_ignore_ascii_case(wanted)) {
+                        return Some(path);
+                    }
+                } else if meta.is_dir() && depth < 3 {
+                    queue.push((path, depth + 1));
+                }
+            }
+        }
+        None
+    }
+
+    fn import_browser_profile(&mut self, root: &Path) -> Result<String, &'static str> {
+        if !local_directory(root) || !regular(root) {
+            return Err("Выбери папку профиля на локальном диске");
+        }
+        let bookmarks = Self::browser_file(
+            root,
+            &["Bookmarks", "bookmarks.html", "bookmarks.json", "Bookmarks.html"],
+        );
+        let history = Self::browser_file(
+            root,
+            &["history.json", "History.json", "BrowserHistory.json"],
+        );
+        let passwords = Self::browser_file(
+            root,
+            &["passwords.csv", "Passwords.csv", "Login Data.csv"],
+        );
+        let mut b = 0usize;
+        let mut h = 0usize;
+        let mut p = 0usize;
+        if let Some(path) = bookmarks {
+            b = self.import_bookmarks(&path).unwrap_or_default();
+        }
+        if let Some(path) = history {
+            h = self.import_history(&path).unwrap_or_default();
+        }
+        if let Some(path) = passwords {
+            p = super::super::vault::import_passwords(&self.root, &path).unwrap_or_default();
+        }
+        if b == 0 && h == 0 && p == 0 {
+            return Err("В папке не найдены новые экспортированные данные. Для истории и паролей используй JSON и CSV экспорт браузера.");
+        }
+        Ok(format!("Импорт завершён. Закладки: {b}, история: {h}, пароли: {p}. Cookies, сессии и разрешения не переносились."))
     }
 
     fn prepare_transfer(&self, dir: &Path) -> Result<Transfer, &'static str> {
@@ -411,6 +472,40 @@ mod tests {
             // End the child without unwinding, dropping a transaction, or running cleanup.
             std::process::exit(86);
         }
+    }
+
+    #[test]
+    fn browser_profile_import_scans_only_known_exports() {
+        let root = env::temp_dir().join(format!(
+            "cirrio-browser-import-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = root.join("Chrome").join("Default");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("Bookmarks"),
+            br#"{"roots":{"bookmark_bar":{"children":[{"type":"url","name":"Safe","url":"https://safe.example/"},{"type":"url","name":"Secret","url":"https://safe.example/two"}]}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("history.json"),
+            br#"[{"title":"Article","url":"https://news.example/article","time":12},{"title":"Bad","url":"file:///private","time":13}]"#,
+        )
+        .unwrap();
+        fs::write(source.join("Cookies"), b"PRIVATE_COOKIE").unwrap();
+        let mut profile = Profile::open(&root.join("Cirrio")).unwrap();
+        let result = profile.import_browser_profile(&root).unwrap();
+        assert!(result.contains("Закладки: 2"));
+        assert!(result.contains("история: 1"));
+        assert_eq!(profile.links.len(), 9);
+        assert_eq!(profile.recent.len(), 1);
+        assert!(!String::from_utf8_lossy(&fs::read(root.join("Cirrio/favorites.json")).unwrap())
+            .contains("PRIVATE_COOKIE"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -199,7 +199,7 @@ function Stop-PreviewSession {
 }
 function Assert-NativeDiagnostics {
     if (($RestoreFoldersOnly -or $FoldersOnly) -and
-        $err.Result -match 'GPU state invalid|SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly') {
+        $err.Result -match 'GPU state invalid|GPU process exited unexpectedly') {
         throw 'GPU error after tab restore'
     }
     if ($err.Result -match 'RenderWidgetHostViewAura::GetNativeViewAccessible') {

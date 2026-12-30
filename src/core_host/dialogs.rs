@@ -7,6 +7,7 @@ pub(crate) const PICK_BACKUP: u32 = WM_APP + 12;
 pub(crate) const PICK_RESTORE: u32 = WM_APP + 13;
 pub(crate) const PICK_HISTORY: u32 = WM_APP + 14;
 pub(crate) const PICK_PASSWORDS: u32 = WM_APP + 15;
+pub(crate) const PICK_BROWSER_PROFILE: u32 = WM_APP + 16;
 
 pub(crate) unsafe fn pick_directory(owner: HWND, purpose: u32) -> windows::core::Result<PathBuf> {
     use windows::core::w;
@@ -25,6 +26,7 @@ pub(crate) unsafe fn pick_directory(owner: HWND, purpose: u32) -> windows::core:
         dialog.SetTitle(match purpose {
             PICK_BACKUP => w!("Куда сохранить копию профиля Cirrio"),
             PICK_RESTORE => w!("Выбери папку Cirrio-profile-backup"),
+            PICK_BROWSER_PROFILE => w!("Выбери папку профиля другого браузера"),
             _ => w!("Папка загрузок Cirrio"),
         })?;
         dialog.Show(Some(Window(owner)))?;

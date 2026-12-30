@@ -959,6 +959,32 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
+        PICK_BROWSER_PROFILE => {
+            if private_window() {
+                return 0;
+            }
+            let result = pick_directory(hwnd, message);
+            if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
+            {
+                match result {
+                    Ok(path) => state.profile.selected_path(
+                        state.controller.engine_mut(),
+                        message,
+                        &path,
+                    ),
+                    Err(e) if e.code().0 as u32 != 0x800704c7 => {
+                        MessageBoxW(
+                            hwnd,
+                            wide(&format!("Не удалось открыть выбор папки. {e}")).as_ptr(),
+                            wide("Cirrio").as_ptr(),
+                            MB_ICONERROR,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return 0;
+        }
         PICK_BACKUP | PICK_RESTORE => {
             if private_window() {
                 return 0;
