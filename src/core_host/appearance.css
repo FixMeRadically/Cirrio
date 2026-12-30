@@ -48,8 +48,8 @@
 [data-v-popup=compact]{--popup-radius:10px}
 [data-v-popup=arc]{--popup-radius:26px}
 [data-v-popup=round]{--popup-radius:23px}
-html[data-v-shapes] body :is(.tile i,#search,nav>div,.shortcut,button:not(.tile,[role=switch],#greeting,#themes button)){border-radius:var(--radius)}
-html[data-v-border] body :is(.tile i,#search,nav>div,.shortcut,.sheet,dialog:not(#appearance),button:not(.tile,[role=switch],#greeting,#appearance button,nav button)){
+html[data-v-shapes] body :is(.tile i,#search,nav>div,.shortcut,button:not(.tile,[role=switch],#greeting,#themes button,#clockGallery button,#studio button)){border-radius:var(--radius)}
+html[data-v-border] body :is(.tile i,#search,nav>div,.shortcut,.sheet,dialog:not(#appearance,#clockGallery),button:not(.tile,[role=switch],#greeting,#appearance button,#clockGallery button,#studio button,nav button)){
  border:var(--stroke);box-shadow:var(--rim,inset 0 1px 5px #fff3),0 6px 26px #17243913
 }
 html[data-v-border] .sheet{border-radius:var(--popup-radius)}
@@ -77,7 +77,7 @@ html[data-v-icons=disc] #tiles .tile i{border-radius:50%;background:var(--sheet)
 [data-v-icons=letter] .tile i svg{display:none}
 [data-v-icons=letter] .tile i[data-letter]::before{content:attr(data-letter);font-size:24px}
 html[data-v-icons=shadow] #tiles .tile i{box-shadow:0 5px 0 var(--accent),0 10px 16px #0002}
-html[data-v-buttons] body :is(main,nav,#studio,dialog:not(#appearance)) button:not([role=switch],.tile,#greeting,.primary){background:var(--btn,transparent);color:var(--fg,inherit);box-shadow:var(--btn-shadow,none)}
+html[data-v-buttons] body :is(main,nav,dialog:not(#appearance,#clockGallery)) button:not([role=switch],.tile,#greeting,.primary){background:var(--btn,transparent);color:var(--fg,inherit);box-shadow:var(--btn-shadow,none)}
 [data-v-buttons=outline]{--btn:transparent;--btn-shadow:inset 0 0 0 1px var(--accent)}
 [data-v-buttons=soft]{--btn:color-mix(in srgb,var(--accent) 11%,var(--sheet))}
 [data-v-buttons=solid]{--btn:var(--accent);--fg:var(--inverted)}
@@ -88,7 +88,7 @@ html[data-v-buttons] body :is(main,nav,#studio,dialog:not(#appearance)) button:n
 [data-v-buttons=ghost]{--btn:transparent}
 [data-v-buttons=frost]{--btn:linear-gradient(145deg,var(--sheet),var(--glass));--btn-shadow:inset 0 1px 8px #fff5}
 [data-v-buttons=contrast]{--btn:var(--sheet);--btn-shadow:inset 0 0 0 2px var(--ink)}
-html[data-v-buttons] body :is(main,nav,#studio,dialog:not(#appearance)) button:not([role=switch],.tile,#greeting,.primary):hover{color:var(--inverted);background:var(--accent)}
+html[data-v-buttons] body :is(main,nav,dialog:not(#appearance,#clockGallery)) button:not([role=switch],.tile,#greeting,.primary):hover{color:var(--inverted);background:var(--accent)}
 /* Each wallpaper uses a single moving layer. Neutral dark is the default. */
 [data-swatch=pearl]{--art:linear-gradient(135deg,#fff,#d5dce7 53%,#a7b0be)}
 [data-v-background=aurora],[data-swatch=aurora]{--art:radial-gradient(ellipse at 23% 60%,#aeecd9,transparent 58%),radial-gradient(ellipse at 81% 75%,#c2bbf5,transparent 64%),#d3ecfb}
@@ -175,7 +175,7 @@ html body #themes button{display:grid;gap:6px;font-size:11px;justify-content:str
 @keyframes welcome{from{letter-spacing:.01em;color:transparent}25%,62%{opacity:1;color:var(--ink)}to{opacity:0;transform:scale(1.035)}}
 #personal input[type=checkbox]{width:17px;height:17px;flex:none;min-width:0;margin:0;accent-color:var(--accent)}
 #visualForm footer{border-top:1px solid var(--edge)}
-@media(min-width:1050px){body:has(#appearance[open]) main{width:min(760px,calc(100vw - 480px));margin-left:max(20px,calc((100vw - 1200px)/2))}}
+@media(min-width:1050px){body:not(.editing):has(#appearance[open]) main{width:min(760px,calc(100vw - 480px));margin-left:max(20px,calc((100vw - 1200px)/2))}}
 @media(max-width:850px){nav span,#provider{display:none}nav button{padding:10px}}
 @media(max-height:630px){[data-page=home] body:not(.custom) main{padding:15px 0 78px}#landing time{font-size:66px}#date{margin:4px 0 17px}#tiles{margin-top:16px}nav{bottom:8px}}
 @media(max-height:460px){[data-page=home] body:not(.custom) nav{position:relative;bottom:auto;left:auto;right:auto;margin:8px} [data-page=home] body:not(.custom) main{padding-bottom:8px;min-height:0}}
@@ -184,7 +184,7 @@ html body #themes button{display:grid;gap:6px;font-size:11px;justify-content:str
 html[data-v-icons] #tiles .tile i svg [fill=white]{fill:light-dark(#fff,#18181b)}
 html:not([data-v-icons=ink],[data-v-icons=accent]) #tiles .tile i svg [fill=white]{fill:white}
 html[data-v-shapes] #go{flex:none}
-html[data-v-buttons=glass] :is(main,#studio) button:not([role=switch],.tile,#greeting,.primary){background:var(--glass)}
+html[data-v-buttons=glass] main button:not([role=switch],.tile,#greeting,.primary){background:var(--glass)}
 html[data-v-buttons] body #studio button.primary{background:var(--accent);color:var(--inverted)}
 html body #appearance #visualForm button{transform:none}
 html[data-v-border] body #search:focus-within{box-shadow:0 0 0 2px var(--accent),0 12px 30px #1724391f}
@@ -193,3 +193,56 @@ html[data-v-icons=letter] #tiles .tile i[data-letter]::before{grid-area:1/1}
 [data-v-motion=none] .wall,[data-v-motion=none] main{animation:none}
 @media(min-width:1050px){body:has(#appearance[open]) nav{right:452px}body:has(#appearance[open]) nav span{display:none}}
 @media(max-width:1049px){body:has(#appearance[open]) nav{visibility:hidden}}
+
+/* The layout and appearance controls share a draft and one save action. */
+html body #appearance,html body #clockGallery{
+ background:linear-gradient(145deg,var(--glass),transparent 60%),color-mix(in srgb,var(--sheet) 88%,transparent);
+ backdrop-filter:blur(32px) saturate(125%);border:1px solid var(--edge);
+ box-shadow:inset 0 1px 5px #fff2,0 24px 70px #10141c38,0 2px 6px #10141c12
+}
+#studioModes:not([hidden]){margin:0 18px 16px;display:grid;grid-template-columns:1fr 1fr;background:color-mix(in srgb,var(--ink) 7%,transparent);border-radius:24px;padding:4px}
+#studioModes span,html body #visualForm #design{display:flex;align-items:center;justify-content:center;gap:8px;font-weight:550;border-radius:20px;min-height:36px}
+#studioModes span{background:var(--button);border:1px solid var(--edge);box-shadow:0 2px 5px #151c2d10}
+html body #visualForm #design{border:0;background:transparent;color:var(--soft);padding:4px}
+#design svg{width:16px;height:16px}
+html body #visualForm #design:hover{color:var(--ink);background:var(--glass)}
+html body #visualForm #chooseClock{display:flex;width:100%;justify-content:space-between;align-items:center;text-align:left;gap:10px;margin-bottom:16px;border-radius:18px;padding:9px 16px;font-weight:550}
+#chooseClock small{display:block;color:var(--soft);font-size:12px;font-weight:400;margin-top:3px}
+html body #clockGallery{width:min(730px,95vw);max-height:90dvh;padding:18px 20px 22px;overflow:auto;border-radius:26px}
+#clockGallery::backdrop{background:#12151d38;backdrop-filter:blur(6px)}
+#clockGallery header{display:flex;align-items:center;justify-content:space-between;margin:0 0 14px}
+#clockGallery h2{font:600 22px "Segoe UI",sans-serif;letter-spacing:-.03em;margin:0}
+html body #clockGallery #closeGallery{width:34px;height:34px;margin:0;padding:0;border-radius:50%;border:1px solid var(--edge);background:var(--button);color:var(--ink);font:20px/1 "Segoe UI"}
+#clockFaces{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+html body #clockFaces button{
+ display:grid;place-items:center;grid-template-columns:100%;gap:10px;position:relative;
+ margin:0;padding:16px 6px 12px;border-radius:18px;background:var(--button);border:1px solid var(--edge);
+ box-shadow:0 3px 8px #11172208,inset 0 1px 4px #fff2;font:13px "Segoe UI",sans-serif;color:var(--ink);
+ transition:transform var(--speed) var(--ease),box-shadow var(--speed),background var(--speed)
+}
+html body #clockFaces button:hover,html body #visualForm #chooseClock:hover,html body #clockGallery #closeGallery:hover{background:var(--sheet);box-shadow:inset 0 0 0 1px var(--accent),0 6px 16px #11172212}
+html body #clockFaces button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+#clockFaces button[aria-pressed=true]::after{content:"";position:absolute;right:9px;top:9px;width:7px;height:7px;background:var(--accent);border-radius:50%}
+#clockFaces button:hover{transform:translateY(-3px)}
+#clockFaces button:active{transform:scale(.96)}
+.sample{width:100%;height:72px;display:grid;place-items:center;container-type:size}
+#chooseClock .sample{width:42%;height:48px}
+:where(.sample) .clock{font:200 min(33cqw,76cqh)/1 "Segoe UI Light","Segoe UI",sans-serif;letter-spacing:-.055em;font-variant-numeric:tabular-nums}
+.sample [data-clock=mono]{font:normal min(20cqw,68cqh)/1 Consolas,monospace}
+.sample [data-clock=stack]{font-size:min(38cqw,45cqh)}
+.sample [data-clock=split]{font-size:min(24cqw,60cqh)}
+.sample [data-clock=digital]{font-size:min(30cqw,74cqh)}
+.sample [data-clock=dial]{position:relative;width:94cqmin;aspect-ratio:1;border:1.5px solid var(--ink);border-radius:50%;background:radial-gradient(circle,var(--ink) 4%,var(--sheet) 5% 60%,transparent 61%),repeating-conic-gradient(var(--ink) 0deg 2deg,transparent 2deg 30deg)}
+.sample [data-clock=dial]::before,.sample [data-clock=dial]::after{content:"";position:absolute;bottom:50%;left:49%;width:2px;height:38%;border-radius:5px;background:var(--ink);transform-origin:bottom;transform:rotate(var(--minute))}
+.sample [data-clock=dial]::after{height:26%;transform:rotate(var(--hour))}
+#themes button::before{transition:transform var(--speed) var(--ease),box-shadow var(--speed)}
+#themes button:hover::before{transform:translateY(-3px);box-shadow:0 6px 10px #10141c18}
+#themes button:active::before{transform:scale(.94)}
+@media(max-width:570px){#clockFaces{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-height:500px){#clockFaces .sample{height:45px}#visualForm header,#visualForm footer{padding:7px 16px}}
+body.editing #studio{background:color-mix(in srgb,var(--sheet) 87%,transparent);font:14px "Segoe UI",sans-serif}
+body.editing #studio :is(select,button){border:1px solid var(--edge);background:var(--button);border-radius:16px}
+body.editing #studio button:not(:disabled):hover{background:var(--accent);color:var(--inverted)}
+body.editing #studio #editStyle{color:var(--accent);font-weight:600;background:var(--sheet)}
+body.editing .grip{background:radial-gradient(circle at 16px 16px,var(--accent) 4px,var(--sheet) 4.5px 6px,transparent 6.5px)}
+body.editing #board{background-image:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--ink) 35%,transparent) 1px,transparent 1.4px)}

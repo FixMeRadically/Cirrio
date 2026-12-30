@@ -216,6 +216,18 @@ impl Settings {
             "bg-pearl" => next.backdrop = "pearl",
             "bg-plain" => next.backdrop = "plain",
             "bg-mist" => next.backdrop = "mist",
+            s if s.starts_with("studio:") && s.len() <= 128 * 1024 => {
+                let mut v: Value = serde_json::from_str(&s[7..]).ok()?;
+                if v.as_object()?.len() != 2
+                    || !valid_visual(&v["visual"])
+                    || !valid_board(&v["board"])
+                {
+                    return None;
+                }
+                next.visual = v["visual"].take();
+                next.board = v["board"].take();
+                next.backdrop = "pearl";
+            }
             s if s.starts_with("visual:") && s.len() <= 2048 => {
                 let v: Value = serde_json::from_str(&s[7..]).ok()?;
                 if !valid_visual(&v) {

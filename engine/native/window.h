@@ -60,14 +60,14 @@ class Window final : public views::TextfieldController,
   void ToggleBookmark();
   void ApplyEffect(const std::string& effect);
   void RefreshSettings();
-  bool LeaveNewTab(const GURL& target);
+  bool LeavePanel(const GURL& target);
   void Retire(std::unique_ptr<content::WebContents> page);
   void CloseContents(content::WebContents* source) override;
   void LoadingStateChanged(content::WebContents* source, bool) override;
   void FinishRetiring(base::WeakPtr<content::WebContents> page);
   void DidFirstVisuallyNonEmptyPaint() override;
   void PrimaryPageChanged(content::Page& page) override;
-  bool awaiting_home_ = false;
+  bool awaiting_panel_ = false;
   void Popup(bool list);
   void MenuAction(uint32_t command);
   void OpenMenu();
@@ -88,7 +88,7 @@ class Window final : public views::TextfieldController,
   raw_ptr<views::LabelButton> menu_button_ = nullptr;
   raw_ptr<views::LabelButton> list_button_ = nullptr;
   std::u16string last_query_;
-  std::unique_ptr<content::WebContents> previous_home_;
+  std::unique_ptr<content::WebContents> previous_panel_;
   uint64_t surface_epoch_ = 0;
 
   bool menu_open_ = false;

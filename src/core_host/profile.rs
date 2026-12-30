@@ -572,7 +572,7 @@ impl Profile {
         panel: Panel,
         action: &str,
     ) -> Result<&'static str, &'static str> {
-        if panel != Panel::Home && action.starts_with("board:") {
+        if panel != Panel::Home && (action.starts_with("board:") || action.starts_with("studio:")) {
             return Err("Неизвестная команда");
         }
         if panel == Panel::History {
@@ -613,7 +613,9 @@ impl Profile {
             }
             if action != "theme"
                 && !(panel == Panel::Home
-                    && (action.starts_with("board:") || action.starts_with("visual:")))
+                    && (action.starts_with("board:")
+                        || action.starts_with("visual:")
+                        || action.starts_with("studio:")))
             {
                 return Err("Неизвестная команда");
             }

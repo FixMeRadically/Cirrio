@@ -38,6 +38,42 @@ function renderTime(el,now,style){
  }else el.textContent=hours
 }
 const appearance=$('#appearance')
+function clockSample(host,style,now){
+ const face=node('span','')
+ face.className='clock'
+ face.setAttribute('aria-hidden','true')
+ renderTime(face,now,style)
+ host.replaceChildren(face)
+}
+let galleryTick
+function chooseClock(style,apply){
+ const gallery=$('#clockGallery'),now=new Date()
+ $('#clockFaces').replaceChildren(...Object.entries(visualCatalog.clock).map(([id,label])=>{
+  const btn=node('button',''),sample=node('span','')
+  sample.className='sample'
+  btn.setAttribute('aria-pressed',id===style)
+  btn.dataset.face=id
+  btn.append(sample,node('span',label))
+  clockSample(sample,id,now)
+  btn.onclick=()=>{gallery.close();if(id!==style)apply(id)}
+  return btn
+ }))
+ $('#closeGallery').onclick=()=>gallery.close()
+ gallery.showModal()
+ $('#clockFaces [aria-pressed=true]').focus()
+ clearInterval(galleryTick)
+ let galleryMinute=now.getMinutes()
+ galleryTick=setInterval(()=>{
+  if(document.hidden)return
+  const now=new Date()
+  for(const face of gallery.querySelectorAll('.clock')){
+   if(face.dataset.clock==='mono'||now.getMinutes()!==galleryMinute)
+    renderTime(face,now,face.dataset.clock)
+  }
+  galleryMinute=now.getMinutes()
+ },1000)
+ gallery.onclose=()=>{if(!gallery.open)clearInterval(galleryTick)}
+}
 let currentVisual={},displayVisual={},baseBg='pearl'
 function previewVisual(v){
  displayVisual=v
@@ -56,7 +92,7 @@ function previewVisual(v){
 function syncAppearance(prefs){
  currentVisual=prefs.visual||{}
  baseBg=prefs.backdrop||'pearl'
- if(!appearance.open)previewVisual(currentVisual)
+ if(!appearance.open&&(!$('#studio')||$('#studio').hidden))previewVisual(currentVisual)
  if(prefs.welcome && currentVisual.splash!==false && prefs.motion &&
     currentVisual.motion!=='none' && !document.hidden &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches){
@@ -75,12 +111,17 @@ function syncAppearance(prefs){
 }
 function editVisual(){
  let draft={...presetTokens(visualThemes[0]),greeting:true,splash:true,name:'',...currentVisual}
+ const home=!!$('#landing')&&!collectionMode
+ let grid=false
+ $('#studioModes').hidden=!home
  const name=$('#visualName'),greeting=$('#visualGreeting'),splash=$('#visualSplash')
  name.value=draft.name
  greeting.checked=draft.greeting
  splash.checked=draft.splash
  const selects={}
  const refresh=()=>{
+  $('#chooseClock small').textContent=visualCatalog.clock[draft.clock]
+  clockSample($('#chooseClock .sample'),draft.clock,new Date())
   for(const [key,input] of Object.entries(selects))input.value=draft[key]
   Array.from($('#themes').children).forEach((btn,i)=>{
    const matches=Object.entries(presetTokens(visualThemes[i])).every(([k,v])=>v===draft[k])
@@ -88,6 +129,7 @@ function editVisual(){
   })
   previewVisual(draft)
  }
+ $('#chooseClock').onclick=()=>chooseClock(draft.clock,id=>{draft.clock=id;refresh()})
  $('#themes').replaceChildren(...visualThemes.map(theme=>{
   const btn=node('button',theme[0])
   btn.type='button'
@@ -97,6 +139,7 @@ function editVisual(){
  }))
  $('#styles').replaceChildren(node('legend','Детали'))
  for(const [key,label] of Object.entries(visualFields)){
+  if(key==='clock')continue
   const wrap=node('label',label)
   const input=selects[key]=node('select','')
   for(const [value,title] of Object.entries(visualCatalog[key]))input.add(new Option(title,value))
@@ -110,15 +153,28 @@ function editVisual(){
   draft={...presetTokens(visualThemes[0]),name:'',greeting:true,splash:true}
   name.value='';greeting.checked=splash.checked=true;refresh()
  }
- $('#visualCancel').onclick=()=>appearance.close()
- appearance.onclose=()=>previewVisual(currentVisual)
- $('#visualForm').onsubmit=e=>{
-  e.preventDefault()
+ function finish(save){
+  if(appearance.open)appearance.close()
   draft.name=name.value.trim().replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'')
   draft.greeting=greeting.checked
   draft.splash=splash.checked
-  appearance.close()
-  window.cirrioAction('visual:'+JSON.stringify(draft))
+  const layout=grid?finishGrid():null
+  previewVisual(currentVisual)
+  if(save)window.cirrioAction(grid?'studio:'+JSON.stringify({visual:draft,board:layout}):'visual:'+JSON.stringify(draft))
+  $('#visual').focus({preventScroll:true})
+ }
+ $('#visualCancel').onclick=()=>finish(false)
+ appearance.oncancel=e=>{e.preventDefault();finish(false)}
+ $('#visualForm').onsubmit=e=>{e.preventDefault();finish(true)}
+ if(home){
+  $('#design').onclick=()=>{
+   appearance.close()
+   if(!grid){grid=true;startGrid()}
+   else (board.children[selected]||$('#insert')).focus()
+  }
+  $('#editStyle').onclick=()=>appearance.showModal()
+  $('#discard').onclick=()=>finish(false)
+  $('#apply').onclick=()=>finish(true)
  }
  appearance.showModal()
  $('#visualScroll').scrollTop=0

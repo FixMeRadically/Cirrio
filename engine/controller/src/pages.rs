@@ -147,7 +147,9 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
     let (_, _, panel) = *PAGES.get(page)?;
     let p = &mut session.profile;
     let mut engine = ChromiumEngine::default();
-    let permitted = if let Some(raw) = action.strip_prefix("visual:") {
+    let permitted = if action.starts_with("studio:") {
+        panel == Panel::Home && p.settings.changed(action).is_some()
+    } else if let Some(raw) = action.strip_prefix("visual:") {
         matches!(panel, Panel::Home | Panel::Settings)
             && action.len() <= 2048
             && serde_json::from_str(raw)
@@ -468,6 +470,22 @@ mod tests {
         }
         assert!(state(&mut session, 2, "theme").is_none());
         assert!(state(&mut session, 0, "board:[{}]").is_none());
+        let studio = r#"studio:{"visual":{"clock":"dial"},"board":[{"kind":"clock","style":"bold","text":"","x":1,"y":1,"w":8,"h":6}]}"#;
+        for page in 1..=4 {
+            assert!(state(&mut session, page, studio).is_none());
+        }
+        state(&mut session, 0, studio).unwrap();
+        drop(session);
+        let mut session = open(&root).unwrap();
+        for invalid in [
+            r#"studio:{"visual":{"clock":"light"},"board":[{}]}"#,
+            r#"studio:{"visual":{"https_only":false},"board":[]}"#,
+            r#"studio:{"visual":{},"board":[],"directory":"bad"}"#,
+        ] {
+            assert!(state(&mut session, 0, invalid).is_none());
+        }
+        assert_eq!(session.profile.settings.visual["clock"], "dial");
+        assert_eq!(session.profile.settings.board[0]["style"], "bold");
         let visual = r#"visual:{"name":"Тест","buttons":"glow","tabs":"glass","greeting":true}"#;
         for page in [1, 2, 4] {
             assert!(state(&mut session, page, visual).is_none());

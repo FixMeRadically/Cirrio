@@ -93,6 +93,9 @@ function Invoke-Control([string]$label) {
         $pattern.Invoke()
     } elseif ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
         $pattern.Toggle()
+    } elseif ($button.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        # A button with aria-haspopup="dialog" exposes Expand rather than Invoke.
+        $pattern.Expand()
     } else { throw "No click pattern for $label" }
     Start-Sleep -Milliseconds 180
 }
@@ -115,6 +118,7 @@ function Request-Download {
 function Open-Editor {
     # WebUI invokes are asynchronous. Reacquire the launcher if UIA lost
     # the invoke during a repaint. Never repeat an edit or a toggle.
+    Invoke-Control 'Оформление'
     $nextTry = [Diagnostics.Stopwatch]::StartNew()
     Invoke-Control 'Модули'
     Wait-Native {
@@ -140,11 +144,11 @@ function Start-PreviewSession {
     Wait-Native { [CirrioTestWindow]::Find($proc.Id) -ne [IntPtr]::Zero } 'window'
     $script:hwnd = [CirrioTestWindow]::Find($proc.Id)
     if (![CirrioTestWindow]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x13)) { throw 'Cannot show test browser' }
-    # Do not query the WebView accessibility tree before the first Cirrio page
-    # has painted. Chromium logs NOTIMPLEMENTED for that early request.
-    Start-Sleep -Milliseconds 2000
+    # Query the tree even during initial attachment. Once the document has
+    # loaded, its own controls must become accessible through the same HWND.
     $script:ui = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
+    Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'accessible home search'
     $script:address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
 }
 function Stop-PreviewSession {
@@ -155,6 +159,9 @@ function Stop-PreviewSession {
     Assert-NativeDiagnostics
 }
 function Assert-NativeDiagnostics {
+    if ($err.Result -match 'RenderWidgetHostViewAura::GetNativeViewAccessible') {
+        throw 'Web document accessibility requested before its native tree was ready'
+    }
     if ($err.Result -match 'rejected by interface blink\.mojom\.Widget|MojoDiscardableSharedMemoryManagerImpls are still alive') {
         throw 'Mojo endpoint lifetime regression'
     }
@@ -201,8 +208,10 @@ try {
     $start.WorkingDirectory = Split-Path $start.FileName
     $start.UseShellExecute = $false
     $start.EnvironmentVariables['LOCALAPPDATA'] = $dir.FullName
-    $start.EnvironmentVariables['CIRRIO_SHOW_INACTIVE'] = '1'
-    if ($AuthnOnly -or $SecurityOnly) { $start.EnvironmentVariables.Remove('CIRRIO_SHOW_INACTIVE') }
+    # Keep an inactive frame case, but exercise normal foreground activation
+    # for command routing, focus changes and keyboard accessibility.
+    $start.EnvironmentVariables.Remove('CIRRIO_SHOW_INACTIVE')
+    if ($FrameOnly) { $start.EnvironmentVariables['CIRRIO_SHOW_INACTIVE'] = '1' }
     $start.RedirectStandardError = $true
     $start.Arguments = '--unexpected-user-switch'
     $proc = [Diagnostics.Process]::Start($start)
@@ -294,6 +303,10 @@ try {
         for ($i=0; $i -lt 4; $i++) {
             "Open $(Get-Date -Format HHmmss.fff)"
             Invoke-Control 'Новая вкладка'
+            Wait-Native {
+                (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' -and
+                (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта'
+            } 'new tab selected and attached'
             "Close $(Get-Date -Format HHmmss.fff)"
             Invoke-Control 'Закрыть'
             Wait-Page First one
@@ -396,6 +409,17 @@ try {
         Wait-Native { (Read-FixtureSettings).visual.clock -ceq 'light' } 'pearl preset'
         'Visual style save and cancel passed'
         Open-Editor
+        Invoke-Control 'Часы · Тонкие'
+        Invoke-Control 'Со стрелками'
+        Invoke-Control 'Стиль'
+        Invoke-Control 'Север'
+        Invoke-Control 'Сохранить стиль'
+        Wait-Native {
+            $prefs = Read-FixtureSettings
+            $prefs.visual.background -ceq 'aurora' -and $prefs.board[0].style -ceq 'dial'
+        } 'combined theme and clock save'
+        'Combined theme and module clock save passed'
+        Open-Editor
         Invoke-Control 'Убрать'
         Invoke-Control 'Готово'
         Wait-Native { (Read-FixtureSettings).board.Count -eq 3 } 'edited grid'
@@ -404,14 +428,17 @@ try {
         Invoke-Control 'Готово'
         Wait-Native { (Read-FixtureSettings).board.Count -eq 0 } 'default grid'
         'Appearance and grid passed'
-        Invoke-Control 'Настройки'
-        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Настройки' } 'Cirrio settings'
-        Invoke-Control 'Закладки'
-        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Закладки' } 'Cirrio bookmarks'
-        Invoke-Control 'История'
-        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  История' } 'Cirrio history'
-        Invoke-Control 'Главная'
-        Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'home search'
+        # Navigate again as soon as the panel commits, including while its
+        # entrance animation is running. GPU diagnostics are checked on exit.
+        for ($round=0; $round -lt 3; $round++) {
+            foreach ($panel in 'Настройки','Закладки','История') {
+                Invoke-Control $panel
+                Wait-Native { (Get-Controls Button).Current.Name -ccontains "●  $panel" } "Cirrio $panel"
+            }
+            Invoke-Control 'Главная'
+            Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'home search'
+        }
+        'Three panel navigation cycles passed'
         $search = Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Поиск или адрес сайта' } | Select-Object -First 1
         $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/one")
         $go = @(Get-Controls Button | Where-Object { $_.Current.Name -eq 'Перейти' })

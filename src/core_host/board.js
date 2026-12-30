@@ -1,8 +1,6 @@
 const board=$('#board'),studio=$('#studio'),tileBar=$('#tiles'),searchBox=$('#search')
 const names={clock:'Часы',greeting:'Приветствие',date:'Дата',search:'Поиск',tiles:'Значки',calendar:'Календарь',link:'Ссылка',note:'Заметка',history:'История',bookmarks:'Закладки',downloads:'Загрузки',settings:'Настройки'}
 for(const [key,name] of Object.entries(names))$('#type').add(new Option(name,key))
-for(const [key,name] of Object.entries(visualCatalog.clock))$('#look').add(new Option(name,key))
-$('#design').hidden=collectionMode
 const block=(kind,x,y,w,h,text='')=>({kind,x,y,w,h,text,style:'light'})
 const preset=()=>[block('clock',5,2,14,6),block('date',4,8,16,2),block('search',3,11,18,4),block('tiles',2,16,20,8)]
 let saved=[],rows=[],selected=0,undo=[],redo=[],boardTick,lastBoard='[]'
@@ -51,7 +49,7 @@ function select(i){
  $('#undo').disabled=!undo.length
  $('#redo').disabled=!redo.length
  $('#look').hidden=r?.kind!=='clock'
- $('#look').value=r?.style||'light'
+ if(r?.kind==='clock')$('#look').textContent='Часы · '+visualCatalog.clock[r.style]
  $('#change').hidden=!['note','link'].includes(r?.kind)
  $('#change').textContent=r?.kind==='link'?'Адрес':'Текст'
  $('#hint').textContent=r?names[r.kind]+' · '+r.w+' × '+r.h+'   /   Перемести мышью или стрелками. Потяни за угол или зажми Shift для изменения размера.':'Добавь модуль или восстанови исходный макет'
@@ -149,7 +147,7 @@ function ask(kind,value,done){
  }
  dialog.showModal()
 }
-$('#design').onclick=()=>{
+function startGrid(){
  studio.hidden=false;undo=[];redo=[];selected=0
  rows=saved.length?structuredClone(saved):preset()
  if(!saved.length)rows[0].style=displayVisual.clock||'light'
@@ -174,6 +172,7 @@ $('#insert').onclick=()=>{
    }
   }
   if(!best){undo.pop();$('#hint').textContent='Освободи место на сетке';return}
+  if(kind==='clock')best.style=displayVisual.clock||'light'
   selected=rows.push(best)-1;drawBoard();board.lastChild.focus()
  }
  if(['link','note'].includes(kind))ask(kind,'',add);else add('')
@@ -183,7 +182,9 @@ $('#change').onclick=()=>{
  ask(r.kind,r.text,text=>{snapshot();r.text=text;drawBoard()})
 }
 $('#erase').onclick=()=>{snapshot();rows.splice(selected,1);drawBoard()}
-$('#look').onchange=e=>{snapshot();rows[selected].style=e.target.value;drawBoard()}
+$('#look').onclick=()=>chooseClock(rows[selected].style,id=>{
+ snapshot();rows[selected].style=id;drawBoard()
+})
 function stepLayout(from,to){
  if(!from.length)return
  to.push(structuredClone(rows));rows=from.pop();selected=0;drawBoard()
@@ -204,13 +205,14 @@ $('#layout').onchange=e=>{
  selected=0;e.target.value='';drawBoard()
 }
 $('#default').onclick=()=>{snapshot();rows=preset();selected=0;drawBoard()}
-$('#discard').onclick=()=>{rows=structuredClone(saved);studio.hidden=true;drawBoard()}
-$('#apply').onclick=()=>{
- const layout=JSON.stringify(rows)===JSON.stringify(preset())?[]:rows
+function finishGrid(){
+ const unchangedDefault=!saved.length&&!undo.length
+ const layout=unchangedDefault||JSON.stringify(rows)===JSON.stringify(preset())?[]:rows
  studio.hidden=true
- send('board:'+JSON.stringify(layout))
  rows=structuredClone(saved)
+ undo=[];redo=[]
  drawBoard()
+ return layout
 }
 document.addEventListener('keydown',e=>{
  if(!studio.hidden&&!document.querySelector('dialog[open]')&&e.ctrlKey&&['KeyZ','KeyY'].includes(e.code)){

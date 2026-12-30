@@ -1,8 +1,10 @@
 <dialog id="appearance" aria-labelledby="visualTitle">
 <form id="visualForm">
 <header><h2 id="visualTitle">Оформление</h2><button type="button" id="visualReset">Сбросить</button></header>
+<div id="studioModes" hidden><span>Стиль</span><button type="button" id="design"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="10" height="8" rx="2"/><rect x="16" y="3" width="5" height="13" rx="2"/><rect x="3" y="14" width="10" height="7" rx="2"/><path d="M16 20h5"/></svg>Модули</button></div>
 <div id="visualScroll">
 <fieldset><legend>Темы</legend><div id="themes"></div></fieldset>
+<button type="button" id="chooseClock" aria-haspopup="dialog"><span>Циферблат<small></small></span><span class="sample"></span></button>
 <fieldset id="styles"><legend>Детали</legend></fieldset>
 <fieldset id="personal"><legend>Новая вкладка</legend>
 <label>Имя для приветствия<input maxlength="60" autocomplete="off" id="visualName" placeholder="Твоё имя"></label>
@@ -12,4 +14,8 @@
 </div>
 <footer><button type="button" id="visualCancel">Отмена</button><button class="primary">Сохранить стиль</button></footer>
 </form>
+</dialog>
+<dialog id="clockGallery" aria-labelledby="galleryTitle">
+<header><h2 id="galleryTitle">Стиль часов</h2><button type="button" id="closeGallery" aria-label="Закрыть выбор часов">×</button></header>
+<div id="clockFaces"></div>
 </dialog>

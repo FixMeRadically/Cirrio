@@ -27,7 +27,7 @@ SetCompressor zlib
 !define MUI_FINISHPAGE_RUN "$INSTDIR\cirrio_native.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_TITLE "Cirrio установлен"
-!define MUI_FINISHPAGE_TEXT "Открой новую вкладку. Внизу справа выбери «Оформление», чтобы настроить тему и приветствие, или «Модули», чтобы изменить раскладку.$\r$\n$\r$\nПапка приложения$\r$\n$INSTDIR"
+!define MUI_FINISHPAGE_TEXT "Открой новую вкладку и нажми «Оформление» внизу справа. Выбери тему и циферблат. В разделе «Модули» можно расставить виджеты по сетке.$\r$\n$\r$\nПапка приложения$\r$\n$INSTDIR"
 !define MUI_FINISHPAGE_RUN_TEXT "Открыть Cirrio"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM

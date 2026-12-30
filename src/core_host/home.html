@@ -95,7 +95,6 @@ small{color:var(--soft)}
 </div>
 <div class="glass">
 <button id="visual" title="Оформление"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c4 0-1-6 4-6h2c5 0 3-12-6-12Z"/><circle cx="7" cy="12" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="15" cy="8" r="1"/></svg><span>Оформление</span></button>
-<button id="design" title="Расставить модули"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="15" y="3" width="6" height="12" rx="2"/><rect x="3" y="15" width="8" height="6" rx="2"/><path d="M15 20h6"/></svg><span>Модули</span></button>
 <button data-action="theme" title="Сменить тему" id="customize"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg></button>
 <button data-action="settings" title="Настройки"><svg viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg><span>Настройки</span></button>
 </div>
@@ -106,8 +105,9 @@ small{color:var(--soft)}
 <footer><button id="pin" type="button">В начало</button><button id="remove" type="button">Удалить</button><button type="button" id="cancel">Отмена</button><button class="primary">Сохранить</button></footer>
 </form></dialog>
 <aside class="glass" hidden id="studio" aria-label="Редактор модулей">
+<button id="editStyle">Стиль</button>
 <select id="type" aria-label="Новый модуль"></select><button id="insert">Добавить</button>
-<select id="look" aria-label="Стиль часов"></select>
+<button id="look" aria-haspopup="dialog">Стиль часов</button>
 <button id="change">Текст</button><button id="erase">Убрать</button>
 <button id="undo" title="Ctrl+Z">Назад</button><button id="redo" title="Ctrl+Y">Повторить</button>
 <select id="layout" aria-label="Варианты раскладки"><option value="">Макеты</option><option value="day">День</option><option value="work">Работа</option><option value="zen">Фокус</option><option value="clear">Очистить</option></select><button id="default">Сбросить</button>

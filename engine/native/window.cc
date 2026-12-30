@@ -34,6 +34,7 @@
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkFont.h"
 #include "third_party/skia/include/core/SkTextBlob.h"
+#include "ui/accessibility/ax_mode.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/compositor.h"
 #include "ui/events/event.h"
@@ -66,6 +67,14 @@ constexpr std::array<std::string_view, 5> kPages = {
 GURL Internal(size_t index) {
   return GURL("chrome://cirrio/" + std::string(kPages.at(index)));
 }
+bool IsPanelURL(const GURL& url) {
+  if (!url.SchemeIs("chrome") || url.host() != "cirrio")
+    return false;
+  for (size_t i = 0; i < kPages.size(); ++i)
+    if (url == Internal(i))
+      return true;
+  return false;
+}
 using Action =
     base::RepeatingCallback<void(content::WebUI*, const base::ListValue&)>;
 class Panel final : public content::WebUIController {
@@ -84,10 +93,7 @@ class PanelConfig final : public content::WebUIConfig {
   explicit PanelConfig(Action action)
       : WebUIConfig("chrome", "cirrio"), action_(std::move(action)) {}
   bool ShouldHandleURL(const GURL& url) override {
-    for (size_t i = 0; i < kPages.size(); ++i)
-      if (url == Internal(i))
-        return true;
-    return false;
+    return IsPanelURL(url);
   }
   std::unique_ptr<content::WebUIController> CreateWebUIController(
       content::WebUI* ui,
@@ -140,6 +146,25 @@ class CirrioFrame final : public views::FrameView {
   }
 };
 BEGIN_METADATA(CirrioFrame)
+END_METADATA
+
+class CirrioWebView final : public views::WebView {
+  METADATA_HEADER(CirrioWebView, views::WebView)
+ public:
+  using views::WebView::WebView;
+
+ protected:
+  gfx::NativeViewAccessible GetNativeViewAccessible() override {
+    // Windows can query a newly attached page before Chromium enables
+    // native AX for it. Expose the Views node until the document can
+    // supply its own accessibility tree. Re-evaluate on every query.
+    if (!IsWebContentsAlive() ||
+        !web_contents()->GetAccessibilityMode().has_mode(ui::AXMode::kNativeAPIs))
+      return views::View::GetNativeViewAccessible();
+    return views::WebView::GetNativeViewAccessible();
+  }
+};
+BEGIN_METADATA(CirrioWebView)
 END_METADATA
 
 ui::ImageModel Scaled(const SkBitmap& bmp, int size) {
@@ -471,7 +496,7 @@ Window::Window(content::BrowserContext* context,
   add(find_row_, u"Следующее", &Window::FindNext);
   add(find_row_, u"Готово", &Window::EndSearch);
   find_row_->SetVisible(false);
-  web_ = root->AddChildView(std::make_unique<views::WebView>(context));
+  web_ = root->AddChildView(std::make_unique<CirrioWebView>(context));
   web_->SetBackground(views::CreateSolidBackground(dark_ ? 0xff1b1b1c : 0xfffcfdff));
   root->SetFlexForView(web_, 1);
   delegate_.SetContentsView(std::move(root));
@@ -548,7 +573,7 @@ void Window::Closing() {
     return;
   widget_->GetFocusManager()->UnregisterAccelerators(this);
   upkeep_.Stop();
-  previous_home_.reset();
+  previous_panel_.reset();
   retiring_.clear();
   query_->set_controller(nullptr);
   query_ = nullptr;
@@ -630,7 +655,7 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
           field_->RequestFocus();
       } else {
         web_->RequestFocus();
-        if (!LeaveNewTab(target))
+        if (!LeavePanel(target))
           active_->GetController().LoadURL(target, content::Referrer(),
                                            ui::PAGE_TRANSITION_TYPED, {});
       }
@@ -684,7 +709,7 @@ void Window::Retire(std::unique_ptr<Page> page) {
   if (!page)
     return;
   page->SetDelegate(nullptr);
-  if (page->GetVisibleURL() != home_url_ || retiring_.size() >= 12)
+  if (!IsPanelURL(page->GetVisibleURL()) || retiring_.size() >= 12)
     return;
   auto* raw = page.get();
   retiring_.push_back(std::move(page));
@@ -727,12 +752,12 @@ void Window::FinishRetiring(base::WeakPtr<Page> page) {
   }
 }
 
-// The WebUI renderer can exit while Viz still samples animated home tiles.
-// Keep it until the site paints. Preserve Back/Forward entries, including
-// repeated returns to Home, and never replace a live website.
-bool Window::LeaveNewTab(const GURL& target) {
-  if (!target.SchemeIsHTTPOrHTTPS() ||
-      active_->GetLastCommittedURL() != home_url_ ||
+// Viz may still sample the outgoing WebUI surface when the next document
+// commits, including fast panel-to-panel changes. Keep the old contents
+// until presentation, preserve history, and never replace a live website.
+bool Window::LeavePanel(const GURL& target) {
+  if ((!target.SchemeIsHTTPOrHTTPS() && !IsPanelURL(target)) ||
+      !IsPanelURL(active_->GetLastCommittedURL()) ||
       active_->GetController().GetPendingEntry() || !CanNavigate(target))
     return false;
   auto it = std::ranges::find_if(
@@ -749,8 +774,8 @@ bool Window::LeaveNewTab(const GURL& target) {
   replacement->SetDelegate(this);
   active_->SetDelegate(nullptr);
   ++surface_epoch_;
-  Retire(std::move(previous_home_));
-  previous_home_ = std::move(it->page);
+  Retire(std::move(previous_panel_));
+  previous_panel_ = std::move(it->page);
   it->page = std::move(replacement);
   it->icons = std::make_unique<SiteIcon>(it->page.get(), it->label, this);
   it->page->GetController().LoadURL(target, content::Referrer(),
@@ -759,14 +784,14 @@ bool Window::LeaveNewTab(const GURL& target) {
   return true;
 }
 void Window::DidFirstVisuallyNonEmptyPaint() {
-  if (!previous_home_ || !widget_->GetCompositor())
+  if (!previous_panel_ || !widget_->GetCompositor())
     return;
   widget_->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
       base::BindOnce(
           [](base::WeakPtr<Window> self, uint64_t epoch,
              const viz::FrameTimingDetails&) {
             if (self && self->surface_epoch_ == epoch)
-              self->Retire(std::move(self->previous_home_));
+              self->Retire(std::move(self->previous_panel_));
           },
           weak_.GetWeakPtr(), surface_epoch_));
 }
@@ -828,8 +853,10 @@ void Window::ShowPage(size_t i) {
   if (!active_)
     return;
   web_->RequestFocus();
-  active_->GetController().LoadURL(Internal(i), content::Referrer(),
-                                   ui::PAGE_TRANSITION_TYPED, {});
+  const auto url = Internal(i);
+  if (!LeavePanel(url))
+    active_->GetController().LoadURL(url, content::Referrer(),
+                                     ui::PAGE_TRANSITION_TYPED, {});
 }
 void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
   if (!active_ || ui->GetWebContents() != active_ ||
@@ -883,7 +910,8 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
   auto state = base::JSONReader::Read(json, base::JSON_PARSE_RFC);
   if (!state || !state->is_dict())
     return;
-  if ((index >= 3 && action != "sync") || action.starts_with("visual:"))
+  const bool styling = action.starts_with("visual:") || action.starts_with("studio:");
+  if ((index >= 3 && action != "sync") || styling)
     RefreshSettings();
   if (const auto* effect = state->GetDict().FindString("effect")) {
     ApplyEffect(*effect);
@@ -894,7 +922,7 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
       state->GetDict()
           .FindBoolByDottedPath(index >= 3 ? "settings.dark_mode" : "dark")
           .value_or(false);
-  if (night != dark_ || action.starts_with("visual:") || action == "reset" || pick)
+  if (night != dark_ || styling || action == "reset" || pick)
     ToggleTheme(night);
   ui->CallJavascriptFunctionUnsafe("receiveCirrio", base::ValueView(json));
 }
@@ -953,25 +981,26 @@ void Window::Select(Page* page) {
   active_ = page;
   Observe(page);
   // Do not show the transient RenderWidgetHost. UpdateScreenRects can race
-  // with its teardown before the initial WebUI commit. Observe() follows only
-  // the selected tab, including when Home is superseded by typed navigation.
-  awaiting_home_ = page->GetVisibleURL() == home_url_ &&
-                   page->GetLastCommittedURL().is_empty();
-  web_->SetWebContents(awaiting_home_ ? nullptr : page);
+  // with its teardown before the initial WebUI commit. CopyStateFrom can
+  // populate the last committed URL without creating a live document.
+  awaiting_panel_ = IsPanelURL(page->GetVisibleURL()) &&
+                    (page->GetLastCommittedURL().is_empty() ||
+                     page->GetController().GetPendingEntry());
+  web_->SetWebContents(awaiting_panel_ ? nullptr : page);
 
   field_->SetText((page->GetVisibleURL() == home_url_ ||
                    page->GetVisibleURL().IsAboutBlank())
                       ? std::u16string()
                       : base::UTF8ToUTF16(page->GetVisibleURL().spec()));
-  if (!awaiting_home_)
+  if (!awaiting_panel_)
     web_->RequestFocus();
   Sync();
 }
 
 void Window::PrimaryPageChanged(content::Page&) {
-  if (!awaiting_home_ || !active_ || !web_)
+  if (!awaiting_panel_ || !active_ || !web_)
     return;
-  awaiting_home_ = false;
+  awaiting_panel_ = false;
   web_->SetWebContents(active_);
   Sync();
 }

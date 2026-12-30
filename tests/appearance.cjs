@@ -27,6 +27,11 @@ async function run(){
      const index=action.indexOf(':')
      const key=action.slice(0,index)
      if(key==='visual'||key==='board')data[key]=settings[key]=JSON.parse(action.slice(index+1))
+     if(key==='studio'){
+      const {visual,board}=JSON.parse(action.slice(index+1))
+      data.visual=settings.visual=visual
+      data.board=board
+     }
      window.syncCirrio(data)
     }
     window.syncCirrio(data)
@@ -65,16 +70,41 @@ async function run(){
    await page.evaluate(i=>document.documentElement.classList.toggle('dark',i===4||i===9),i)
    if([0,2,4,9].includes(i))await shot('theme'+i)
   }
+  await page.click('#visual')
+  await page.click('#chooseClock')
+  assert.equal(await page.$$eval('#clockFaces button',buttons=>buttons.length),10)
+  await shot('clocks')
+  await page.click('[data-face=dial]')
+  await page.click('#design')
+  await page.click('#look')
+  await page.click('[data-face=split]')
+  await page.click('#editStyle')
+  await page.click('#design')
+  assert.equal(await page.$eval('.block .clock',c=>c.dataset.clock),'split')
+  await page.click('#discard')
+  assert.equal(await page.evaluate(()=>currentVisual.clock),'stack')
+  assert.equal(await page.evaluate(()=>saved.length),0)
   await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}])
   await page.evaluate(()=>syncAppearance({welcome:true,motion:true,visual:currentVisual}))
   assert.equal(await page.$('#salute'),null)
   assert.equal(await page.evaluate(()=>document.getAnimations().length),0)
+  await page.click('#visual')
+  await page.click('#chooseClock')
+  await page.click('[data-face=serif]')
+  await page.click('#design')
+  await page.click('#look')
+  await page.click('[data-face=split]')
+  await page.click('#apply')
+  assert.equal(await page.evaluate(()=>saved[0].style),'split')
+  assert.equal(await page.evaluate(()=>currentVisual.clock),'serif')
+  await page.click('#visual')
   await page.click('#design')
   await page.select('#layout','work')
   await page.click('#undo')
   await page.click('#redo')
   await page.click('#apply')
   assert.equal(await page.evaluate(()=>document.querySelectorAll('.block').length),6)
+  await page.click('#visual')
   await page.click('#design')
   for(const [width,height] of [[1360,780],[860,500],[620,390]]){
    await page.setViewport({width,height})
@@ -89,7 +119,7 @@ async function run(){
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.vClock),'dial')
   await open('downloads',960,640)
   assert.deepEqual(errors,[])
-  console.log('10 themes, name, cancel, reduced motion, undo/redo, responsive grid and panels passed')
+  console.log('10 themes, 10 clock previews, combined save/cancel, reduced motion, undo/redo, responsive grid and panels passed')
  }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})
