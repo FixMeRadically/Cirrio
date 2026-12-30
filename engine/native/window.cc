@@ -543,8 +543,20 @@ void Window::Retire(std::unique_ptr<Page> page) {
   content::GetUIThreadTaskRunner({})->PostDelayedTask(
       FROM_HERE, base::BindOnce(&Window::FinishRetiring, weak_.GetWeakPtr(),
                                 raw->GetWeakPtr()), base::Seconds(3));
-  if (!raw->IsLoading())
-    raw->ClosePage();
+  // Give the WebUI widget one turn to detach its compositor endpoints before
+  // ClosePage. Immediate teardown races the widget binding on fast Ctrl+W
+  // sequences and leaves a rejected blink.mojom.Widget message in stderr.
+  if (!raw->IsLoading()) {
+    content::GetUIThreadTaskRunner({})->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<Page> page) {
+              if (page)
+                page->ClosePage();
+            },
+            raw->GetWeakPtr()),
+        base::Milliseconds(150));
+  }
 }
 void Window::LoadingStateChanged(Page* source, bool) {
   if (!source->IsLoading() &&
