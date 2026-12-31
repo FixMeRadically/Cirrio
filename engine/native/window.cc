@@ -35,6 +35,8 @@
 #include "content/public/common/stop_find_action.h"
 
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom.h"
 #include "third_party/skia/include/core/SkFont.h"
 #include "third_party/skia/include/core/SkTextBlob.h"
 #include "ui/accessibility/ax_mode.h"
@@ -933,7 +935,8 @@ bool Window::LeavePanel(const GURL& target) {
   auto replacement = Page::Create(params);
   replacement->GetController().CopyStateFrom(&active_->GetController(), false);
   replacement->SetAudioMuted(active_->IsAudioMuted());
-  replacement->SetPageBaseBackgroundColor(dark_ ? 0xff232324 : 0xfff4f6fb);
+  replacement->SetPageBaseBackgroundColor(dark_ ? 0xff1b1b1c : 0xfffcfdff);
+  ApplyPageTheme(replacement.get());
   replacement->SetDelegate(this);
   active_->SetDelegate(nullptr);
   ++surface_epoch_;
@@ -993,7 +996,8 @@ void Window::NewTab(const GURL& url, uint64_t id) {
 }
 
 void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
-  page->SetPageBaseBackgroundColor(dark_ ? 0xff232324 : 0xfff4f6fb);
+  page->SetPageBaseBackgroundColor(dark_ ? 0xff1b1b1c : 0xfffcfdff);
+  ApplyPageTheme(page.get());
   page->SetDelegate(this);
   auto* item = page.get();
   auto* group = strip_->AddChildViewAt(std::make_unique<views::BoxLayoutView>(),
@@ -1207,6 +1211,10 @@ void Window::ToggleTheme(bool night) {
   for (auto& t : tabs_)
     t.style = -1;
   auto paper = night ? 0xff1b1b1c : 0xfffcfdff;
+  for (auto& tab : tabs_) {
+    tab.page->SetPageBaseBackgroundColor(paper);
+    ApplyPageTheme(tab.page.get());
+  }
   for (auto* row : {bar_.get(), tab_row_.get()}) {
     const bool top = row == tab_row_;
     const auto color = night ? 0xff222223 : 0xffe2e6ec;
@@ -1237,6 +1245,19 @@ void Window::ToggleTheme(bool night) {
   plus->SetStrokeColorOverride(night ? 0xff434344 : 0xfff9fbff);
   Sync();
 }
+void Window::ApplyPageTheme(content::WebContents* page) {
+  if (!page)
+    return;
+  auto prefs = page->GetOrCreateWebPreferences();
+  prefs.preferred_color_scheme =
+      dark_ ? blink::mojom::PreferredColorScheme::kDark
+            : blink::mojom::PreferredColorScheme::kLight;
+  // Keep the explicit Cirrio theme consistent on sites that do not provide
+  // their own dark stylesheet. Chromium applies this algorithmically without
+  // changing page storage or network data.
+  prefs.force_dark_mode_enabled = dark_;
+  page->SetWebPreferences(prefs);
+}
 void Window::Select(Page* page) {
   if (active_ != page) {
     EndSearch();
@@ -1257,6 +1278,10 @@ void Window::Select(Page* page) {
   }
   RefreshTabFolders();
   Observe(page);
+  const auto paper = dark_ ? 0xff1b1b1c : 0xfffcfdff;
+  web_->SetBackground(views::CreateSolidBackground(paper));
+  page->SetPageBaseBackgroundColor(paper);
+  ApplyPageTheme(page);
   // Do not show the transient RenderWidgetHost. UpdateScreenRects can race
   // with its teardown before the initial WebUI commit. CopyStateFrom can
   // populate the last committed URL without creating a live document.
@@ -1299,7 +1324,10 @@ void Window::Sync() {
     granted_ = {};
   }
   const auto visible_count = std::ranges::count_if(tabs_, [](const Tab& t){ return t.group->GetVisible(); });
+  const int tab_width = visible_count > 32 ? 88 : visible_count > 16 ? 122 :
+                        visible_count > 8 ? 156 : 206;
   for (auto& t : tabs_) {
+    t.group->SetPreferredSize(gfx::Size(tab_width, 38));
     strip_->SetFlexForView(t.group, visible_count > 3 ? 1 : 0);
     std::u16string name = t.page->GetTitle().substr(0, 22);
     if (t.page->IsCrashed())
@@ -1714,8 +1742,8 @@ void Window::CloseGroup(bool right) {
     Command(kClose, id);
 }
 void Window::RefreshTabFolders() {
-  std::array<int, 13> counts = {};
-  std::array<uint64_t, 13> leaders = {};
+  std::array<int, kMaxTabs + 1> counts = {};
+  std::array<uint64_t, kMaxTabs + 1> leaders = {};
   for (auto& tab : tabs_) {
     const int f = tab.folder;
     if (!f)
@@ -1724,7 +1752,7 @@ void Window::RefreshTabFolders() {
     if (!leaders.at(f) || (collapsed_.at(f) && tab.page.get() == active_))
       leaders.at(f) = tab.id;
   }
-  for (int i = 1; i <= 12; ++i)
+  for (size_t i = 1; i <= kMaxTabs; ++i)
     if (counts.at(i) < 2)
       collapsed_.at(i) = false;
   for (auto& tab : tabs_) {
@@ -1813,9 +1841,10 @@ void Window::DragTab(uint64_t id, gfx::Point point, bool drop) {
     return;
   if (!to->folder) {
     int available = 1;
-    while (available <= 12 && std::ranges::contains(tabs_, available, &Tab::folder))
+    while (available <= static_cast<int>(kMaxTabs) &&
+           std::ranges::contains(tabs_, available, &Tab::folder))
       ++available;
-    if (available > 12)
+    if (available > static_cast<int>(kMaxTabs))
       return;
     to->folder = available;
   }
@@ -1895,13 +1924,14 @@ void Window::MenuAction(uint32_t command) {
       if (origin.opaque() || !active_->GetLastCommittedURL().SchemeIsHTTPOrHTTPS())
         break;
       int f = 1;
-      while (f <= 12 && std::ranges::contains(tabs_, f, &Tab::folder))
+      while (f <= static_cast<int>(kMaxTabs) &&
+             std::ranges::contains(tabs_, f, &Tab::folder))
         ++f;
       std::vector<uint64_t> matches;
       for (size_t i = pins_; i < tabs_.size(); ++i)
         if (url::Origin::Create(tabs_[i].page->GetLastCommittedURL()) == origin)
           matches.push_back(tabs_[i].id);
-      if (f <= 12 && matches.size() > 1) {
+      if (f <= static_cast<int>(kMaxTabs) && matches.size() > 1) {
         for (auto& t : tabs_)
           if (std::ranges::contains(matches, t.id))
             t.folder = f;
@@ -2075,9 +2105,9 @@ void Window::SaveSession() {
     folders.Append(tab.folder);
   state.Set("groups", std::move(folders));
   base::ListValue folded;
-  for (int i = 1; i <= 12; ++i)
+  for (size_t i = 1; i <= kMaxTabs; ++i)
     if (collapsed_.at(i))
-      folded.Append(i);
+      folded.Append(static_cast<int>(i));
   state.Set("folded", std::move(folded));
   auto json = base::WriteJson(state);
   if (json && *json != last_session_ && ReadPanel(17, *json) == "ok")
@@ -2090,7 +2120,7 @@ void Window::RestoreSession() {
   if (state && state->is_dict()) {
     auto* urls = state->GetDict().FindList("tabs");
     if (urls && !urls->empty()) {
-      for (size_t i = 0; i < urls->size() && i < 12; i++) {
+      for (size_t i = 0; i < urls->size() && i < kMaxTabs; i++) {
         if (i)
           Command(kOpen);
         const auto& row = (*urls)[i];
@@ -2106,11 +2136,12 @@ void Window::RestoreSession() {
       if (const auto* groups = state->GetDict().FindList("groups")) {
         for (size_t i = pins_; i < tabs_.size() && i < groups->size(); ++i)
           if ((*groups)[i].is_int() && (*groups)[i].GetInt() >= 0 &&
-              (*groups)[i].GetInt() <= 12)
+              (*groups)[i].GetInt() <= static_cast<int>(kMaxTabs))
             tabs_[i].folder = (*groups)[i].GetInt();
         if (const auto* folded = state->GetDict().FindList("folded"))
           for (const auto& f : *folded)
-            if (f.is_int() && f.GetInt() >= 1 && f.GetInt() <= 12)
+            if (f.is_int() && f.GetInt() >= 1 &&
+                f.GetInt() <= static_cast<int>(kMaxTabs))
               collapsed_.at(f.GetInt()) = true;
         PackFolders();
       }

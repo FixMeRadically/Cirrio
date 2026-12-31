@@ -100,6 +100,11 @@ html[data-v-buttons] body :is(main,nav,dialog:not(#appearance,#clockGallery)) bu
 [data-v-background=mesh],[data-swatch=mesh]{--art:radial-gradient(#8796b7 1px,transparent 1.4px) 0 0 / 19px 19px,#dde4ef}
 [data-v-background=mist],[data-swatch=mist]{--art:radial-gradient(ellipse at 28% 60%,#fffbfd,transparent 53%),linear-gradient(40deg,#c1d5e0,#e1cee9)}
 [data-v-background=neon],[data-swatch=neon]{--art:radial-gradient(ellipse at 85% 77%,#96eaff,transparent 55%),radial-gradient(ellipse at 15% 23%,#faa7f4,transparent 59%),#ded6ff}
+[data-v-background=snow],[data-swatch=snow]{--art:#edf0f3}
+[data-v-background=fog],[data-swatch=fog]{--art:linear-gradient(145deg,#d9dee4,#f2f3f4 58%,#c9d0d8)}
+[data-v-background=sand],[data-swatch=sand]{--art:linear-gradient(145deg,#eee4d3,#d8c5a9)}
+[data-v-background=charcoal],[data-swatch=charcoal]{--art:#292a2c}
+[data-v-background=plain],[data-swatch=plain]{--art:#f3f4f5}
 html[data-v-background]:not([data-v-background=pearl]) .wall{background:var(--art);filter:none}
 html[data-v-background]:not([data-v-background=pearl]) .wall .pearl{display:none}
 html[data-v-background]:not([data-v-background=pearl]) .fold{opacity:.13}

@@ -22,6 +22,7 @@ class BoxLayoutView;
 }  // namespace views
 
 namespace cirrio {
+inline constexpr size_t kMaxTabs = 64;
 class SiteIcon;
 class Access {
  public:
@@ -112,6 +113,7 @@ class Window final : public views::TextfieldController,
   void PageAction(content::WebUI* ui, const base::ListValue& args);
   std::string ReadPanel(uint32_t op, const std::string& action) const;
   void ToggleTheme(bool dark);
+  void ApplyPageTheme(content::WebContents* page);
   void Select(content::WebContents* page);
   void CloseTab();
   void Go();
@@ -180,7 +182,7 @@ class Window final : public views::TextfieldController,
   raw_ptr<views::WebView> web_ = nullptr;
   raw_ptr<content::WebContents> active_ = nullptr;
   std::vector<Tab> tabs_;
-  std::array<bool, 13> collapsed_ = {};
+  std::array<bool, kMaxTabs + 1> collapsed_ = {};
   uint64_t highlight_ = 0;
   std::vector<std::unique_ptr<content::WebContents>> retiring_;
   GURL home_url_{"chrome://cirrio/home"};

@@ -12,7 +12,7 @@ const visualThemes = [
  ['Дымка','mist','ghost','diamond','minimal','none','plum','dash','classic','outline','bare','compact'],
  ['Призма','neon','neon','hex','wide','shimmer','amber','bold','narrow','stack','accent','capsule']
 ]
-const visualFields = {background:'Фон',buttons:'Кнопки',shapes:'Форма',tabs:'Вкладки',motion:'Движение',accent:'Цвет',border:'Обводка',type:'Шрифт',clock:'Часы',icons:'Значки',popup:'Меню и окна'}
+const visualFields = {background:'Фон',buttons:'Кнопки',shapes:'Форма',tabs:'Вкладки',motion:'Движение',accent:'Цветовая гамма',border:'Обводка',type:'Шрифт',clock:'Часы',icons:'Значки',popup:'Меню и окна'}
 const popupFields={mainmenu:'Главное меню',tabmenu:'Меню вкладок',confirm:'Подтверждения'}
 const allFields={...visualFields,...popupFields}
 function presetTokens(theme) {

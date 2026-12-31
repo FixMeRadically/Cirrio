@@ -61,8 +61,10 @@ input{flex:1;min-width:160px}
 .choices button[data-value=accent3]{--chip:#eeb354}
 .choices button[data-value=bg-pearl]{--chip:linear-gradient(130deg,#fff,#a7b0be)}
 .choices button[data-value=bg-mist]{--chip:linear-gradient(150deg,#c1d5e0,#e1cee9)}
-.choices button[data-value=size52]::before{width:8px;height:8px}
+.choices button[data-value=size44]::before{width:6px;height:6px}
+.choices button[data-value=size56]::before{width:8px;height:8px}
 .choices button[data-value=size84]::before{width:16px;height:16px}
+.choices button[data-value=size100]::before{width:20px;height:20px}
 </style>
 <div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div><main>
 <header><div><small id="version">Cirrio</small><h1>@title</h1></div><input id="settings-search" type="search" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам"><button data-action="folder" class="primary">Открыть папку загрузок</button><button class="primary" data-action="update">Проверить обновления</button></header>
@@ -76,7 +78,7 @@ input{flex:1;min-width:160px}
 <div class="row"><div><b>Оформление</b><p>Темы, значки, приветствие, вкладки и меню</p></div><button id="visual">Настроить стиль</button></div>
 <div class="row"><div><b>Сетка главной страницы</b><p>Количество модулей в одном ряду</p></div><select aria-label="Сетка главной страницы" data-setting><option value="columns4">4 модуля</option><option value="columns6">6 модулей</option><option value="columns8">8 модулей</option></select></div>
 <div class="row"><div><b>Форма модулей</b><p>Скругление карточек и кнопок на новой вкладке</p></div><select aria-label="Форма модулей" data-setting><option value="corner-round">Круглая</option><option value="corner-soft">Мягкая</option><option value="corner-square">Прямая</option></select></div>
-<div class="row"><b>Размер значков</b><select aria-label="Размер значков" id="size"><option value="size52">Мелкие</option><option value="size68">Средние</option><option value="size84">Крупные</option></select></div>
+<div class="row"><div><b>Размер значков</b><p>Размер плиток на новой вкладке. Можно выбрать от компактных до крупных.</p></div><select aria-label="Размер значков" id="size"><option value="size44">Очень мелкие</option><option value="size56">Мелкие</option><option value="size68">Средние</option><option value="size84">Крупные</option><option value="size100">Очень крупные</option></select></div>
 <div class="row"><b>Палитра значков</b><select aria-label="Палитра значков" id="tint"><option value="tint-brand">Цвет сайта</option><option value="tint-mono">Графит</option><option value="tint-mint">Мята</option><option value="tint-violet">Сирень</option></select></div>
 <div class="row"><b>Фон страниц</b><select aria-label="Фон страниц" id="bg"><option value="bg-pearl">Жемчуг</option><option value="bg-mist">Дымка</option><option value="bg-plain">Однотонный</option></select></div>
 <div class="row"><div><b>Оформление меню</b><p>Панель, вкладки, адресная строка и меню страниц</p></div><select id="accent" aria-label="Цвет меню"><option value="accent0">Нейтральный</option><option value="accent1">Мята</option><option value="accent2">Сирень</option><option value="accent3">Янтарь</option></select></div>

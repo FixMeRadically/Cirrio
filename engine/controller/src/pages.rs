@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(safe["active"], 7);
         assert_eq!(safe["pins"], 8);
         assert_eq!(safe["groups"], json!([0, 0, 0, 0, 0, 0, 0, 0]));
-        let grouped = json!({"tabs":["","","",""], "groups":[4,2,-1,13], "folded":[2,0,13]});
+        let grouped = json!({"tabs":["","","",""], "groups":[4,2,-1,65], "folded":[2,0,65]});
         assert_eq!(safe_tabs(&grouped).unwrap()["folded"], json!([2]));
         assert_eq!(safe_tabs(&grouped).unwrap()["groups"], json!([4, 2, 0, 0]));
         assert!(safe_tabs(&json!({"tabs":vec!["";crate::LIMIT+1]})).is_none());

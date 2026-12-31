@@ -20,7 +20,7 @@ pub use address::{address, search, web};
 use std::cell::RefCell;
 use url::Url;
 
-const LIMIT: usize = 12;
+const LIMIT: usize = 64;
 const MAX: usize = 8192;
 const OPEN: u32 = 1;
 const SELECT: u32 = 2;

@@ -167,7 +167,7 @@ impl Settings {
             compact_menu: v["compact_menu"].as_bool().unwrap_or(false),
             tile_size: v["tile_size"]
                 .as_u64()
-                .filter(|v| matches!(v, 52 | 68 | 84))
+                .filter(|v| matches!(v, 44 | 56 | 68 | 84 | 100))
                 .unwrap_or(68) as u8,
             tint: match v["tint"].as_str() {
                 Some("mono") => "mono",
@@ -213,9 +213,11 @@ impl Settings {
             "ask-each-time" => next.ask_each_time = !self.ask_each_time,
             "motion" => next.motion = !self.motion,
             "compact_menu" => next.compact_menu = !self.compact_menu,
-            "size52" => next.tile_size = 52,
+            "size44" => next.tile_size = 44,
+            "size56" => next.tile_size = 56,
             "size68" => next.tile_size = 68,
             "size84" => next.tile_size = 84,
+            "size100" => next.tile_size = 100,
             "tint-brand" => next.tint = "brand",
             "tint-mono" => next.tint = "mono",
             "tint-mint" => next.tint = "mint",
