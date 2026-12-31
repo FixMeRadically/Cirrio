@@ -1,6 +1,7 @@
 param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_native.exe',
       [switch]$Extended,
       [switch]$SecurityOnly,
+      [switch]$DiskBlobOnly,
       [switch]$LifecycleOnly,
       [switch]$FrameOnly,
       [switch]$FoldersOnly,
@@ -87,7 +88,10 @@ public static class CirrioTestWindow {
 }
 '@
 & "$PSScriptRoot\core-sandbox.ps1" -TokenHelperOnly
-$dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "cirrio-native-$([guid]::NewGuid())")
+# DIR_TEMP is implicitly accepted by Chromium's Windows no-execute check.
+# A fixture there would mask a missing embedder user-data registration.
+$parent = if ($DiskBlobOnly) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
+$dir = New-Item -ItemType Directory -Path (Join-Path $parent "cirrio-native-$([guid]::NewGuid())")
 $proc = $server = $null
 function Wait-Native([scriptblock]$check, [string]$reason) {
     $end = [DateTime]::UtcNow.AddSeconds(12)
@@ -335,6 +339,33 @@ try {
         }
         Stop-PreviewSession
         'Folder restore, expand, dissolve and shutdown passed'
+        return
+    }
+    if ($DiskBlobOnly) {
+        if ($dir.FullName.StartsWith([IO.Path]::GetTempPath(),[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Disk blob fixture must run outside DIR_TEMP'
+        }
+        foreach ($attempt in 1..2) {
+            if ($attempt -gt 1) { Start-PreviewSession }
+            Open-Page blob-test
+            Wait-Page 'Blob ready' blob-test
+            $store = Join-Path $dir.FullName 'CirrioNative\Preview\Chromium\blob_storage'
+            # The JS fixture verifies the complete response. Chromium may keep
+            # the first blocks in RAM and spill just the tail to disk.
+            $blobs = @(Get-ChildItem -LiteralPath $store -Recurse -File -Force | Where-Object Length -gt 0)
+            if (!$blobs.Count) { throw 'Fixture did not produce a disk-backed blob' }
+            foreach ($blob in $blobs) {
+                "Disk-backed chunk: $($blob.Length) bytes"
+                $deny = (Get-Acl -LiteralPath $blob.FullName).GetAccessRules($true,$false,[System.Security.Principal.SecurityIdentifier]) |
+                    Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' -and $_.AccessControlType -eq 'Deny' -and
+                        ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::ExecuteFile) }
+                if (!$deny) { throw 'No explicit execute denial on renderer file' }
+            }
+            Start-Sleep -Seconds 4
+            Wait-Page 'Blob ready' blob-test
+            Stop-PreviewSession
+            "Disk-backed blob and no-execute ACL passed on launch $attempt"
+        }
         return
     }
     if ($PublicInteraction) {

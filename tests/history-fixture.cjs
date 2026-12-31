@@ -18,6 +18,21 @@ if (fs.existsSync(pfx)) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  if (url.pathname === '/blob-payload') {
+    // Exceeds Chromium's 5 MiB streaming-blob memory threshold on Windows.
+    res.setHeader('Content-Type','application/octet-stream')
+    return res.end(Buffer.alloc(8*1024*1024, 0x43))
+  }
+  if (url.pathname === '/blob-test') {
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    return res.end(`<title>Loading blob</title><script>
+      (async()=>{
+        const blob = window.keepAlive = await (await fetch('/blob-payload')).blob()
+        const last = new Uint8Array(await blob.slice(-1).arrayBuffer())
+        document.title = blob.size === 8388608 && last[0] === 67 ? 'Blob ready' : 'Blob mismatch'
+      })().catch(()=>{document.title='Blob failed'})
+    </script>`)
+  }
   if (url.pathname === '/compat') {
     const ua = req.headers['user-agent'] || ''
     const lang = req.headers['accept-language'] || ''

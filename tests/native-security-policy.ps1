@@ -10,6 +10,8 @@ foreach ($needle in @(
     'bool IsOffTheRecord() override { return off_the_record_; }',
     'os_crypt_async::InitWithExistingKey',
     'FLAG_WIN_EXCLUSIVE_WRITE',
+    'base::PathService::Override(kCirrioChromiumData, profile_root_)',
+    'base::SetExtraNoExecuteAllowedPath(kCirrioChromiumData)',
     'file_paths->cookie_database_name',
     'caller_origin.scheme() != "https"',
     'rfh->GetLastCommittedOrigin() != caller_origin',

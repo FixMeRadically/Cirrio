@@ -39,7 +39,7 @@ try {
         }
     }
     "Verified $($expected.Count) files. Installed bytes: $(($payload | Measure-Object Length -Sum).Sum)"
-    foreach ($scenario in '-FrameOnly','-RestoreFoldersOnly','-MultipleFolders','-SecurityOnly','-LifecycleOnly','-PrivateSession','-Extended') {
+    foreach ($scenario in '-FrameOnly','-RestoreFoldersOnly','-MultipleFolders','-DiskBlobOnly','-SecurityOnly','-LifecycleOnly','-PrivateSession','-Extended') {
         & pwsh -NoLogo -NoProfile -File "$PSScriptRoot/chromium-native-smoke.ps1" $scenario -Browser "$target\cirrio_native.exe"
         if ($LASTEXITCODE) { throw "Native test failed $scenario" }
     }

@@ -481,13 +481,31 @@ class Browser final : public content::ContentBrowserClient {
     profile_root_ = base::FilePath(std::wstring(local, length))
                         .Append(L"CirrioNative").Append(L"Preview").Append(L"Chromium");
     if (!profile_root_.IsAbsolute() || profile_root_.IsNetwork() ||
-        profile_root_.ReferencesParent() || !base::CreateDirectory(profile_root_))
+        profile_root_.ReferencesParent())
+      return false;
+    // Keep the no-execute ACL scope inside Cirrio's dedicated Chromium data.
+    // A profile junction must not redirect that scope to an unrelated folder.
+    for (const auto& dir : {profile_root_.DirName().DirName(),
+                            profile_root_.DirName(), profile_root_}) {
+      if (!base::CreateDirectory(dir) || base::IsLink(dir))
+        return false;
+    }
+    if (base::IsLink(profile_root_.Append(L"blob_storage")))
       return false;
     lock_.Initialize(profile_root_.Append(L"Profile.lock"),
                      base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_READ |
                          base::File::FLAG_WRITE | base::File::FLAG_WIN_EXCLUSIVE_READ |
                          base::File::FLAG_WIN_EXCLUSIVE_WRITE);
-    return lock_.IsValid();
+    if (!lock_.IsValid())
+      return false;
+    // Before any browser workers start, register the embedder's user-data
+    // path for FLAG_WIN_NO_EXECUTE, as required for disk-backed blobs. Private
+    // contexts already live under DIR_TEMP. Never register LOCALAPPDATA.
+    constexpr int kCirrioChromiumData = 0x434952;
+    if (!base::PathService::Override(kCirrioChromiumData, profile_root_))
+      return false;
+    base::SetExtraNoExecuteAllowedPath(kCirrioChromiumData);
+    return true;
   }
   bool InitializeEncryption(const base::FilePath& root) {
 #if defined(CIRRIO_AUTHN_FIXTURE)
