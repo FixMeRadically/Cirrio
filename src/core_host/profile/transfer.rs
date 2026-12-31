@@ -227,62 +227,29 @@ impl Profile {
         self.revision += 1;
     }
 
-    fn browser_file(root: &Path, names: &[&str]) -> Option<PathBuf> {
-        let mut queue = vec![(root.to_path_buf(), 0u8)];
-        let mut visited = 0usize;
-        while let Some((dir, depth)) = queue.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                visited += 1;
-                if visited > 256 { return None; }
-                let path = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-                if meta.file_attributes() & 0x400 != 0 { continue; }
-                if meta.is_file() {
-                    let name = entry.file_name();
-                    if names.iter().any(|wanted| name.eq_ignore_ascii_case(wanted)) {
-                        return Some(path);
-                    }
-                } else if meta.is_dir() && depth < 3 {
-                    queue.push((path, depth + 1));
-                }
-            }
-        }
-        None
-    }
-
     fn import_browser_profile(&mut self, root: &Path) -> Result<String, &'static str> {
         if !local_directory(root) || !regular(root) {
             return Err("Выбери папку профиля на локальном диске");
         }
-        let bookmarks = Self::browser_file(
-            root,
-            &["Bookmarks", "bookmarks.html", "bookmarks.json", "Bookmarks.html"],
-        );
-        let history = Self::browser_file(
-            root,
-            &["history.json", "History.json", "BrowserHistory.json"],
-        );
-        let passwords = Self::browser_file(
-            root,
-            &["passwords.csv", "Passwords.csv", "Login Data.csv"],
-        );
-        let mut b = 0usize;
-        let mut h = 0usize;
-        let mut p = 0usize;
-        if let Some(path) = bookmarks {
-            b = self.import_bookmarks(&path).unwrap_or_default();
+        // Only the chosen profile. Never recurse into sibling users or infer consent for CSV.
+        let find = |names: &[&str]| {
+            names.iter().map(|name| root.join(name)).find(|path| {
+                fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
+            })
+        };
+        let bookmarks = find(&["Bookmarks", "bookmarks.html", "bookmarks.json", "bookmarks.htm"]);
+        let history = find(&["history.json", "BrowserHistory.json", "Browser History.json"]);
+        if bookmarks.is_none() && history.is_none() {
+            return Err("Нет файлов закладок или истории. Выбери папку конкретного профиля или укажи экспортированные файлы по отдельности.");
         }
-        if let Some(path) = history {
-            h = self.import_history(&path).unwrap_or_default();
-        }
-        if let Some(path) = passwords {
-            p = super::super::vault::import_passwords(&self.root, &path).unwrap_or_default();
-        }
-        if b == 0 && h == 0 && p == 0 {
-            return Err("В папке не найдены новые экспортированные данные. Для истории и паролей используй JSON и CSV экспорт браузера.");
-        }
-        Ok(format!("Импорт завершён. Закладки: {b}, история: {h}, пароли: {p}. Cookies, сессии и разрешения не переносились."))
+        let report = |result: Option<Result<usize, &'static str>>| match result {
+            Some(Ok(count)) => count.to_string(),
+            Some(Err(message)) => message.to_owned(),
+            None => "нет файла".to_owned(),
+        };
+        let b = report(bookmarks.map(|path| self.import_bookmarks(&path)));
+        let h = report(history.map(|path| self.import_history(&path)));
+        Ok(format!("Закладки: {b}. История: {h}."))
     }
 
     fn prepare_transfer(&self, dir: &Path) -> Result<Transfer, &'static str> {
@@ -498,10 +465,17 @@ mod tests {
         .unwrap();
         fs::write(source.join("Cookies"), b"PRIVATE_COOKIE").unwrap();
         let mut profile = Profile::open(&root.join("Cirrio")).unwrap();
-        let result = profile.import_browser_profile(&root).unwrap();
+        fs::write(source.join("passwords.csv"), b"not a credentials file").unwrap();
+        let before = profile.links.len();
+        assert!(profile.import_browser_profile(&root).is_err());
+        let result = profile.import_browser_profile(&source).unwrap();
         assert!(result.contains("Закладки: 2"));
-        assert!(result.contains("история: 1"));
-        assert_eq!(profile.links.len(), 9);
+        assert!(result.contains("История: 1"));
+        assert!(!result.contains("пароли"));
+        let again = profile.import_browser_profile(&source).unwrap();
+        assert!(again.contains("уже есть"));
+        assert!(again.contains("Нет новых записей"));
+        assert_eq!(profile.links.len(), before + 2);
         assert_eq!(profile.recent.len(), 1);
         assert!(!String::from_utf8_lossy(&fs::read(root.join("Cirrio/favorites.json")).unwrap())
             .contains("PRIVATE_COOKIE"));

@@ -167,9 +167,17 @@ pub(crate) fn import_csv(
             continue;
         }
         let cipher = transform(&encoded, &origin, true)?;
-        if cipher.len() <= 32768 && add(origin, cipher)? {
+        // Fail before either host commits if a record cannot be reopened for this origin.
+        let check = Zeroizing::new(transform(&cipher, &origin, false)?);
+        if *check != *encoded {
+            return Err(ERROR);
+        }
+        if add(origin, cipher)? {
             count += 1;
         }
+    }
+    if next()?.is_some() {
+        return Err("В CSV больше 2000 записей. Раздели файл на части. Изменения не сохранены.");
     }
     if count == 0 {
         return Err("Новых записей HTTPS нет. Существующие пароли сохранены.");

@@ -207,6 +207,13 @@ mod tests {
         .unwrap();
         assert!(import_passwords(&dir, &csv).is_err());
         assert_eq!(fs::read(&file).unwrap(), saved);
+        let oversized = format!(
+            "url,username,password\nhttps://new.example,a,b\n{}",
+            "http://skip.example,a,b\n".repeat(2000)
+        );
+        fs::write(&csv, oversized).unwrap();
+        assert!(import_passwords(&dir, &csv).unwrap_err().contains("2000"));
+        assert_eq!(fs::read(&file).unwrap(), saved);
         fs::remove_dir_all(dir).unwrap();
     }
 

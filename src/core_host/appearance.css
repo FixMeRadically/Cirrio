@@ -284,11 +284,13 @@ html body #styleOptions button[aria-pressed=true]{border-color:var(--accent);box
 .styleSample[data-kind=motion]:not([data-v-motion=none])>span{animation:sampleMove var(--tempo,1.3s) var(--ease) infinite alternate}
 @keyframes sampleMove{from{transform:translateX(-22px)}to{transform:translateX(22px)}}
 html[data-v-popup] body dialog:not(#appearance,#styleGallery,#clockGallery){border-radius:var(--popup-radius);padding:var(--dialog-gap,24px)}
-html[data-v-popup=compact]{--dialog-gap:14px}
-html[data-v-popup=line] dialog[open]{border-top:3px solid var(--accent)}
-html[data-v-popup=edge] dialog[open]{border-left:4px solid var(--accent)}
-html[data-v-popup=bubble] dialog[open]{box-shadow:inset 0 2px 9px #fff3,0 22px 70px #17191f38}
-html[data-v-popup=panel] dialog[open]{backdrop-filter:blur(30px)}
+html[data-v-popup=compact],dialog[data-v-popup=compact]{--dialog-gap:14px}
+html body dialog.cirrio-confirm[data-v-popup]{border-radius:var(--popup-radius);padding:var(--dialog-gap,24px)}
+dialog.cirrio-confirm[data-v-popup]:not([data-v-popup=compact]){--dialog-gap:24px}
+html[data-v-popup=line] dialog[open]:not([data-v-popup]),dialog[open][data-v-popup=line]{border-top:3px solid var(--accent)}
+html[data-v-popup=edge] dialog[open]:not([data-v-popup]),dialog[open][data-v-popup=edge]{border-left:4px solid var(--accent)}
+html[data-v-popup=bubble] dialog[open]:not([data-v-popup]),dialog[open][data-v-popup=bubble]{box-shadow:inset 0 2px 9px #fff3,0 22px 70px #17191f38}
+html[data-v-popup=panel] dialog[open]:not([data-v-popup]),dialog[open][data-v-popup=panel]{backdrop-filter:blur(30px)}
 [data-swatch=satin],[data-v-background=satin]{--art:linear-gradient(123deg,#b3b8c2,#fafafa 28%,#c7cdd7 39%,#ecedf1 68%,#adb5c2)}
 [data-swatch=lagoon],[data-v-background=lagoon]{--art:radial-gradient(ellipse at 70% 40%,#fdfbe5,transparent 58%),linear-gradient(30deg,#85bec4,#cbece1,#b0bfda)}
 [data-swatch=ember],[data-v-background=ember]{--art:radial-gradient(ellipse at 45% 88%,#f9c992,transparent 45%),linear-gradient(160deg,#c0aec9,#facccd)}

@@ -330,6 +330,19 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
     }
     Some(result.to_string())
 }
+fn picker_purpose(cmd: &str, private: bool) -> Option<u32> {
+    Some(match cmd {
+        "pick-folder" => super::PICK_FOLDER,
+        _ if private => return None,
+        "import-bookmarks" => super::PICK_BOOKMARKS,
+        "import-history" => super::PICK_HISTORY,
+        "import-browser-profile" => super::PICK_BROWSER_PROFILE,
+        "import-passwords" => super::PICK_PASSWORDS,
+        "backup-profile" => super::PICK_BACKUP,
+        "restore-profile" => super::PICK_RESTORE,
+        _ => return None,
+    })
+}
 fn pick(action: &str) -> Option<String> {
     let (owner, cmd) = action.split_once(':')?;
     let owner = owner.parse::<usize>().ok()? as *mut std::ffi::c_void;
@@ -338,16 +351,7 @@ fn pick(action: &str) -> Option<String> {
     {
         return None;
     }
-    let purpose = match cmd {
-        "pick-folder" => super::PICK_FOLDER,
-        _ if private_window() => return None,
-        "import-bookmarks" => super::PICK_BOOKMARKS,
-        "import-history" => super::PICK_HISTORY,
-        "import-passwords" => super::PICK_PASSWORDS,
-        "backup-profile" => super::PICK_BACKUP,
-        "restore-profile" => super::PICK_RESTORE,
-        _ => return None,
-    };
+    let purpose = picker_purpose(cmd, private_window())?;
     let path = unsafe {
         if matches!(
             purpose,
@@ -498,6 +502,14 @@ pub unsafe extern "C" fn cirrio_page_v1(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn import_picker_requires_regular_window_and_exact_action() {
+        assert_eq!(super::picker_purpose("import-browser-profile", false), Some(super::super::PICK_BROWSER_PROFILE));
+        for cmd in ["import-browser-profile", "import-passwords", "import-history", "import-bookmarks"] {
+            assert_eq!(super::picker_purpose(cmd, true), None);
+        }
+        assert_eq!(super::picker_purpose("import-browser-profile:folder", false), None);
+    }
     use super::*;
     #[test]
     fn restore_keeps_order_without_replaying_secrets_or_invalid_schemes() {

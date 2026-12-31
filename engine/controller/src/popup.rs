@@ -74,9 +74,14 @@ pub unsafe extern "C" fn cirrio_popup_v1(input: *mut crate::Message) -> u32 {
             .and_then(crate::web)
             .is_some_and(|url| menu::copy_url(owner, &url)) as u32;
     }
-    let Some(s) = super::pages::popup_settings() else {
+    let Some(mut s) = super::pages::popup_settings() else {
         return 0;
     };
+    // This is a per-popup copy. The global style remains the fallback.
+    let key = if m.op == 1 { "tabmenu" } else { "mainmenu" };
+    if s.visual[key].is_string() {
+        s.visual["popup"] = s.visual[key].clone();
+    }
     menu::configure(&s);
     DARK.set(s.dark_mode);
     let Ok(info) = serde_json::from_slice::<serde_json::Value>(data) else {

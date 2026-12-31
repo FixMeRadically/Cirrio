@@ -7,6 +7,7 @@ function popupStyle(prefs){
 function askCirrio(message,onConfirm){
  const box=document.createElement('dialog')
  box.className='cirrio-confirm'
+ if(currentVisual.confirm)box.dataset.vPopup=currentVisual.confirm
  const title=document.createElement('h2')
  title.textContent=message
  const cancel=document.createElement('button'),yes=document.createElement('button')

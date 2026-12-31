@@ -198,9 +198,8 @@ function Stop-PreviewSession {
     Assert-NativeDiagnostics
 }
 function Assert-NativeDiagnostics {
-    if (($RestoreFoldersOnly -or $FoldersOnly) -and
-        $err.Result -match 'GPU state invalid|GPU process exited unexpectedly') {
-        throw 'GPU error after tab restore'
+    if ($err.Result -match 'GPU state invalid|SharedImageManager::ProduceSkia|Failed to fulfill the promise texture|GPU process exited unexpectedly') {
+        throw 'GPU error during native smoke test'
     }
     if ($err.Result -match 'RenderWidgetHostViewAura::GetNativeViewAccessible') {
         throw 'Web document accessibility requested before its native tree was ready'
@@ -340,9 +339,9 @@ try {
     }
     if ($PublicInteraction) {
         $public = @(
-            @{ url = 'https://example.com'; title = 'Example Domain' },
+            @{ url = 'https://example.com'; title = 'Example Domain'; link = 'Learn more|More information'; destination = 'iana.org' },
             @{ url = 'https://github.com'; title = 'GitHub' },
-            @{ url = 'https://www.wikipedia.org'; title = 'Wikipedia' },
+            @{ url = 'https://www.wikipedia.org'; title = 'Wikipedia'; link = '^English'; destination = 'en.wikipedia.org' },
             @{ url = 'https://www.youtube.com'; title = 'YouTube' },
             @{ url = 'https://developer.mozilla.org'; title = 'MDN' }
         )
@@ -353,17 +352,27 @@ try {
                 $names = (Get-Controls Button).Current.Name
                 !$proc.HasExited -and ($names | Where-Object { $_ -match [regex]::Escape($site.title) }).Count -gt 0
             } "public page $($site.title)"
-            $links = @(Get-Controls Hyperlink | Where-Object { !$_.Current.BoundingRectangle.IsEmpty -and $_.Current.Name })
-            if ($links.Count -gt 0) {
-                $pattern = $null
-                if ($links[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-                    $pattern.Invoke()
-                    Start-Sleep -Milliseconds 700
-                }
+            if ($site.link) {
+                # Only invoke a known navigation link on this public fixture.
+                $target = [ref]([object]$null)
+                Wait-Native {
+                    $target.Value = Get-Controls Hyperlink | Where-Object { $_.Current.Name -match $site.link } | Select-Object -First 1
+                    $null -ne $target.Value
+                } "named link on $($site.title)"
+                $target.Value.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Wait-Native {
+                    $domain = ([uri]$address.Current.Value).Host
+                    $domain -eq $site.destination -or $domain -eq "www.$($site.destination)"
+                } "destination $($site.destination)"
+                "Confirmed navigation to $($site.destination)"
             }
-            if ($proc.HasExited) { throw "Native process exited after click on $($site.title)" }
             Invoke-Control 'Обновить'
-            Wait-Native { !$proc.HasExited } "reload $($site.title)"
+            Start-Sleep -Milliseconds 650
+            Wait-Native {
+                (Get-Controls Button).Current.Name -ccontains 'Обновить' -and
+                    !((Get-Controls Button).Current.Name -match '^●  (Ошибка|Сбой)')
+            } "reload $($site.title)"
+            "Reloaded $($site.title)"
             if ($proc.HasExited) { throw "Native process exited after reload on $($site.title)" }
         }
         Stop-PreviewSession

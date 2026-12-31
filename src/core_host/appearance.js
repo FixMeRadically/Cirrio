@@ -13,6 +13,8 @@ const visualThemes = [
  ['Призма','neon','neon','hex','wide','shimmer','amber','bold','narrow','stack','accent','capsule']
 ]
 const visualFields = {background:'Фон',buttons:'Кнопки',shapes:'Форма',tabs:'Вкладки',motion:'Движение',accent:'Цвет',border:'Обводка',type:'Шрифт',clock:'Часы',icons:'Значки',popup:'Меню и окна'}
+const popupFields={mainmenu:'Главное меню',tabmenu:'Меню вкладок',confirm:'Подтверждения'}
+const allFields={...visualFields,...popupFields}
 function presetTokens(theme) {
  return Object.fromEntries(Object.keys(visualFields).map((field,i)=>[field,theme[i+1]]))
 }
@@ -130,9 +132,10 @@ function styleSample(key,id){
  sample.append(glyph)
  return sample
 }
-function chooseStyle(key,current,apply){
+function chooseStyle(field,current,apply){
+ const key=popupFields[field]?'popup':field
  const box=$('#styleGallery')
- $('#styleHeading').textContent=visualFields[key]
+ $('#styleHeading').textContent=allFields[field]
  $('#styleOptions').replaceChildren(...Object.entries(visualCatalog[key]).map(([id,title])=>{
   const button=node('button','')
   button.type='button'
@@ -156,10 +159,14 @@ function editVisual(){
  greeting.checked=draft.greeting
  splash.checked=draft.splash
  const tilesByKey={}
+ const inheritPopups=()=>{for(const key of Object.keys(popupFields))delete draft[key]}
  const refresh=()=>{
   $('#chooseClock small').textContent=visualCatalog.clock[draft.clock]
   clockSample($('#chooseClock .sample'),draft.clock,new Date())
-  for(const [key,btn] of Object.entries(tilesByKey))btn.replaceChildren(styleSample(key,draft[key]),node("strong",visualFields[key]),node("small",visualCatalog[key][draft[key]]))
+  for(const [field,btn] of Object.entries(tilesByKey)){
+   const key=popupFields[field]?'popup':field,id=draft[field]||draft[key]
+   btn.replaceChildren(styleSample(key,id),node("strong",allFields[field]),node("small",visualCatalog[key][id]))
+  }
   Array.from($('#themes').children).forEach((btn,i)=>{
    const matches=Object.entries(presetTokens(visualThemes[i])).every(([k,v])=>v===draft[k])
    btn.setAttribute('aria-pressed',matches)
@@ -171,17 +178,21 @@ function editVisual(){
   const btn=node('button',theme[0])
   btn.type='button'
   btn.dataset.swatch=theme[1]
-  btn.onclick=()=>{Object.assign(draft,presetTokens(theme));refresh()}
+  btn.onclick=()=>{inheritPopups();Object.assign(draft,presetTokens(theme));refresh()}
   return btn
  }))
  $('#styles').replaceChildren(node('legend','Детали'))
- for(const [key,label] of Object.entries(visualFields)){
+ for(const key of Object.keys(allFields)){
   if(key==='clock')continue
   const btn=tilesByKey[key]=node('button','')
   btn.type='button'
   btn.dataset.field=key
   btn.setAttribute('aria-haspopup','dialog')
-  btn.onclick=()=>chooseStyle(key,draft[key],id=>{draft[key]=id;refresh()})
+  btn.onclick=()=>chooseStyle(key,draft[key]||draft.popup,id=>{
+   if(key==='popup')inheritPopups()
+   draft[key]=id
+   refresh()
+  })
   $('#styles').append(btn)
  }
  name.oninput=()=>{draft.name=name.value.trim();previewVisual(draft)}

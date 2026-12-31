@@ -53,7 +53,7 @@ async function run(){
   }
   await page.click('#visual')
   assert.equal(await page.$$eval('#styles select',nodes=>nodes.length),0)
-  for(const key of ['background','buttons','shapes','tabs','motion','accent','border','type','icons','popup']){
+  for(const key of ['background','buttons','shapes','tabs','motion','accent','border','type','icons','popup','mainmenu','tabmenu','confirm']){
    await page.click('#styles [data-field="'+key+'"]')
    assert.ok(await page.$$eval('#styleOptions button',nodes=>nodes.length)>=10)
    if(key==='background')await shot('gallery')
@@ -106,7 +106,24 @@ async function run(){
   assert.equal(await page.evaluate(()=>currentVisual.clock),'serif')
   await page.click('#visual')
   await page.click('#design')
-  await page.select('#layout','work')
+  await page.click('#layout')
+  assert.equal(await page.$$eval('.layoutPreview',els=>els.length),10)
+  await page.evaluate(()=>{
+   for(const name of Object.keys(layoutNames)){
+    const grid=new Set()
+    for(const {x,y,w,h} of layoutBlocks(name)){
+     if(x<0||y<0||x+w>24||y+h>24)throw Error('Bounds '+name)
+     for(let i=x;i<x+w;i++)for(let j=y;j<y+h;j++){
+      const index=i+j*24
+      if(grid.has(index))throw Error('Overlap '+name)
+      grid.add(index)
+     }
+    }
+   }
+  })
+  assert.ok(await page.$$eval('.layoutPreview',els=>els.every(el=>el.clientWidth>=96)))
+  await shot('layouts')
+  await page.click('#styleOptions [data-value=work]')
   await page.click('#undo')
   await page.click('#redo')
   await page.click('#apply')
@@ -122,19 +139,30 @@ async function run(){
   await page.setViewport({width:1360,height:780})
   await page.click('#visual')
   await page.click('#design')
-  await page.select('#layout','clear')
-  for(const kind of ['progressDay','progressYear','utc']){
-   await page.select('#type',kind)
+  await page.click('#layout')
+  await page.click('#styleOptions [data-value=clear]')
+  for(const kind of ['progressDay','progressWeek','progressMonth','progressQuarter','progressYear','utc']){
    await page.click('#insert')
+   await page.click('#styleOptions [data-value='+kind+']')
    await page.click('#look')
    await page.click('#styleOptions [data-value=leaf]')
   }
   await page.click('#apply')
-  assert.equal(await page.$$eval('.block[data-v-shapes=leaf]',els=>els.length),3)
-  assert.equal(await page.$$eval('.block progress',els=>els.length),2)
+  assert.equal(await page.$$eval('.block[data-v-shapes=leaf]',els=>els.length),6)
+  assert.equal(await page.$$eval('.block progress',els=>els.length),5)
   assert.match(await page.$eval('.utc',el=>el.textContent),/UTC$/)
   await open('settings',1120,750)
   assert.equal(await page.$$eval('#settings select:not([hidden])',els=>els.length),1)
+  await page.click('#visual')
+  for(const [field,id] of [['mainmenu','bubble'],['tabmenu','compact'],['confirm','plain']]){
+   await page.click('#styles [data-field='+field+']')
+   await page.click('#styleOptions [data-value='+id+']')
+  }
+  await page.click('#visualForm .primary')
+  assert.deepEqual(await page.evaluate(()=>[currentVisual.mainmenu,currentVisual.tabmenu,currentVisual.confirm]),['bubble','compact','plain'])
+  await page.click('[data-action=import-browser-profile]')
+  assert.equal(await page.$eval('dialog.cirrio-confirm[open]',e=>getComputedStyle(e).borderRadius),'2px')
+  await page.keyboard.press('Escape')
   await page.click('[data-action=import-passwords]')
   assert.ok(await page.$('dialog.cirrio-confirm[open]'))
   await page.keyboard.press('Escape')

@@ -71,7 +71,8 @@ pub(super) fn valid_board(value: &Value) -> bool {
                 .is_some_and(crate::address::persistable),
             "note" => true,
             "tiles" | "search" => text.is_empty() && unique.insert(kind),
-            "utc" | "progressDay" | "progressYear" | "greeting" | "clock" | "date" | "calendar"
+            "progressWeek" | "progressMonth" | "progressQuarter"
+            | "utc" | "progressDay" | "progressYear" | "greeting" | "clock" | "date" | "calendar"
             | "settings" | "downloads" | "history" | "bookmarks" => text.is_empty(),
             _ => false,
         }
@@ -96,6 +97,9 @@ pub(super) fn valid_visual(v: &Value) -> bool {
                     })
             }),
             "greeting" | "splash" => value.is_boolean(),
+            "mainmenu" | "tabmenu" | "confirm" => value
+                .as_str()
+                .is_some_and(|token| catalog()["popup"].get(token).is_some()),
             _ => value
                 .as_str()
                 .is_some_and(|token| catalog()[key].get(token).is_some()),

@@ -66,7 +66,7 @@ thread_local! {
 }
 pub(super) fn configure(s: &Settings) {
     STYLE.set(Style {
-        compact: s.compact_menu,
+        compact: s.compact_menu || s.visual["popup"] == "compact",
         accent: [
             "slate", "mint", "violet", "amber", "ocean", "rose", "cobalt", "moss", "clay", "plum",
         ]
@@ -86,13 +86,22 @@ pub(super) fn measure(m: &mut MEASUREITEMSTRUCT) -> bool {
     if m.itemData == 0 || !LABELS.with_borrow(|a| m.itemData <= a.len()) {
         return false;
     }
-    m.itemWidth = if STYLE.get().compact { 346 } else { 364 };
+    let style = STYLE.get();
+    m.itemWidth = match (style.compact, style.shape) {
+        (true, _) => 346,
+        (_, 2 | 5 | 9) => 380,
+        _ => 364,
+    };
     m.itemHeight = if LABELS.with_borrow(|a| a[m.itemData - 1].is_empty()) {
         7
-    } else if STYLE.get().compact {
+    } else if style.compact {
         27
     } else {
-        34
+        match style.shape {
+            1 | 3 => 30,
+            2 | 5 | 9 => 38,
+            _ => 34,
+        }
     };
     true
 }

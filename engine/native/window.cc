@@ -651,59 +651,31 @@ Window::~Window() {
 
 // Closing the window immediately after replacing a home tab can destroy
 // the GPU channel while Viz still has commands for the previous surface.
-// Let the new renderer and compositor finish, with a bound for occluded
-// windows. External pages never participate in this handshake.
+// Wait for a compositor frame without the web surface, with a deadline
+// for occluded windows. No page script participates in the handshake.
 void Window::RequestClose() {
-  if (close_deadline_.IsRunning())
+  if (closing_ || !web_)
     return;
   closing_ = true;
-  if (!tabs_.empty()) {
-    // Detach every tab before destroying the native widget. Closing only the
-    // active tab leaves hidden folder members with live compositor surfaces.
-    if (web_)
-      web_->SetWebContents(nullptr);
-    for (auto& tab : tabs_) {
-      if (!tab.page)
-        continue;
-      tab.page->SetDelegate(this);
-      retiring_.push_back(std::move(tab.page));
-    }
-    tabs_.clear();
-    active_ = nullptr;
-  }
-  if (!retiring_.empty()) {
-    // A tab closed immediately before the window can still own a renderer
-    // surface. Ask those contents to finish their close handshake before the
-    // browser widget is destroyed, otherwise Viz may observe a stale mailbox.
-    // Close one retired document at a time. Closing several renderer surfaces
-    // in the same task can make Viz observe mailboxes out of order.
-    retiring_.front()->ClosePage();
-    close_deadline_.Start(
-        FROM_HERE, base::Milliseconds(100),
-        base::BindOnce(&Window::RequestClose, weak_.GetWeakPtr()));
+  SaveSession();
+  auto* compositor = widget_->GetCompositor();
+  if (!compositor || !widget_->IsVisible()) {
+    CommitClose();
     return;
   }
-  if (!active_ || !IsPanelURL(active_->GetVisibleURL()) ||
-      !active_->GetPrimaryMainFrame()->IsRenderFrameLive() ||
-      !widget_->GetCompositor()) {
-    widget_->Close();
-    return;
-  }
-  close_deadline_.Start(FROM_HERE, base::Milliseconds(650),
+  // Present a frame without the web surface before destroying its renderer.
+  // Keep the tabs alive until Closing(). Occluded windows may not present.
+  close_deadline_.Start(FROM_HERE, base::Milliseconds(750),
                         base::BindOnce(&Window::CommitClose, weak_.GetWeakPtr()));
-  active_->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
-      [](base::WeakPtr<Window> self, bool rendered) {
-        if (!self || self->closing_ || !rendered || !self->web_ ||
-            !self->widget_->GetCompositor())
-          return;
-        self->widget_->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
-            base::BindOnce(
-                [](base::WeakPtr<Window> window, const viz::FrameTimingDetails&) {
-                  if (window && window->close_deadline_.IsRunning())
-                    window->CommitClose();
-                }, self));
-        self->web_->SchedulePaint();
+  web_->SetVisible(false);
+  web_->SetWebContents(nullptr);
+  compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+      [](base::WeakPtr<Window> self, const viz::FrameTimingDetails&) {
+        if (self && self->close_deadline_.IsRunning())
+          content::GetUIThreadTaskRunner({})->PostTask(
+              FROM_HERE, base::BindOnce(&Window::CommitClose, self));
       }, weak_.GetWeakPtr()));
+  widget_->GetRootView()->SchedulePaint();
 }
 
 void Window::CommitClose() {
@@ -769,6 +741,8 @@ void Window::Reopen() {
 }
 
 void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
+  if (closing_ && op != kShutdown)
+    return;
   Message msg{id, op, 0, 0, {}};
   if (text.size() > msg.text.size())
     return;
@@ -1125,7 +1099,7 @@ void Window::ShowPage(size_t i) {
                                      ui::PAGE_TRANSITION_TYPED, {});
 }
 void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
-  if (!active_ || ui->GetWebContents() != active_ ||
+  if (closing_ || !active_ || ui->GetWebContents() != active_ ||
       ui->GetRenderFrameHost() != active_->GetPrimaryMainFrame() ||
       args.size() != 1 || !args[0].is_string())
     return;
@@ -1157,6 +1131,7 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
   }
   const bool pick = (index == 3 && (action == "import-bookmarks" ||
                                     action == "import-history" ||
+                                    action == "import-browser-profile" ||
                                     action == "import-passwords" ||
                                     action == "backup-profile" ||
                                     action == "restore-profile")) ||
@@ -1276,7 +1251,7 @@ void Window::Select(Page* page) {
 }
 
 void Window::PrimaryPageChanged(content::Page&) {
-  if (!awaiting_panel_ || !active_ || !web_)
+  if (closing_ || !awaiting_panel_ || !active_ || !web_)
     return;
   awaiting_panel_ = false;
   web_->SetWebContents(active_);
@@ -1288,7 +1263,7 @@ void Window::CloseTab() {
 }
 
 void Window::Sync() {
-  if (!active_)
+  if (closing_ || !active_)
     return;
   auto* frame = active_->GetPrimaryMainFrame();
   if (prompt_ && (prompt_->GetVisible() || profile_row_->GetVisible()) &&
