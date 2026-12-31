@@ -148,7 +148,7 @@ function edit(i=-1){
  $('#url').value=links[i]?.url||''
  $('#pin').hidden=i<=0
  $('#remove').hidden=i<0
- $('dialog').showModal()
+ $('dialog').show()
 }
 function submit(next){send('links:'+JSON.stringify(next));$('dialog').close()}
 $('#cancel').onclick=()=>$('dialog').close()
@@ -218,6 +218,7 @@ let previousLinks
 window.syncCirrio=data=>{
  popupStyle(data)
  document.documentElement.classList.toggle('dark',data.dark)
+ document.documentElement.classList.toggle('light',!data.dark)
  document.documentElement.dataset.columns=data.columns||8
  document.documentElement.dataset.corner=data.corner||'round'
  searchBox.querySelector('#provider').textContent=data.engine
@@ -238,6 +239,7 @@ window.syncCirrio=data=>{
   tileBar.replaceChildren(...tiles)
  }
  if(!$('#collection').hidden)list()
+ document.documentElement.classList.add('cirrio-ready')
 }
 </script>
 </body></html>

@@ -226,10 +226,10 @@ window.syncCirrio=data=>{
     if(data){
         const s=data.settings
         popupStyle(s)
-        syncAppearance(s)
-
         document.documentElement.classList.toggle("still",!s.motion)
         document.documentElement.classList.toggle('dark',s.dark_mode)
+        document.documentElement.classList.toggle('light',!s.dark_mode)
+        syncAppearance(s)
         $('output').textContent=data.message
         if(data.items){
             $('#info').textContent=s.allow_downloads?data.path:'Новые загрузки запрещены в настройках.'
@@ -273,6 +273,7 @@ window.syncCirrio=data=>{
             status.hidden=!data.releaseState
             check.textContent=data.checking?'Идёт проверка…':'Проверить обновления'
         }
+        document.documentElement.classList.add('cirrio-ready')
     }
 }
 </script>

@@ -97,6 +97,11 @@ pub(super) fn valid_visual(v: &Value) -> bool {
                     })
             }),
             "greeting" | "splash" => value.is_boolean(),
+            "accentCustom" | "backgroundCustom" => value.as_str().is_some_and(|color| {
+                color.len() == 7
+                    && color.starts_with('#')
+                    && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            }),
             "mainmenu" | "tabmenu" | "confirm" => value
                 .as_str()
                 .is_some_and(|token| catalog()["popup"].get(token).is_some()),
@@ -272,6 +277,9 @@ impl Settings {
             if action.starts_with(prefix) {
                 if let Some(fields) = next.visual.as_object_mut() {
                     fields.remove(token);
+                    if matches!(token, "accent" | "background") {
+                        fields.remove(&format!("{token}Custom"));
+                    }
                 }
             }
         }

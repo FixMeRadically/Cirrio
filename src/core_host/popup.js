@@ -20,5 +20,19 @@ function askCirrio(message,onConfirm){
  box.onclose=()=>box.remove()
  box.append(title,cancel,yes)
  document.body.append(box)
+ // Keep sensitive confirmations isolated from changes to the underlying list.
  box.showModal()
 }
+function closeGalleries(){
+ for(const dialog of document.querySelectorAll('#styleGallery[open],#clockGallery[open]'))dialog.close()
+}
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape')return
+ if(document.querySelector('dialog:modal'))return
+ const open=document.querySelector('#styleGallery[open],#clockGallery[open]')||
+  document.querySelector('dialog[open]:not(#appearance)')||document.querySelector('#appearance[open]')
+ if(!open)return
+ e.preventDefault()
+ e.stopImmediatePropagation()
+ if(open.dispatchEvent(new Event('cancel',{cancelable:true})))open.close()
+},true)

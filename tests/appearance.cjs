@@ -19,6 +19,7 @@ async function run(){
    await page.goto('about:blank')
    await page.setViewport({width,height})
    await page.setContent(template(kind))
+   assert.equal(await page.evaluate(()=>getComputedStyle(document.body).display),'none')
    await page.evaluate(kind=>{
     const settings={visual:{},motion:true,backdrop:'pearl',dark_mode:false}
     const items=kind==='downloads'?[]:undefined
@@ -36,6 +37,7 @@ async function run(){
     }
     window.syncCirrio(data)
    },kind)
+   assert.notEqual(await page.evaluate(()=>getComputedStyle(document.body).display),'none')
   }
   await open('home',1360,780)
   await page.evaluate(()=>syncAppearance({welcome:true,motion:true,visual:{}}))
@@ -52,12 +54,16 @@ async function run(){
    await page.screenshot({path:'dist/visual-'+label+'.png'})
   }
   await page.click('#visual')
+  assert.equal(await page.$eval('#appearance',d=>d.matches(':modal')),false)
+  await page.click('#search input')
+  assert.ok(await page.$('#search input:focus'))
+  assert.ok(await page.$('#appearance[open]'))
   assert.equal(await page.$$eval('#styles select',nodes=>nodes.length),0)
   for(const key of ['background','buttons','shapes','tabs','motion','accent','border','type','icons','popup','mainmenu','tabmenu','confirm']){
-   await page.click('#styles [data-field="'+key+'"]')
+   await page.click('#visualForm [data-field="'+key+'"]')
    assert.ok(await page.$$eval('#styleOptions button',nodes=>nodes.length)>=10)
    if(key==='background')await shot('gallery')
-   await page.click('#styleOptions button:first-child')
+   await page.click(key==='background'?'#styleOptions [data-value=aurora]':'#styleOptions button:first-child')
   }
   await page.type('#visualName','Миша')
   await page.click('#themes button:nth-child(2)')
@@ -67,10 +73,32 @@ async function run(){
   await shot('home')
   await page.click('#visual')
   await page.click('#themes button:nth-child(3)')
+  await page.click('#backgroundStyles button')
+  await page.click('#styleOptions [data-value=plain]')
   await page.keyboard.press('Escape')
   await page.waitForFunction(()=>document.documentElement.dataset.vBackground==='aurora')
+  await page.click('#visual')
+  await page.evaluate(()=>{
+   for(const [id,value] of [['visualAccent','#123456'],['visualBackground','#172839']]){
+    const input=document.getElementById(id)
+    input.value=value
+    input.dispatchEvent(new Event('input'))
+   }
+  })
+  await page.click('#visualForm .primary')
+  assert.deepEqual(await page.evaluate(()=>[currentVisual.accentCustom,currentVisual.backgroundCustom,
+   getComputedStyle(document.querySelector('.wall')).backgroundColor]),['#123456','#172839','rgb(23, 40, 57)'])
+  await page.click('#visual')
+  await page.click('#themes button:nth-child(4)')
+  await page.click('#visualForm .primary')
+  assert.ok(await page.evaluate(()=>!currentVisual.accentCustom&&currentVisual.backgroundCustom==='#172839'))
+  await page.click('#visual')
+  await page.click('#visualReset')
+  await page.click('#visualForm .primary')
+  assert.ok(await page.evaluate(()=>!('accentCustom' in currentVisual)&&!('backgroundCustom' in currentVisual)))
   for(let i=0;i<10;i++){
    await page.click('#visual')
+   if(i===0)await page.type('#visualName','Миша')
    await page.click('#themes button:nth-child('+(i+1)+')')
    await page.click('#visualForm .primary')
    assert.equal(await page.evaluate(i=>Object.entries(presetTokens(visualThemes[i])).every(([key,v])=>currentVisual[key]===v)&&currentVisual.name==='Миша',i),true)
@@ -171,6 +199,27 @@ async function run(){
   await page.click('#visualForm .primary')
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.vClock),'dial')
   await open('downloads',960,640)
+  // Hold back the native response for two paint cycles: no default layout
+  // may become visible, including on reactivation after a settings change.
+  await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}])
+  await page.goto('about:blank')
+  await page.setContent(template('home').replace('</script>',()=>
+   `window.chrome={send:()=>{}};\n${read('../../engine/native/bridge.js')}</script>`))
+  const frame=()=>page.evaluate(async()=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+   return [getComputedStyle(document.documentElement).backgroundColor,
+    getComputedStyle(document.body).display,document.documentElement.dataset.vBackground??null]
+  })
+  const sync=background=>page.evaluate(background=>receiveCirrio(JSON.stringify({
+   dark:true,visual:{background},links:[],board:[],motion:false,size:68,engine:'DuckDuckGo'
+  })),background)
+  assert.deepEqual(await frame(),['rgb(30, 30, 31)','none',null])
+  await sync('charcoal')
+  assert.deepEqual((await frame()).slice(1),['block','charcoal'])
+  await page.evaluate(()=>invalidateCirrio())
+  assert.equal((await frame())[1],'none')
+  await sync('aurora')
+  assert.deepEqual((await frame()).slice(1),['block','aurora'])
   assert.deepEqual(errors,[])
   console.log('10 themes, visual galleries, UTC, progress widgets, import consent, save/cancel, reduced motion, undo/redo, responsive grid and panels passed')
  }finally{await browser.close()}

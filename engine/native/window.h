@@ -193,6 +193,7 @@ class Window final : public views::TextfieldController,
   int tab_style_ = 0;
   int tool_radius_ = 17;
   int palette_ = 0;
+  int custom_accent_ = -1;
   bool outline_ = false;
   bool dark_ = false;
   bool https_only_ = true;

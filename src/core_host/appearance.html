@@ -3,7 +3,11 @@
 <header><h2 id="visualTitle">Оформление</h2><button type="button" id="visualReset">Сбросить</button></header>
 <div id="studioModes" hidden><span>Стиль</span><button type="button" id="design"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="10" height="8" rx="2"/><rect x="16" y="3" width="5" height="13" rx="2"/><rect x="3" y="14" width="10" height="7" rx="2"/><path d="M16 20h5"/></svg>Модули</button></div>
 <div id="visualScroll">
-<fieldset><legend>Темы</legend><div id="themes"></div></fieldset>
+<fieldset><legend>Пресеты</legend><div id="themes"></div><p>Меняют стиль интерфейса. Выбранный фон сохраняется.</p></fieldset>
+<fieldset id="backgroundStyles"><legend>Фон</legend>
+<label>Свой цвет фона<input type="color" id="visualBackground"></label></fieldset>
+<fieldset id="colorStyles"><legend>Цветовая гамма</legend>
+<label>Свой цветовой акцент<input type="color" id="visualAccent"></label></fieldset>
 <button type="button" id="chooseClock" aria-haspopup="dialog"><span>Циферблат<small></small></span><span class="sample"></span></button>
 <fieldset id="styles"><legend>Детали</legend></fieldset>
 <fieldset id="personal"><legend>Новая вкладка</legend>

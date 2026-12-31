@@ -169,7 +169,7 @@ function ask(kind,value,done){
   }catch{input.setCustomValidity('Проверь текст или адрес сайта');input.reportValidity();return}
   dialog.close();done(text)
  }
- dialog.showModal()
+ dialog.show()
 }
 function startGrid(){
  studio.hidden=false;undo=[];redo=[];selected=0
@@ -191,7 +191,8 @@ function boardGallery(title,entries,preview,apply){
   return button
  }))
  $('#dismissStyle').onclick=()=>box.close()
- box.showModal()
+ closeGalleries()
+ box.show()
  $('#styleOptions button').focus()
 }
 $('#insert').onclick=()=>boardGallery('Добавить модуль',names,kind=>{

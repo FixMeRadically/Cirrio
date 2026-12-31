@@ -435,6 +435,8 @@ fn command(op: u32, action: &str) -> Option<String> {
                     "allow": p.settings.allow_downloads,
                     "dark": p.settings.dark_mode,
                     "motion": p.settings.motion && p.settings.visual["motion"] != "none",
+                    "accentCustom": p.settings.visual["accentCustom"].as_str()
+                        .and_then(|hex| u32::from_str_radix(hex.strip_prefix('#')?, 16).ok()),
                     "tabs": p.settings.visual["tabs"], "shapes": p.settings.visual["shapes"], "accent":p.settings.visual["accent"], "buttons":p.settings.visual["buttons"],
                     "https": p.settings.https_only,
                     "restore": p.settings.restore,
@@ -629,17 +631,25 @@ mod tests {
         }
         assert_eq!(session.profile.settings.visual["clock"], "dial");
         assert_eq!(session.profile.settings.board[0]["style"], "bold");
-        let visual = r#"visual:{"name":"Тест","buttons":"glow","tabs":"glass","greeting":true}"#;
+        let visual = r##"visual:{"name":"Тест","buttons":"glow","tabs":"glass","greeting":true,"accentCustom":"#AA013d","backgroundCustom":"#000000"}"##;
         for page in [1, 2, 4] {
             assert!(state(&mut session, page, visual).is_none());
         }
         for page in [0, 3] {
             assert!(state(&mut session, page, r#"visual:{"https_only":false}"#).is_none());
+            for bad in ["", "#abc", "#00000000", "#12345g", "url(x)", "1234567"] {
+                for key in ["accentCustom", "backgroundCustom"] {
+                    let invalid = format!("visual:{}", json!({ (key):bad }));
+                    assert!(state(&mut session, page, &invalid).is_none());
+                }
+            }
             state(&mut session, page, visual).unwrap();
         }
         drop(session);
         let mut session = open(&root).unwrap();
         assert_eq!(session.profile.settings.visual["name"], "Тест");
+        assert_eq!(session.profile.settings.visual["accentCustom"], "#AA013d");
+        assert_eq!(session.profile.settings.visual["backgroundCustom"], "#000000");
         assert!(session.profile.settings.https_only);
         assert!(state(
             &mut session,

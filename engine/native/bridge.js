@@ -3,6 +3,12 @@ const downloadPanel = document.documentElement.dataset.page === 'downloads'
 let lastDownloadState
 let initialized = false
 let updateTimer
+// Only stale panels need to wait for a fresh snapshot on reactivation.
+window.invalidateCirrio = () => {
+  document.documentElement.classList.remove('cirrio-ready')
+  lastDownloadState = undefined
+  if (!document.hidden) window.cirrioAction('sync')
+}
 window.receiveCirrio = json => {
   // Rebuilding identical rows while a button is pressed loses the click
   // and moves keyboard focus. Only update the journal when it changes.
@@ -16,6 +22,7 @@ window.receiveCirrio = json => {
   if (downloadPanel) lastDownloadState = json
 }
 window.cirrioError = () => {
+  document.documentElement.classList.add('cirrio-ready')
   const message = document.querySelector('#message, output')
   if (message) message.textContent = 'Не удалось применить изменения. Проверь данные профиля.'
 }

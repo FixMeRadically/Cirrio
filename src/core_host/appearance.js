@@ -16,7 +16,7 @@ const visualFields = {background:'Фон',buttons:'Кнопки',shapes:'Фор�
 const popupFields={mainmenu:'Главное меню',tabmenu:'Меню вкладок',confirm:'Подтверждения'}
 const allFields={...visualFields,...popupFields}
 function presetTokens(theme) {
- return Object.fromEntries(Object.keys(visualFields).map((field,i)=>[field,theme[i+1]]))
+ return Object.fromEntries(Object.keys(visualFields).slice(1).map((field,i)=>[field,theme[i+2]]))
 }
 function salutation(now,name) {
  const h=now.getHours()
@@ -61,7 +61,8 @@ function chooseClock(style,apply){
   return btn
  }))
  $('#closeGallery').onclick=()=>gallery.close()
- gallery.showModal()
+ closeGalleries()
+ gallery.show()
  $('#clockFaces [aria-pressed=true]').focus()
  clearInterval(galleryTick)
  let galleryMinute=now.getMinutes()
@@ -84,6 +85,27 @@ function previewVisual(v){
   const attr='v'+field[0].toUpperCase()+field.slice(1)
   if(v[field])root.dataset[attr]=v[field]
   else delete root.dataset[attr]
+ }
+ const customAccent=/^#[0-9a-f]{6}$/i.test(v.accentCustom||'')?v.accentCustom:null
+ if(customAccent){
+  const [r,g,b]=customAccent.slice(1).match(/../g).map(hex=>{
+   const c=parseInt(hex,16)/255
+   return c<=.04045?c/12.92:((c+.055)/1.055)**2.4
+  })
+  root.style.setProperty('--custom-ink',.2126*r+.7152*g+.0722*b>.179?'#000':'#fff')
+  root.style.setProperty('--custom-accent',customAccent)
+  root.dataset.vAccentCustom='1'
+ }else{
+  root.style.removeProperty('--custom-accent')
+  root.style.removeProperty('--custom-ink')
+  delete root.dataset.vAccentCustom
+ }
+ if(/^#[0-9a-f]{6}$/i.test(v.backgroundCustom||'')){
+  root.style.setProperty('--custom-background',v.backgroundCustom)
+  root.dataset.vBackgroundCustom='1'
+ }else{
+  root.style.removeProperty('--custom-background')
+  delete root.dataset.vBackgroundCustom
  }
  root.dataset.bg=v.background?'pearl':baseBg
  if($('#landing') && !collectionMode){
@@ -146,11 +168,14 @@ function chooseStyle(field,current,apply){
   return button
  }))
  $('#dismissStyle').onclick=()=>box.close()
- box.showModal()
+ closeGalleries()
+ box.show()
  $('#styleOptions [aria-pressed=true]')?.focus()
 }
 function editVisual(){
- let draft={...presetTokens(visualThemes[0]),greeting:true,splash:true,name:'',...currentVisual}
+ if(appearance.open){$('#visualCancel').click();return}
+ const defaults={...presetTokens(visualThemes[0]),background:'pearl',greeting:true,splash:true,name:''}
+ let draft={...defaults,background:baseBg,...currentVisual}
  const home=!!$('#landing')&&!collectionMode
  let grid=false
  $('#studioModes').hidden=!home
@@ -159,16 +184,22 @@ function editVisual(){
  greeting.checked=draft.greeting
  splash.checked=draft.splash
  const tilesByKey={}
+ const colors={accent:$('#visualAccent'),background:$('#visualBackground')}
  const inheritPopups=()=>{for(const key of Object.keys(popupFields))delete draft[key]}
  const refresh=()=>{
   $('#chooseClock small').textContent=visualCatalog.clock[draft.clock]
   clockSample($('#chooseClock .sample'),draft.clock,new Date())
   for(const [field,btn] of Object.entries(tilesByKey)){
    const key=popupFields[field]?'popup':field,id=draft[field]||draft[key]
-   btn.replaceChildren(styleSample(key,id),node("strong",allFields[field]),node("small",visualCatalog[key][id]))
+   const sample=styleSample(key,id),custom=draft[key+'Custom']
+   if(colors[key]){
+    colors[key].value=custom||(key==='accent'?'#1d2430':'#ededed')
+    if(custom){sample.replaceChildren();sample.style.background=custom}
+   }
+   btn.replaceChildren(sample,node("strong",allFields[field]),node("small",custom||visualCatalog[key][id]))
   }
   Array.from($('#themes').children).forEach((btn,i)=>{
-   const matches=Object.entries(presetTokens(visualThemes[i])).every(([k,v])=>v===draft[k])
+   const matches=!draft.accentCustom&&Object.entries(presetTokens(visualThemes[i])).every(([k,v])=>v===draft[k])
    btn.setAttribute('aria-pressed',matches)
   })
   previewVisual(draft)
@@ -178,37 +209,47 @@ function editVisual(){
   const btn=node('button',theme[0])
   btn.type='button'
   btn.dataset.swatch=theme[1]
-  btn.onclick=()=>{inheritPopups();Object.assign(draft,presetTokens(theme));refresh()}
+  btn.onclick=()=>{inheritPopups();delete draft.accentCustom;Object.assign(draft,presetTokens(theme));refresh()}
   return btn
  }))
  $('#styles').replaceChildren(node('legend','Детали'))
+ const sections={background:$('#backgroundStyles'),accent:$('#colorStyles')}
  for(const key of Object.keys(allFields)){
   if(key==='clock')continue
   const btn=tilesByKey[key]=node('button','')
   btn.type='button'
   btn.dataset.field=key
   btn.setAttribute('aria-haspopup','dialog')
-  btn.onclick=()=>chooseStyle(key,draft[key]||draft.popup,id=>{
+  btn.onclick=()=>chooseStyle(key,draft[key+'Custom']?null:draft[key]||draft.popup,id=>{
    if(key==='popup')inheritPopups()
+   if(colors[key])delete draft[key+'Custom']
    draft[key]=id
    refresh()
   })
-  $('#styles').append(btn)
+  if(sections[key]){
+   sections[key].querySelector('button')?.remove()
+   sections[key].querySelector('label').before(btn)
+   colors[key].oninput=()=>{draft[key+'Custom']=colors[key].value;refresh()}
+  }else $('#styles').append(btn)
  }
  name.oninput=()=>{draft.name=name.value.trim();previewVisual(draft)}
  greeting.onchange=()=>{draft.greeting=greeting.checked;previewVisual(draft)}
  $('#visualReset').onclick=()=>{
-  draft={...presetTokens(visualThemes[0]),name:'',greeting:true,splash:true}
+  draft={...defaults}
   name.value='';greeting.checked=splash.checked=true;refresh()
  }
  function finish(save){
+  closeGalleries()
+  $('#details')?.close()
   if(appearance.open)appearance.close()
   draft.name=name.value.trim().replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'')
   draft.greeting=greeting.checked
   draft.splash=splash.checked
   const layout=grid?finishGrid():null
-  previewVisual(currentVisual)
-  if(save)window.cirrioAction(grid?'studio:'+JSON.stringify({visual:draft,board:layout}):'visual:'+JSON.stringify(draft))
+  if(save){
+   previewVisual(draft)
+   window.cirrioAction(grid?'studio:'+JSON.stringify({visual:draft,board:layout}):'visual:'+JSON.stringify(draft))
+  }else previewVisual(currentVisual)
   $('#visual').focus({preventScroll:true})
  }
  $('#visualCancel').onclick=()=>finish(false)
@@ -216,15 +257,16 @@ function editVisual(){
  $('#visualForm').onsubmit=e=>{e.preventDefault();finish(true)}
  if(home){
   $('#design').onclick=()=>{
+   closeGalleries()
    appearance.close()
    if(!grid){grid=true;startGrid()}
    else (board.children[selected]||$('#insert')).focus()
   }
-  $('#editStyle').onclick=()=>appearance.showModal()
+  $('#editStyle').onclick=()=>appearance.show()
   $('#discard').onclick=()=>finish(false)
   $('#apply').onclick=()=>finish(true)
  }
- appearance.showModal()
+ appearance.show()
  $('#visualScroll').scrollTop=0
  refresh()
 }

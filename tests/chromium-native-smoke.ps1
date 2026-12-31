@@ -661,6 +661,8 @@ try {
         Invoke-Control 'Сменить тему'
         Wait-Native { !(Read-FixtureSettings).dark_mode } 'light mode restored'
         Invoke-Control 'Оформление'
+        Invoke-Control 'Фон Жемчуг'
+        Invoke-Control 'Аврора'
         Invoke-Control 'Север'
         Invoke-Control 'Сохранить стиль'
         Wait-Native { (Read-FixtureSettings).visual.background -ceq 'aurora' } 'saved visual theme'
@@ -672,6 +674,7 @@ try {
         Invoke-Control 'Жемчуг'
         Invoke-Control 'Сохранить стиль'
         Wait-Native { (Read-FixtureSettings).visual.clock -ceq 'light' } 'pearl preset'
+        if ((Read-FixtureSettings).visual.background -cne 'aurora') { throw 'Preset replaced the selected background' }
         'Visual style save and cancel passed'
         Open-Editor
         Invoke-Control 'Часы · Тонкие'
@@ -829,7 +832,12 @@ try {
         if (!$verified) { throw "No live $kind verified" }
     }
     Invoke-Control 'Закрыть'
-    if (!$proc.WaitForExit(6000) -or $proc.ExitCode) { throw "Failed to close last tab: $($proc.ExitCode)" }
+    Wait-Native {
+        (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' -and
+        !$address.Current.Value
+    } 'return to home after closing final tab'
+    Invoke-Control 'Закрыть окно'
+    if (!$proc.WaitForExit(6000) -or $proc.ExitCode) { throw "Failed to close browser window: $($proc.ExitCode)" }
     foreach ($child in $tracked) {
         if (!$child.WaitForExit(4000)) { throw "Child still running after close: $($child.Id)" }
     }

@@ -14,6 +14,7 @@
 #include "base/process/launch.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/strings/string_number_conversions.h"
+#include "ui/gfx/color_utils.h"
 #include "cc/paint/paint_flags.h"
 #include "components/download/public/common/download_item.h"
 #include "content/public/browser/browser_context.h"
@@ -769,6 +770,17 @@ void Window::Reopen() {
 void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
   if (closing_ && op != kShutdown)
     return;
+  // Keep one usable tab at all times. Closing the final tab returns to the
+  // Cirrio home page instead of destroying the browser window.
+  if (op == kClose && tabs_.size() == 1 && active_) {
+    if (active_->GetVisibleURL() != home_url_ ||
+        active_->GetLastCommittedURL() != home_url_) {
+      ShowPage(0);
+    } else {
+      field_->RequestFocus();
+    }
+    return;
+  }
   Message msg{id, op, 0, 0, {}};
   if (text.size() > msg.text.size())
     return;
@@ -824,10 +836,6 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
     }
     case kClose:
     case kSelect: {
-      if (msg.op == kClose && tabs_.size() == 1) {
-        RequestClose();
-        return;
-      }
       auto next = std::ranges::find(tabs_, msg.id, &Tab::id);
       CHECK(next != tabs_.end());
       auto old = std::ranges::find_if(tabs_, [this, id](const auto& t) {
@@ -1193,21 +1201,37 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
       state->GetDict()
           .FindBoolByDottedPath(index >= 3 ? "settings.dark_mode" : "dark")
           .value_or(false);
-  if (night != dark_ || styling || action == "reset" || pick)
+  const bool repaint = night != dark_ || styling || action == "reset" || pick ||
+                       action.starts_with("accent");
+  if (repaint)
     ToggleTheme(night);
+  if (repaint || (index == 3 && action != "sync") || action.starts_with("board:")) {
+    for (const auto& tab : tabs_) {
+      auto* page = tab.page.get();
+      if (page == active_ || page->IsLoading() ||
+          !IsPanelURL(page->GetLastCommittedURL()))
+        continue;
+      auto* panel = page->GetWebUI();
+      if (panel && panel->GetRenderFrameHost() == page->GetPrimaryMainFrame() &&
+          panel->CanCallJavascript())
+        panel->CallJavascriptFunctionUnsafe("invalidateCirrio");
+    }
+  }
   ui->CallJavascriptFunctionUnsafe("receiveCirrio", base::ValueView(json));
 }
 void Window::ToggleTheme(bool night) {
   dark_ = night;
   auto ink = night ? 0xfff2f2f0 : 0xff1d2430;
-  // Match the built-in page palette without accepting renderer-provided colors.
+  // Only accept the validated 24-bit RGB value from the profile controller.
   constexpr std::array<std::array<SkColor,2>,10> accents = {{
       {0xff1d2430, 0xfff2f2f0}, {0xff00684b, 0xff75efc6},
       {0xff6134a2, 0xffc9b0ff}, {0xff9b4c00, 0xfffcc171},
       {0xff006678, 0xff7dddea}, {0xffa62857, 0xffffaac6},
       {0xff234ab0, 0xffa6c0ff}, {0xff48691e, 0xffc8eb91},
       {0xff9f4126, 0xffffb398}, {0xff802f78, 0xffefb7ea}}};
-  const auto accent = accents.at(palette_).at(night);
+  const SkColor accent = custom_accent_ >= 0
+      ? 0xff000000u | static_cast<SkColor>(custom_accent_)
+      : accents.at(palette_).at(night);
   for (auto& t : tabs_)
     t.style = -1;
   auto paper = night ? 0xff1b1b1c : 0xfffcfdff;
@@ -1228,7 +1252,7 @@ void Window::ToggleTheme(bool night) {
       button->SetBgColorOverride(bg);
       button->Motion(motion_, tool_radius_);
       button->SetStrokeColorOverride(outline_ ? accent : top ? (night ? 0xff444446 : 0xfffcfdff) : bg);
-      button->SetInk(go ? paper : ink);
+      button->SetInk(go ? color_utils::GetColorWithMaxContrast(accent) : ink);
     }
   }
   field_->SetBackgroundColor(paper);
@@ -2057,6 +2081,9 @@ void Window::RefreshSettings() {
   motion_ = d.FindBool("motion").value_or(true) && gfx::Animation::ShouldRenderRichAnimation();
   tab_style_ = choice("tabs", {"card","underline","floating","segmented","minimal","rail","stack","dots","wide","glass"});
   palette_ = choice("accent", {"slate","mint","violet","amber","ocean","rose","cobalt","moss","clay","plum"});
+  custom_accent_ = d.FindInt("accentCustom").value_or(-1);
+  if (custom_accent_ > 0xffffff)
+    custom_accent_ = -1;
   constexpr std::array<int,10> radii = {17,11,0,18,4,6,9,2,14,7};
   tool_radius_ = radii.at(choice("shapes", {"round","soft","square","pill","cut","hex","leaf","diamond","blob","notch"}));
   outline_ = choice("buttons", {"glass","outline","neon"}) != 0;

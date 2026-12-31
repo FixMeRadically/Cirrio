@@ -172,6 +172,12 @@ html body #themes button{display:grid;gap:6px;font-size:11px;justify-content:str
 #themes button::before{content:"";height:45px;border-radius:12px;background:var(--art);box-shadow:inset 0 0 0 1px #0001}
 #themes button[aria-pressed=true]::before{outline:2px solid var(--accent);outline-offset:2px}
 #styles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#backgroundStyles,#colorStyles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#visualForm :is(#backgroundStyles,#colorStyles) :is(button,label){display:grid;min-width:0;gap:4px;padding:10px 12px;border:1px solid var(--edge);background:var(--button);border-radius:16px;text-align:left;cursor:pointer}
+#visualForm :is(#backgroundStyles,#colorStyles) :is(button,label):hover{border-color:var(--accent)}
+#visualForm :is(#backgroundStyles,#colorStyles) .styleSample{height:40px}
+#visualForm :is(#backgroundStyles,#colorStyles) input[type=color]{height:44px;padding:0;cursor:pointer;border:none;background:none;grid-row:1}
+#visualForm input[type=color]::-webkit-color-swatch{border:1px solid var(--edge);border-radius:10px}
 #styles label,#personal label:first-of-type{display:grid;gap:5px;min-width:0}
 #visualForm :is(select,input:not([type=checkbox])){width:100%;min-width:0;padding:9px 10px;background:var(--button);color:var(--ink);font:14px "Segoe UI",sans-serif;border:1px solid var(--edge);border-radius:12px;margin:0}
 #visualForm option{background:var(--sheet)}
@@ -193,6 +199,9 @@ html[data-v-buttons=glass] main button:not([role=switch],.tile,#greeting,.primar
 html[data-v-buttons] body #studio button.primary{background:var(--accent);color:var(--inverted)}
 html body #appearance #visualForm button{transform:none}
 html[data-v-border] body #search:focus-within{box-shadow:0 0 0 2px var(--accent),0 12px 30px #1724391f}
+html[data-v-accent-custom="1"]{--accent:var(--custom-accent);--inverted:var(--custom-ink)}
+html[data-v-background-custom="1"] body>.wall{display:block;background:var(--custom-background)!important;filter:none!important}
+html[data-v-background-custom="1"] .wall>*,html[data-v-background-custom="1"] .wall::after,html[data-v-background=plain] .wall>*{display:none}
 html[data-v-icons=letter] #tiles .tile i[data-letter]{display:grid;place-items:center;grid-template-rows:1fr}
 html[data-v-icons=letter] #tiles .tile i[data-letter]::before{grid-area:1/1}
 [data-v-motion=none] .wall,[data-v-motion=none] main{animation:none}
