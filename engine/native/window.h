@@ -120,6 +120,7 @@ class Window final : public views::TextfieldController,
   void Reload();
   void Sync();
   void RequestClose();
+  void DetachForClose();
   void CommitClose();
   base::OneShotTimer close_deadline_;
   void Closing();

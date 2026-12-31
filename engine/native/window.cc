@@ -657,6 +657,7 @@ void Window::RequestClose() {
   if (closing_ || !web_)
     return;
   closing_ = true;
+  upkeep_.Stop();
   SaveSession();
   auto* compositor = widget_->GetCompositor();
   if (!compositor || !widget_->IsVisible()) {
@@ -667,6 +668,29 @@ void Window::RequestClose() {
   // Keep the tabs alive until Closing(). Occluded windows may not present.
   close_deadline_.Start(FROM_HERE, base::Milliseconds(750),
                         base::BindOnce(&Window::CommitClose, weak_.GetWeakPtr()));
+  // A title (notably on a TLS error page) can reach the toolbar before
+  // the renderer has even submitted its first frame. Drain those commands
+  // before making the WebView invisible; hidden views cannot submit frames.
+  auto* page = awaiting_panel_ ? nullptr : active_.get();
+  if (page && page->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+    page->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
+        [](base::WeakPtr<Window> self, bool) {
+          content::GetUIThreadTaskRunner({})->PostTask(
+              FROM_HERE, base::BindOnce(&Window::DetachForClose, self));
+        }, weak_.GetWeakPtr()));
+  } else {
+    DetachForClose();
+  }
+}
+
+void Window::DetachForClose() {
+  if (!web_ || !close_deadline_.IsRunning())
+    return;
+  auto* compositor = widget_->GetCompositor();
+  if (!compositor || !widget_->IsVisible()) {
+    CommitClose();
+    return;
+  }
   web_->SetVisible(false);
   web_->SetWebContents(nullptr);
   compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
