@@ -1,6 +1,6 @@
 {
   "name": "cirrio",
-  "version": "0.3.17",
+  "version": "0.4.15",
   "private": true,
   "scripts": {
     "build": "powershell.exe -NoProfile -File scripts/build.ps1",
@@ -8,6 +8,7 @@
     "test": "cargo test --locked --release && node --test tests/*.test.cjs",
     "smoke": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-install.ps1",
     "visual": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-ui-visual.ps1",
+    "visual:themes": "node tests/appearance.cjs",
     "sandbox": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/core-sandbox.ps1",
     "update": "node scripts/update.cjs",
     "cef:check": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-cef.ps1",

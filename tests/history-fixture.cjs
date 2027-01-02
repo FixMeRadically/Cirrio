@@ -4,9 +4,114 @@ const fs = require('node:fs')
 const path = require('node:path')
 const root = process.argv[2]
 let number = 0
+const pfx = path.join(root, 'loopback.pfx')
+if (fs.existsSync(pfx)) {
+  const authn = fs.existsSync(path.join(root,'loopback.der')) && require('./native-authn.cjs')(root)
+  const tls = require('node:https').createServer({pfx:fs.readFileSync(pfx), passphrase:'fixture'}, (req, res) => {
+    if (authn) return authn(req,res)
+    fs.writeFileSync(path.join(root, 'unexpected-request'), 'TLS accepted')
+    res.end('unexpected')
+  })
+  tls.on('connection', () => fs.appendFileSync(path.join(root, 'tls-connections'), '1'))
+  tls.listen(0, '127.0.0.1', () =>
+    fs.writeFileSync(path.join(root, 'tls-port'), String(tls.address().port)))
+}
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  const timing = url.pathname.match(/^\/(measure|paint)\/((?:web|home)-\d+)$/)
+  if (timing) {
+    const [,phase,id]=timing
+    fs.writeFileSync(path.join(root,(phase==='paint'?'paint-':'request-')+id),
+      (url.searchParams.get('ms')||'').replace(/[^0-9,]/g,'').slice(0,40))
+    if (phase==='paint') return res.end()
+    res.setHeader('Content-Type','text/html')
+    return res.end(`<title>${id}</title><body>Cirrio ${id}<script>
+      const start=Math.round(performance.now())
+      const frames=new Promise(resolve=>requestAnimationFrame(()=>{
+        const raf=Math.round(performance.now())
+        requestAnimationFrame(()=>resolve([start,raf,Math.round(performance.now())]))
+      }))
+      const paint=new Promise(resolve=>new PerformanceObserver(list=>{
+        const fcp=list.getEntries().find(e=>e.name==='first-contentful-paint')
+        if(fcp) resolve(Math.round(fcp.startTime))
+      }).observe({type:'paint',buffered:true}))
+      Promise.all([frames,paint]).then(([times,fcp])=>fetch('/paint/${id}?ms='+[...times,fcp]))
+    </script>`)
+  }
+  if (url.pathname === '/cache-probe') {
+    const countPath = path.join(root, 'cache-count')
+    const count = fs.existsSync(countPath) ? Number(fs.readFileSync(countPath, 'utf8')) || 0 : 0
+    fs.writeFileSync(countPath, String(count + 1))
+    res.setHeader('Cache-Control', 'public, max-age=600')
+    res.setHeader('No-Vary-Search', 'params=("ignored")')
+    res.setHeader('ETag', '"cirrio-cache-v1"')
+    res.setHeader('Content-Type', 'text/html; charset=utf-8')
+    return res.end('<title>Cirrio cache probe</title><body>cache-body-47fa1b76</body>')
+  }
+  if (url.pathname === '/blob-payload') {
+    // Exceeds Chromium's 5 MiB streaming-blob memory threshold on Windows.
+    res.setHeader('Content-Type','application/octet-stream')
+    return res.end(Buffer.alloc(8*1024*1024, 0x43))
+  }
+  if (url.pathname === '/blob-test') {
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    return res.end(`<title>Loading blob</title><script>
+      (async()=>{
+        const blob = window.keepAlive = await (await fetch('/blob-payload')).blob()
+        const last = new Uint8Array(await blob.slice(-1).arrayBuffer())
+        document.title = blob.size === 8388608 && last[0] === 67 ? 'Blob ready' : 'Blob mismatch'
+      })().catch(()=>{document.title='Blob failed'})
+    </script>`)
+  }
+  if (url.pathname === '/compat') {
+    const ua = req.headers['user-agent'] || ''
+    const lang = req.headers['accept-language'] || ''
+    const valid = ua.includes('Chrome/') && lang.startsWith('ru')
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    return res.end(`<!doctype html><title>${valid?'Compatible':'Bad headers'}</title>
+      <a target="_blank" rel="noopener" href="/two">New tab fixture</a>`)
+  }
+  if (url.pathname === '/tab-icon.svg') {
+    fs.writeFileSync(path.join(root,'tab-icon'),req.headers.cookie || 'anonymous')
+    res.setHeader('Content-Type','image/svg+xml')
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#ec1566"/></svg>')
+  }
+  if (url.pathname === '/cookie-set') {
+    res.setHeader('Set-Cookie', [
+      'cirrio_probe=opaque_marker_94bf727f; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800',
+      'temporary_probe=temporary; HttpOnly; SameSite=Strict; Path=/'
+    ])
+    return res.end('<title>Stored</title>')
+  }
+  if (url.pathname === '/cookie-read') {
+    const cookie = req.headers.cookie || ''
+    return res.end('<title>' + (cookie === 'cirrio_probe=opaque_marker_94bf727f' ?
+      'Restored' : cookie ? 'Unexpected' : 'Empty') + '</title>')
+  }
+  if (url.pathname === '/auth-deny') {
+    return res.end(`<!doctype html><title>Pending</title><script>
+      navigator.credentials.get({publicKey:{challenge:crypto.getRandomValues(new Uint8Array(32)),
+        timeout:30000}}).then(()=>document.title='Unexpected', e=>document.title=e.name)
+    </script>`)
+  }
+  if (url.pathname === '/native-access') {
+    res.setHeader('Content-Type','text/html')
+    return res.end(`<!doctype html><title>Checking</title><script>
+      navigator.permissions.query({name:'geolocation'}).then(p=>{
+        window.geoStatus=p
+        const report=()=>document.title=p.state
+        p.onchange=report
+        report()
+        setInterval(async ()=>{
+          const current=(await navigator.permissions.query({name:'geolocation'})).state
+          if(current!==p.state || document.title!==current) {
+            document.title=current+'-'+p.state
+          }
+        },350)
+      })
+    </script>`)
+  }
   if (url.pathname === '/native-permissions') {
     res.setHeader('Content-Type','text/html')
     return res.end(`<!doctype html><title>Checking</title><script>
@@ -121,7 +226,7 @@ const server = http.createServer((req, res) => {
   const title = {'/one':'First', '/two':'Second', '/three':'Third', '/four':'Fourth'}[url.pathname]
   if (!title) { res.writeHead(404); return res.end() }
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
-  res.end(`<!doctype html><style>body{background:#668ab6}</style><title>${title}</title><h1>${title}</h1>
+  res.end(`<!doctype html><link rel="icon" href="/tab-icon.svg"><style>body{background:#668ab6}</style><title>${title}</title><h1>${title}</h1>
     <a href="/redirect" style="position:fixed;left:0;top:0;width:120px;height:60px;">Next</a> <input aria-label="Draft">
     <a href="/archive" download style="position:fixed;left:0;top:80px;width:120px;height:60px;">Archive</a>
     <script>

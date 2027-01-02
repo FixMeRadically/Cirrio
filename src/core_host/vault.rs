@@ -1,61 +1,11 @@
 use super::*;
+use crate::windows_vault::{prompt, transform};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cef::{ImplBrowser, ImplBrowserHost, ImplFrame, ImplListValue, ImplProcessMessage, ProcessId};
-use std::{
-    collections::BTreeMap,
-    ptr::{null, null_mut},
-};
-use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::{Credentials::*, Cryptography::*},
-};
-use zeroize::{Zeroize, Zeroizing};
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const ERROR: &str = "Не удалось открыть хранилище паролей Windows";
-fn transform(input: &[u8], origin: &str, protect: bool) -> Result<Vec<u8>> {
-    if input.is_empty() || input.len() > 32768 {
-        return Err(ERROR);
-    }
-    let blob = |bytes: &[u8]| CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let binding = format!("Cirrio/v1/{origin}");
-    let salt = blob(binding.as_bytes());
-    let data = blob(input);
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        let ok = if protect {
-            CryptProtectData(
-                &data,
-                null(),
-                &salt,
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        } else {
-            CryptUnprotectData(
-                &data,
-                null_mut(),
-                &salt,
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        };
-        if ok == 0 || out.pbData.is_null() {
-            return Err(ERROR);
-        }
-        let buf = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
-        let copy = buf.to_vec();
-        buf.zeroize();
-        LocalFree(out.pbData.cast());
-        Ok(copy)
-    }
-}
 fn entries(root: &Path) -> Result<BTreeMap<String, String>> {
     match profile::read_limited(&root.join("vault.json"), 64 * 1024 * 1024) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| ERROR),
@@ -88,54 +38,19 @@ pub(super) fn forget(root: &Path, origin: &str) -> Result<()> {
     all.remove(origin);
     profile::save(&root.join("vault.json"), &json!(all)).map_err(|_| ERROR)
 }
-unsafe fn prompt(hwnd: HWND, origin: &str) -> Result<Option<Vec<u8>>> {
-    let caption = wide("Cirrio · Сохранить пароль");
-    let message = wide(&format!(
-        "Только для {origin}\nВведи логин и пароль, которые хочешь сохранить на этом компьютере."
-    ));
-    let info = CREDUI_INFOW {
-        cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
-        hwndParent: hwnd,
-        pszMessageText: message.as_ptr(),
-        pszCaptionText: caption.as_ptr(),
-        hbmBanner: null_mut(),
-    };
-    let mut login = Zeroizing::new([0u16; 514]);
-    let mut pass = Zeroizing::new([0u16; 257]);
-    let mut save = 0;
-    let code = CredUIPromptForCredentialsW(
-        &info,
-        wide(origin).as_ptr(),
-        null(),
-        0,
-        login.as_mut_ptr(),
-        login.len() as u32,
-        pass.as_mut_ptr(),
-        pass.len() as u32,
-        &mut save,
-        CREDUI_FLAGS_ALWAYS_SHOW_UI
-            | CREDUI_FLAGS_GENERIC_CREDENTIALS
-            | CREDUI_FLAGS_DO_NOT_PERSIST,
-    );
-    if code == 1223 {
-        return Ok(None);
-    }
-    if code != 0 || login[0] == 0 || pass[0] == 0 {
-        return Err("Не удалось сохранить логин и пароль");
-    }
-    let read = |buf: &[u16]| {
-        String::from_utf16(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
-            .map_err(|_| ERROR)
-    };
-    let username = Zeroizing::new(read(&login[..])?);
-    let password = Zeroizing::new(read(&pass[..])?);
-    // Avoid intermediate plaintext allocations when JSON escapes characters.
-    let mut encoded = Zeroizing::new(Vec::with_capacity(
-        6 * (username.len() + password.len()) + 8,
-    ));
-    serde_json::to_writer(&mut *encoded, &[username.as_str(), password.as_str()])
-        .map_err(|_| ERROR)?;
-    transform(&encoded, origin, true).map(Some)
+
+pub(super) fn import_passwords(root: &Path, path: &Path) -> Result<usize> {
+    let mut all = entries(root)?;
+    let raw = profile::read_limited(path, 8 * 1024 * 1024).map_err(|_| ERROR)?;
+    let count = crate::windows_vault::import_csv(raw, |origin, cipher| {
+        if all.contains_key(&origin) {
+            return Ok(false);
+        }
+        all.insert(origin, STANDARD.encode(cipher));
+        Ok(true)
+    })?;
+    profile::save(&root.join("vault.json"), &json!(all)).map_err(|_| ERROR)?;
+    Ok(count)
 }
 // No CoreState borrow survives a modal dialog, which pumps Win32 messages.
 pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<()> {

@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 mod chromium;
+mod preferences;
 mod profile;
 mod protection;
 mod vault;
@@ -49,110 +50,64 @@ use windows_sys::Win32::{
     },
 };
 
-const ID_BACK: usize = 101;
-const ID_FORWARD: usize = 102;
-const ID_RELOAD: usize = 103;
-const ID_NEW_TAB: usize = 104;
-const ID_GO: usize = 105;
-const ID_CLOSE_TAB: usize = 106;
-const ID_MINIMIZE: usize = 107;
-const ID_MAXIMIZE: usize = 108;
-const ID_CLOSE_WINDOW: usize = 109;
-const ID_ADDRESS: usize = 110;
-const ID_TAB_BASE: usize = 200;
-const ID_BRAND: usize = 112;
-const ID_SETTINGS: usize = 113;
-const ID_DOWNLOADS: usize = 114;
-const ID_CLOSE_AT: usize = 117;
-const ID_REOPEN: usize = 118;
-const ID_NEXT: usize = 119;
-const ID_PREVIOUS: usize = 120;
-const ID_LAST: usize = 121;
-const ID_DUPLICATE: usize = 122;
-const ID_LIST: usize = 123;
-const ID_DUPLICATE_AT: usize = 124;
-const ID_HOME: usize = 125;
-const ID_BOOKMARK: usize = 126;
-const ID_HISTORY: usize = 127;
-const ID_SECURITY: usize = 128;
-const ID_MENU: usize = 129;
-const ID_FIND: usize = 130;
-const ID_QUERY: usize = 131;
-const ID_MATCH: usize = 132;
-const ID_PREV_MATCH: usize = 133;
-const ID_END_FIND: usize = 134;
-const ID_ZOOM_IN: usize = 135;
-const ID_ZOOM_OUT: usize = 136;
-const ID_ZOOM_RESET: usize = 137;
-const ID_PRINT: usize = 138;
-const ID_MUTE: usize = 139;
-const ID_STOP: usize = 140;
-const ID_COLLECTION: usize = 141;
-const ID_PIN: usize = 142;
-const ID_MOVE: usize = 143;
-const ID_PRIVATE: usize = 144;
-const ID_SAVE_LOGIN: usize = 145;
-const ID_FILL_LOGIN: usize = 146;
+mod commands;
+use commands::*;
 mod menu;
-const ID_COPY_ADDRESS: usize = 151;
-const ID_CLOSE_RIGHT: usize = 149;
-const ID_CLOSE_OTHERS: usize = 150;
-const ID_HARD_RELOAD: usize = 148;
-const ID_CLEAR_SITE: usize = 147;
-const PICK_FOLDER: u32 = WM_APP + 10;
-const PICK_BOOKMARKS: u32 = WM_APP + 11;
-const PICK_BACKUP: u32 = WM_APP + 12;
-const PICK_RESTORE: u32 = WM_APP + 13;
-
-unsafe fn pick_directory(owner: HWND, purpose: u32) -> windows::core::Result<PathBuf> {
-    use windows::core::w;
-    use windows::Win32::{Foundation::HWND as Window, System::Com::*, UI::Shell::*};
-    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-    let result = (|| {
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(
-            dialog.GetOptions()?
-                | FOS_PICKFOLDERS
-                | FOS_FORCEFILESYSTEM
-                | FOS_DONTADDTORECENT
-                | FOS_PATHMUSTEXIST,
-        )?;
-        dialog.SetTitle(match purpose {
-            PICK_BACKUP => w!("Куда сохранить копию профиля Cirrio"),
-            PICK_RESTORE => w!("Выбери папку Cirrio-profile-backup"),
-            _ => w!("Папка загрузок Cirrio"),
-        })?;
-        dialog.Show(Some(Window(owner)))?;
-        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let text = path.to_string();
-        CoTaskMemFree(Some(path.0.cast()));
-        Ok(PathBuf::from(text?))
-    })();
-    CoUninitialize();
-    result
+unsafe fn edit_menu(h: HWND, point: LPARAM, query: bool) {
+    use menu::{show, Row};
+    let parent = GetParent(h);
+    let mut r = RECT::default();
+    GetWindowRect(h, &mut r);
+    let (x, y) = if point == -1 {
+        (r.left, r.bottom)
+    } else {
+        (point as i16 as i32, (point >> 16) as i16 as i32)
+    };
+    let sel = SendMessageW(h, 0xb0, 0, 0) as u32;
+    let selected = sel >> 16 != sel & 65535;
+    let mut rows = vec![
+        Row::new(1, "Отменить\tCtrl+Z"),
+        Row::new(2, "Вырезать\tCtrl+X"),
+        Row::new(3, "Скопировать\tCtrl+C"),
+        Row::new(4, "Вставить\tCtrl+V"),
+        Row::new(5, "Выделить всё\tCtrl+A"),
+    ];
+    rows[0].enabled = SendMessageW(h, 0xc6, 0, 0) != 0;
+    rows[1].enabled = selected;
+    rows[2].enabled = selected;
+    if !query {
+        rows.push(Row::new(6, "Вставить и перейти"));
+        rows.push(Row::new(7, "Скопировать адрес\tAlt+C"));
+    }
+    let choice = show(parent, x, y, false, &rows);
+    if choice == 0 || IsWindow(h) == 0 {
+        return;
+    }
+    SetFocus(h);
+    match choice {
+        1..=4 => {
+            SendMessageW(h, [WM_UNDO, WM_CUT, WM_COPY, WM_PASTE][choice - 1], 0, 0);
+        }
+        5 => select_address(h),
+        6 => {
+            let old = text(h);
+            set_text(h, "");
+            SendMessageW(h, WM_PASTE, 0, 0);
+            if text(h).trim().is_empty() {
+                set_text(h, &old)
+            } else {
+                PostMessageW(parent, WM_COMMAND, ID_GO, 0);
+            }
+        }
+        7 => {
+            PostMessageW(parent, WM_COMMAND, ID_COPY_ADDRESS, 0);
+        }
+        _ => {}
+    }
 }
 
-unsafe fn pick_file(owner: HWND) -> windows::core::Result<PathBuf> {
-    use windows::core::w;
-    use windows::Win32::{Foundation::HWND as Window, System::Com::*, UI::Shell::*};
-    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-    let result = (|| {
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(
-            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
-        )?;
-        dialog.SetTitle(w!("Файл закладок Cirrio"))?;
-        dialog.Show(Some(Window(owner)))?;
-        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let text = path.to_string();
-        CoTaskMemFree(Some(path.0.cast()));
-        Ok(PathBuf::from(text?))
-    })();
-    CoUninitialize();
-    result
-}
+mod dialogs;
+use dialogs::*;
 const CLOSE_WIDTH: i32 = 30;
 
 fn wide(value: &str) -> Vec<u16> {
@@ -978,23 +933,49 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
-        PICK_BOOKMARKS => {
+        PICK_BOOKMARKS | PICK_HISTORY | PICK_PASSWORDS => {
             if private_window() {
                 return 0;
             }
-            let result = pick_file(hwnd);
+            let result = pick_file(hwnd, message);
             if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
             {
                 match result {
                     Ok(path) => state.profile.selected_path(
                         state.controller.engine_mut(),
-                        PICK_BOOKMARKS,
+                        message,
                         &path,
                     ),
                     Err(e) if e.code().0 as u32 != 0x800704c7 => {
                         MessageBoxW(
                             hwnd,
-                            wide(&format!("Не удалось открыть файл закладок. {e}")).as_ptr(),
+                            wide(&format!("Не удалось открыть файл импорта. {e}")).as_ptr(),
+                            wide("Cirrio").as_ptr(),
+                            MB_ICONERROR,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return 0;
+        }
+        PICK_BROWSER_PROFILE => {
+            if private_window() {
+                return 0;
+            }
+            let result = pick_directory(hwnd, message);
+            if let Some(state) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoreState).as_mut()
+            {
+                match result {
+                    Ok(path) => state.profile.selected_path(
+                        state.controller.engine_mut(),
+                        message,
+                        &path,
+                    ),
+                    Err(e) if e.code().0 as u32 != 0x800704c7 => {
+                        MessageBoxW(
+                            hwnd,
+                            wide(&format!("Не удалось открыть выбор папки. {e}")).as_ptr(),
                             wide("Cirrio").as_ptr(),
                             MB_ICONERROR,
                         );
@@ -1736,7 +1717,7 @@ unsafe extern "system" fn edit_proc(
     _data: usize,
 ) -> LRESULT {
     if msg == WM_CONTEXTMENU {
-        menu::edit(h, l, _data == 1);
+        edit_menu(h, l, _data == 1);
         return 0;
     }
     if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {

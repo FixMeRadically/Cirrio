@@ -1,5 +1,7 @@
 use super::*;
-use crate::core_host::{PICK_BACKUP, PICK_BOOKMARKS, PICK_RESTORE};
+use crate::core_host::{
+    PICK_BACKUP, PICK_BOOKMARKS, PICK_BROWSER_PROFILE, PICK_HISTORY, PICK_PASSWORDS, PICK_RESTORE,
+};
 use std::os::windows::fs::MetadataExt;
 
 const INVALID: &str = "Копия повреждена или неполна. Выбери папку с четырьмя файлами профиля.";
@@ -28,9 +30,10 @@ const FILES: [&str; 4] = [
     "downloads.json",
     "settings.json",
 ];
-const APPEARANCE: [&str; 11] = [
+const APPEARANCE: [&str; 12] = [
     "dark_mode",
     "board",
+    "visual",
     "motion",
     "menu_accent",
     "menu_shape",
@@ -153,6 +156,9 @@ impl Profile {
         for key in APPEARANCE {
             prefs[key] = settings[key].clone();
         }
+        if let Some(v) = prefs["visual"].as_object_mut() {
+            v.remove("name");
+        }
         if let Some(rows) = prefs["board"].as_array_mut() {
             rows.retain(|row| {
                 row["kind"] != "note" && (row["kind"] != "link" || portable(&row["text"]).is_some())
@@ -198,6 +204,12 @@ impl Profile {
             PICK_BOOKMARKS => self
                 .import_bookmarks(path)
                 .map(|n| format!("Добавлено закладок: {n}")),
+            PICK_HISTORY => self
+                .import_history(path)
+                .map(|n| format!("Добавлено записей истории: {n}")),
+            PICK_PASSWORDS => super::super::vault::import_passwords(&self.root, path)
+                .map(|n| format!("Импортировано записей паролей: {n}")),
+            PICK_BROWSER_PROFILE => self.import_browser_profile(path),
             PICK_BACKUP => self
                 .backup_to(path)
                 .map(|_| "Резервная копия профиля создана".to_owned()),
@@ -213,6 +225,31 @@ impl Profile {
         };
         self.message = (Panel::Settings, result.unwrap_or_else(str::to_owned));
         self.revision += 1;
+    }
+
+    fn import_browser_profile(&mut self, root: &Path) -> Result<String, &'static str> {
+        if !local_directory(root) || !regular(root) {
+            return Err("Выбери папку профиля на локальном диске");
+        }
+        // Only the chosen profile. Never recurse into sibling users or infer consent for CSV.
+        let find = |names: &[&str]| {
+            names.iter().map(|name| root.join(name)).find(|path| {
+                fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
+            })
+        };
+        let bookmarks = find(&["Bookmarks", "bookmarks.html", "bookmarks.json", "bookmarks.htm"]);
+        let history = find(&["history.json", "BrowserHistory.json", "Browser History.json"]);
+        if bookmarks.is_none() && history.is_none() {
+            return Err("Нет файлов закладок или истории. Выбери папку конкретного профиля или укажи экспортированные файлы по отдельности.");
+        }
+        let report = |result: Option<Result<usize, &'static str>>| match result {
+            Some(Ok(count)) => count.to_string(),
+            Some(Err(message)) => message.to_owned(),
+            None => "нет файла".to_owned(),
+        };
+        let b = report(bookmarks.map(|path| self.import_bookmarks(&path)));
+        let h = report(history.map(|path| self.import_history(&path)));
+        Ok(format!("Закладки: {b}. История: {h}."))
     }
 
     fn prepare_transfer(&self, dir: &Path) -> Result<Transfer, &'static str> {
@@ -233,9 +270,16 @@ impl Profile {
         }
         // Copy only appearance keys. In particular do not probe any imported directory.
         let mut settings = self.settings.value();
+        let local_name = self.settings.visual.get("name");
         for key in APPEARANCE {
             if let Some(v) = raw.get(key) {
                 settings[key] = v.clone();
+            }
+        }
+        if let Some(fields) = settings["visual"].as_object_mut() {
+            fields.remove("name");
+            if let Some(name) = local_name {
+                fields.insert("name".into(), name.clone());
             }
         }
         let mut next = Transfer {
@@ -395,6 +439,47 @@ mod tests {
             // End the child without unwinding, dropping a transaction, or running cleanup.
             std::process::exit(86);
         }
+    }
+
+    #[test]
+    fn browser_profile_import_scans_only_known_exports() {
+        let root = env::temp_dir().join(format!(
+            "cirrio-browser-import-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = root.join("Chrome").join("Default");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("Bookmarks"),
+            br#"{"roots":{"bookmark_bar":{"children":[{"type":"url","name":"Safe","url":"https://safe.example/"},{"type":"url","name":"Secret","url":"https://safe.example/two"}]}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("history.json"),
+            br#"[{"title":"Article","url":"https://news.example/article","time":12},{"title":"Bad","url":"file:///private","time":13}]"#,
+        )
+        .unwrap();
+        fs::write(source.join("Cookies"), b"PRIVATE_COOKIE").unwrap();
+        let mut profile = Profile::open(&root.join("Cirrio")).unwrap();
+        fs::write(source.join("passwords.csv"), b"not a credentials file").unwrap();
+        let before = profile.links.len();
+        assert!(profile.import_browser_profile(&root).is_err());
+        let result = profile.import_browser_profile(&source).unwrap();
+        assert!(result.contains("Закладки: 2"));
+        assert!(result.contains("История: 1"));
+        assert!(!result.contains("пароли"));
+        let again = profile.import_browser_profile(&source).unwrap();
+        assert!(again.contains("уже есть"));
+        assert!(again.contains("Нет новых записей"));
+        assert_eq!(profile.links.len(), before + 2);
+        assert_eq!(profile.recent.len(), 1);
+        assert!(!String::from_utf8_lossy(&fs::read(root.join("Cirrio/favorites.json")).unwrap())
+            .contains("PRIVATE_COOKIE"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -605,6 +690,7 @@ mod tests {
             json!({"url":"https://safe.test/?q=PRIVATE","title":"drop"}),
         ];
         p.settings.board = json!([{"kind":"note","text":"PRIVATE"}]);
+        p.settings.visual = json!({"name":"PRIVATE","background":"aurora"});
         p.items = vec![
             json!({"name":"file","guid":"1","source":"https://safe.test/PRIVATE","token":"PRIVATE","path":"PRIVATE"}),
         ];
@@ -612,6 +698,7 @@ mod tests {
         let exported = json!(p.export_records()).to_string();
         assert!(!exported.contains("PRIVATE"));
         assert!(exported.contains("safe.test/read"));
+        assert!(exported.contains("aurora"));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

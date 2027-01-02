@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 // Standalone so a slow request cannot block CEF shutdown.
-use aws_lc_rs::{digest, signature};
-use base64::{engine::general_purpose::STANDARD, Engine};
+mod update_transport;
+use update_transport::*;
 use serde_json::Value;
 use std::{
     env,
@@ -9,27 +9,17 @@ use std::{
     io::{Read, Write},
     os::windows::fs::OpenOptionsExt,
     process::Command,
-    time::Duration,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const REPO: &str = "FixMeRadically/Cirrio";
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-fn version(s: &str) -> Option<[u32; 3]> {
-    let mut parts = s.split('.');
-    let mut v = [0; 3];
-    for n in &mut v {
-        let p = parts.next()?;
-        *n = p.parse().ok()?;
-        if n.to_string() != p {
-            return None;
-        }
+fn verify_manifest(tag: &str, asset: &Value, m: &Value) -> Result<String> {
+    let hash = verify_signed_digest(tag, m)?;
+    if asset["digest"] != format!("sha256:{hash}") {
+        return Err("SHA-256 не совпадает с релизом".into());
     }
-    parts.next().is_none().then_some(v)
+    Ok(hash)
 }
-
 fn latest(releases: &Value) -> Result<(&str, &Value)> {
     releases
         .as_array()
@@ -48,83 +38,6 @@ fn latest(releases: &Value) -> Result<(&str, &Value)> {
         .max_by_key(|r| r.0)
         .map(|(_, tag, exe)| (tag, exe))
         .ok_or_else(|| "Нет сборки с манифестом".into())
-}
-
-fn verify_manifest(tag: &str, asset: &Value, m: &Value) -> Result<String> {
-    let hash = m["digest"].as_str().ok_or("Нет SHA-256")?;
-    if m["version"] != tag
-        || version(tag).is_none()
-        || hash.len() != 64
-        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-        || asset["digest"] != format!("sha256:{hash}")
-    {
-        return Err("Версия или SHA-256 не совпадает с релизом".into());
-    }
-    let der = STANDARD.decode(
-        include_str!("../public.pem")
-            .lines()
-            .nth(1)
-            .ok_or("Нет ключа")?,
-    )?;
-    let key = signature::UnparsedPublicKey::new(
-        &signature::ED25519,
-        der.get(12..).ok_or("Неверный ключ")?,
-    );
-    let sig = STANDARD.decode(m["signature"].as_str().ok_or("Нет подписи")?)?;
-    key.verify(format!("{tag}:{hash}").as_bytes(), &sig)
-        .map_err(|_| "Неверная подпись Cirrio")?;
-    Ok(hash.to_owned())
-}
-
-fn fetch(url: &str, seconds: u64) -> Result<impl Read> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .timeout_global(Some(Duration::from_secs(seconds)))
-        .user_agent(concat!("CirrioUpdate/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
-    let response = match agent.get(url).call() {
-        Err(ureq::Error::Io(_)) => {
-            std::thread::sleep(Duration::from_millis(800));
-            agent.get(url).call()?
-        }
-        other => other?,
-    };
-    if response.status() != 200 {
-        return Err("Сервер не вернул файл целиком".into());
-    }
-    Ok(response.into_body().into_reader())
-}
-
-fn metadata(url: &str, limit: u64) -> Result<Value> {
-    let mut buf = Vec::new();
-    fetch(url, 30)?.take(limit + 1).read_to_end(&mut buf)?;
-    if buf.len() as u64 > limit {
-        return Err("Слишком большой ответ сервера".into());
-    }
-    Ok(serde_json::from_slice(&buf)?)
-}
-
-fn verify_file(mut file: impl Read, expected: &str) -> Result<()> {
-    let mut ctx = digest::Context::new(&digest::SHA256);
-    let mut bytes = [0u8; 65536];
-    loop {
-        let n = file.read(&mut bytes)?;
-        if n == 0 {
-            break;
-        }
-        ctx.update(&bytes[..n]);
-    }
-    let actual: String = ctx
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if actual != expected {
-        return Err("Файл повреждён. Установка отменена".into());
-    }
-    Ok(())
 }
 
 fn dialog(message: &str, flags: u32) -> i32 {

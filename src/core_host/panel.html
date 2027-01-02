@@ -49,6 +49,22 @@ input::placeholder{color:var(--sub)}
 input{flex:1;min-width:160px}
 [hidden],[data-page=settings] #downloads,[data-page=downloads] #settings,[data-page=downloads] [data-action=update],[data-page=settings] header [data-action=folder]{display:none}
 @media(max-width:600px){section{padding:4px 14px}.row{flex-wrap:wrap}select{font-size:14px}}
+@studioCSS
+.choices{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px}
+.choices button{font-size:13px;padding:8px 11px;background:var(--glass)}
+.choices button[aria-pressed=true]{background:var(--accent);color:var(--inverted)}
+.choices button::before{content:"";display:inline-block;width:12px;height:12px;margin-right:6px;border-radius:var(--curve,50%);background:var(--chip,currentColor);box-shadow:0 0 0 1px #8884}
+.choices button[data-value$=square],.choices button[data-value=shape1]{--curve:0}
+.choices button[data-value$=soft],.choices button[data-value=shape0]{--curve:4px}
+.choices button[data-value$=mint],.choices button[data-value=accent1]{--chip:#61c6a9}
+.choices button[data-value$=violet],.choices button[data-value=accent2]{--chip:#bc9aec}
+.choices button[data-value=accent3]{--chip:#eeb354}
+.choices button[data-value=bg-pearl]{--chip:linear-gradient(130deg,#fff,#a7b0be)}
+.choices button[data-value=bg-mist]{--chip:linear-gradient(150deg,#c1d5e0,#e1cee9)}
+.choices button[data-value=size44]::before{width:6px;height:6px}
+.choices button[data-value=size56]::before{width:8px;height:8px}
+.choices button[data-value=size84]::before{width:16px;height:16px}
+.choices button[data-value=size100]::before{width:20px;height:20px}
 </style>
 <div class="wall"><div class="fold"></div><div class="pearl"></div><div class="ribbon"></div></div><main>
 <header><div><small id="version">Cirrio</small><h1>@title</h1></div><input id="settings-search" type="search" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам"><button data-action="folder" class="primary">Открыть папку загрузок</button><button class="primary" data-action="update">Проверить обновления</button></header>
@@ -56,12 +72,13 @@ input{flex:1;min-width:160px}
 
 <section class="sheet">
 <div class="row"><div><b id="search">Поисковая система</b><p>Для запросов в адресной строке</p></div>
-<select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
+<select aria-labelledby="search"><option value="duck-lite">DuckDuckGo Lite · быстрее</option><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
 <div class="row"><div><b>Восстанавливать вкладки</b><p>Если отключить, при запуске откроется новая вкладка.</p></div><button role="switch" aria-label="Восстанавливать вкладки" data-action="restore"></button></div>
 <div class="row"><div><b>Тёмная тема</b><p>Для окна, вкладок и внутренних страниц</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
+<div class="row"><div><b>Оформление</b><p>Темы, значки, приветствие, вкладки и меню</p></div><button id="visual">Настроить стиль</button></div>
 <div class="row"><div><b>Сетка главной страницы</b><p>Количество модулей в одном ряду</p></div><select aria-label="Сетка главной страницы" data-setting><option value="columns4">4 модуля</option><option value="columns6">6 модулей</option><option value="columns8">8 модулей</option></select></div>
 <div class="row"><div><b>Форма модулей</b><p>Скругление карточек и кнопок на новой вкладке</p></div><select aria-label="Форма модулей" data-setting><option value="corner-round">Круглая</option><option value="corner-soft">Мягкая</option><option value="corner-square">Прямая</option></select></div>
-<div class="row"><b>Размер значков</b><select aria-label="Размер значков" id="size"><option value="size52">Мелкие</option><option value="size68">Средние</option><option value="size84">Крупные</option></select></div>
+<div class="row"><div><b>Размер значков</b><p>Размер плиток на новой вкладке. Можно выбрать от компактных до крупных.</p></div><select aria-label="Размер значков" id="size"><option value="size44">Очень мелкие</option><option value="size56">Мелкие</option><option value="size68">Средние</option><option value="size84">Крупные</option><option value="size100">Очень крупные</option></select></div>
 <div class="row"><b>Палитра значков</b><select aria-label="Палитра значков" id="tint"><option value="tint-brand">Цвет сайта</option><option value="tint-mono">Графит</option><option value="tint-mint">Мята</option><option value="tint-violet">Сирень</option></select></div>
 <div class="row"><b>Фон страниц</b><select aria-label="Фон страниц" id="bg"><option value="bg-pearl">Жемчуг</option><option value="bg-mist">Дымка</option><option value="bg-plain">Однотонный</option></select></div>
 <div class="row"><div><b>Оформление меню</b><p>Панель, вкладки, адресная строка и меню страниц</p></div><select id="accent" aria-label="Цвет меню"><option value="accent0">Нейтральный</option><option value="accent1">Мята</option><option value="accent2">Сирень</option><option value="accent3">Янтарь</option></select></div>
@@ -82,7 +99,7 @@ input{flex:1;min-width:160px}
 <section class="sheet">
 <div class="row"><div><b>Защита от опасных сайтов</b><p id="threats"></p><p>В обычном окне Cirrio обновляет базу HaGeZi TIF Medium с GitHub каждые 8 часов. Проверка адресов выполняется на устройстве. Приватные окна используют сохранённую копию.</p></div><button data-action="update-threats">Обновить список</button></div>
 <div class="row"><div><b>Пароли</b><p id="vault">На сайте выбери в меню «Сохранить логин и пароль». Для заполнения используй Ctrl+Shift+L. Одна запись на HTTPS-источник, защита Windows DPAPI.</p></div></div>
-<div class="row"><div><b>Профиль</b><p>Импорт закладок из JSON Chromium и HTML Netscape. Копия хранит оформление, закладки, историю и список загрузок в открытом виде. Проверь названия и адреса перед передачей. Пропускаются заметки, ссылки с параметрами или фрагментами, пароли и разрешения. Восстановление заменит оформление и добавит записи без повторов.</p></div><div class="actions"><button data-action="import-bookmarks">Импортировать закладки</button><button data-action="backup-profile">Создать резервную копию</button><button data-action="restore-profile">Восстановить из копии</button></div></div>
+<div class="row"><div><b>Профиль</b><p>Выбери папку одного профиля или экспорта. Закладки из Bookmarks, bookmarks.html или bookmarks.json и история из history.json или Browser History.json добавятся без дубликатов. Вложенные папки, пароли, cookies и сеансы пропускаются. Для паролей выбери CSV отдельно. Лимиты — 400 закладок, 2000 адресов истории и 2000 строк CSV.</p></div><div class="actions"><button data-action="import-browser-profile">Импортировать папку браузера</button><button data-action="import-bookmarks">Импортировать закладки</button><button data-action="import-history">Импортировать историю</button><button data-action="import-passwords">Импортировать пароли CSV</button><button data-action="backup-profile">Создать резервную копию</button><button data-action="restore-profile">Восстановить из копии</button></div></div>
 <div class="row"><div><b>Хранилище паролей</b><p>Все сохранённые записи можно удалить одним действием. Заполнение остаётся привязано к активному HTTPS-источнику.</p></div><button data-action="forget-all-logins">Удалить все записи</button></div>
 <div id="logins"></div></section>
 <section class="sheet">
@@ -100,22 +117,40 @@ input{flex:1;min-width:160px}
 </div>
 <output role="status"></output>
 </main>
+@studioHTML
 <script>
 'use strict'
 @popup
 const $ = s=>document.querySelector(s)
+@studioJS
 let items=[]
 function request(action){window.cirrioAction(action)}
 document.addEventListener('click',e=>{
     const action=e.target.closest('button')?.dataset.action
     if(!e.isTrusted||!action)return
-    if(action==='clear-cookies'||action.startsWith('forget-login:')||action==='forget-all-logins'||action==='reset'){
-        askCirrio(action==='reset'?'Сбросить настройки и макет главной страницы?':action==='forget-all-logins'?'Удалить все сохранённые записи паролей без возможности отмены?':'Удалить эти данные без возможности отмены?',()=>request(action))
+    if(action==='clear-cookies'||action.startsWith('forget-login:')||action==='forget-all-logins'||action==='reset'||action==='import-passwords'||action==='import-browser-profile'){
+        askCirrio(action==='reset'?'Сбросить настройки и макет главной страницы?':action==='forget-all-logins'?'Удалить все сохранённые записи паролей без возможности отмены?':action==='import-passwords'?'Импортировать CSV паролей? Cirrio зашифрует записи через Windows DPAPI. Исходный CSV останется на диске в открытом виде. Удали его после проверки.':action==='import-browser-profile'?'Добавить закладки и историю из выбранной папки? Вложенные папки и файлы паролей будут пропущены.':'Удалить эти данные без возможности отмены?',()=>request(action))
         return
     }
     request(action)
 })
-document.querySelectorAll('select').forEach(select=>select.onchange=e=>{if(e.isTrusted) request(e.target.value)})
+const choiceRows=[]
+for(const select of document.querySelectorAll('#settings select')){
+ if(select.hasAttribute('aria-labelledby')){select.onchange=e=>{if(e.isTrusted)request(select.value)};continue}
+ const group=node('div','')
+ group.className='choices'
+ group.setAttribute('role','group')
+ group.setAttribute('aria-label',select.getAttribute('aria-label'))
+ for(const option of select.options){
+  const button=node('button',option.textContent)
+  button.dataset.value=option.value
+  button.onclick=e=>{if(e.isTrusted)request(option.value)}
+  group.append(button)
+ }
+ select.hidden=true
+ select.after(group)
+ choiceRows.push(()=>{for(const button of group.children)button.setAttribute('aria-pressed',select.value===button.dataset.value)})
+}
 function size(n){
     const i=n>=1048576?2:n>=1024?1:0
     return (n/1024**i).toLocaleString('ru',{maximumFractionDigits:1})+' '+['Б','КБ','МБ'][i]
@@ -191,16 +226,17 @@ window.syncCirrio=data=>{
     if(data){
         const s=data.settings
         popupStyle(s)
-        document.documentElement.dataset.bg=s.backdrop
         document.documentElement.classList.toggle("still",!s.motion)
         document.documentElement.classList.toggle('dark',s.dark_mode)
+        document.documentElement.classList.toggle('light',!s.dark_mode)
+        syncAppearance(s)
         $('output').textContent=data.message
         if(data.items){
             $('#info').textContent=s.allow_downloads?data.path:'Новые загрузки запрещены в настройках.'
             items=data.items
             render()
         }else{
-            $('select').value={DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
+            $('select').value={'DuckDuckGo Lite':'duck-lite',DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
             document.querySelectorAll('[data-setting]')[0].value='columns'+data.settings.tile_columns
             document.querySelectorAll('[data-setting]')[1].value='corner-'+data.settings.corner_style
             $('#accent').value='accent'+s.menu_accent
@@ -208,13 +244,14 @@ window.syncCirrio=data=>{
             $('#size').value='size'+s.tile_size
             $('#tint').value='tint-'+s.tint
             $('#bg').value='bg-'+s.backdrop
+            for(const sync of choiceRows)sync()
             $('#path').textContent=s.allow_downloads?'Сохранять в '+data.path:'Новые загрузки заблокированы'
             for(const [key,value] of Object.entries({'ask-each-time':s.ask_each_time,motion:s.motion,compact_menu:s.compact_menu,theme:s.dark_mode,remember:s.remember,restore:s.restore,cookies:s.block_third_party,allow:s.allow_downloads,ask:s.ask,https:s.https_only}))
                 $('[data-action="'+key+'"]').setAttribute('aria-checked',value)
             renderPermissions(data.permissions||[])
             filterSettings()
             $('#threats').textContent=data.threats
-            for(const key of ['restore','ask','remember','update-threats','backup-profile','restore-profile','import-bookmarks'])$('[data-action="'+key+'"]').disabled=data.private
+            for(const key of ['restore','ask','remember','update-threats','backup-profile','restore-profile','import-browser-profile','import-bookmarks','import-history','import-passwords'])$('[data-action="'+key+'"]').disabled=data.private
             if(data.private)$('#vault').textContent='Сохранённые пароли недоступны в приватном окне.'
             $('#logins').replaceChildren(...(data.logins||[]).map(origin=>{
                 const row=node('div',''),button=node('button','Удалить')
@@ -223,9 +260,20 @@ window.syncCirrio=data=>{
             }))
             $('#version').textContent='Cirrio '+data.version
             const check=$('[data-action="update"]')
-            check.disabled=data.checking
+            check.disabled=!!(data.checking || data.updateDisabled)
+            check.hidden=!!data.updateDisabled
+            let status=$('#releaseState')
+            if(!status){
+                status=node('div','')
+                status.id='releaseState'
+                status.setAttribute('role','status')
+                $('#version').parentElement.append(status)
+            }
+            status.textContent=data.releaseState || ''
+            status.hidden=!data.releaseState
             check.textContent=data.checking?'Идёт проверка…':'Проверить обновления'
         }
+        document.documentElement.classList.add('cirrio-ready')
     }
 }
 </script>

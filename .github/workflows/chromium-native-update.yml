@@ -18,6 +18,9 @@ jobs:
       changed: ${{ steps.pin.outputs.changed }}
       digest: ${{ steps.pin.outputs.digest }}
       version: ${{ steps.pin.outputs.version }}
+      revision: ${{ steps.pin.outputs.revision }}
+      patch: ${{ steps.pin.outputs.patch }}
+      publish: ${{ steps.channel.outputs.publish }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -30,8 +33,21 @@ jobs:
           $after = (Get-Content engine/chromium.json -Raw | ConvertFrom-Json).version
           "changed=$($before -ne $after)" >> $env:GITHUB_OUTPUT
           "version=$after" >> $env:GITHUB_OUTPUT
+          "revision=$((Get-Content engine/chromium.json -Raw | ConvertFrom-Json).previewRevision)" >> $env:GITHUB_OUTPUT
+          "patch=$((Get-FileHash engine/discardable-memory.patch).Hash)" >> $env:GITHUB_OUTPUT
           "digest=$((Get-Content engine/chromium.json -Raw | ConvertFrom-Json).commit)" >> $env:GITHUB_OUTPUT
           "Chromium on core $before / selected $after" >> $env:GITHUB_STEP_SUMMARY
+      # Never distribute the unmerged candidate produced by discover.
+      - id: channel
+        if: github.ref_protected && vars.CIRRIO_NATIVE_PREVIEW_RELEASES == 'true' && steps.pin.outputs.changed == 'False'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pin.outputs.version }}
+          REV: ${{ steps.pin.outputs.revision }}
+        run: |
+          set -euo pipefail
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/native-$VERSION-r$REV" --jq '.[].ref')
+          if ! grep -Fxq "refs/tags/native-$VERSION-r$REV" <<< "$tags"; then echo 'publish=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: native-pin
@@ -39,7 +55,7 @@ jobs:
 
   build:
     needs: discover
-    if: vars.CIRRIO_ISOLATED_NATIVE == 'true' && (needs.discover.outputs.changed == 'true' || github.event_name == 'workflow_dispatch')
+    if: vars.CIRRIO_ISOLATED_NATIVE == 'true' && (needs.discover.outputs.changed == 'true' || needs.discover.outputs.publish == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: [self-hosted, windows, X64, cirrio-chromium, cirrio-disposable]
     timeout-minutes: 330
     steps:
@@ -53,22 +69,79 @@ jobs:
         run: |
           ./scripts/update-chromium-native.ps1
           if ((Get-Content engine/chromium.json -Raw | ConvertFrom-Json).commit -cne $env:EXPECTED) { throw 'Candidate changed' }
-          ./scripts/build-chromium-native.ps1 -Sync
-      - name: Test native tabs, navigation, permissions and process tokens
+          ./scripts/build-chromium-native.ps1 -Sync -AuthnTest
+      - name: Test WebAuthn with a disposable virtual Windows authenticator
         shell: pwsh
-        run: ./tests/chromium-native-smoke.ps1
+        run: ./tests/chromium-native-smoke.ps1 -AuthnOnly -Browser 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_authn_test.exe'
+      - name: Package Native Preview and test the installed browser on a fresh profile
+        shell: pwsh
+        run: |
+          ./scripts/package-native.ps1
+          ./tests/native-preview-install.ps1
       - name: Record proof
         shell: pwsh
         run: |
           $out = 'D:\CirrioEngine\checkout\src\out\CirrioNative'
           New-Item -ItemType Directory -Force .local/native-proof | Out-Null
-          Copy-Item engine/chromium.json,"$out\args.gn" .local/native-proof/
-          Get-FileHash "$out\cirrio_native.exe","$out\cirrio_native.pak" |
+          Copy-Item engine/chromium.json,"$out\args.gn",dist/native-preview.json .local/native-proof/
+          Get-FileHash "$out\cirrio_native.exe","$out\cirrio_controller.dll","$out\cirrio_native.pak" |
             ConvertTo-Json | Set-Content .local/native-proof/hashes.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: native-proof
           path: .local/native-proof
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: needs.discover.outputs.publish == 'true'
+        with:
+          name: native-tested
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/Cirrio-Native-Preview.exe
+            dist/native-preview.json
+
+  publish:
+    needs: [discover, build]
+    if: github.ref_protected && needs.discover.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: native-tested
+          path: dist
+      - name: Check tested installer against protected core
+        env:
+          VERSION: ${{ needs.discover.outputs.version }}
+          COMMIT: ${{ needs.discover.outputs.digest }}
+          REV: ${{ needs.discover.outputs.revision }}
+          PATCH: ${{ needs.discover.outputs.patch }}
+        run: |
+          set -euo pipefail
+          hash=$(sha256sum dist/Cirrio-Native-Preview.exe | cut -d' ' -f1)
+          jq -e --arg v "$VERSION" --arg c "$COMMIT" --arg h "$hash" --arg p "$PATCH" --argjson r "$REV" \
+            '.chromium == $v and .revision == $r and .patch == $p and .commit == $c and (.installer|ascii_downcase) == $h' dist/native-preview.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            dist/Cirrio-Native-Preview.exe
+            dist/native-preview.json
+      - name: Publish only to Native Preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.discover.outputs.version }}
+          REV: ${{ needs.discover.outputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/core" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "native-$VERSION-r$REV" dist/Cirrio-Native-Preview.exe dist/native-preview.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Cirrio Native Preview r$REV · Chromium $VERSION" --notes "Preview only. Tested in Actions run $GITHUB_RUN_ID. Does not replace Core."
 
   propose:
     needs: [discover, build]

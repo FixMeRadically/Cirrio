@@ -6,7 +6,7 @@ for(const name of files){
   if(!fs.statSync(name).isFile())continue
   const text=fs.readFileSync(name,'utf8')
   if(/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/.test(text)) throw Error('Private key material: '+name)
-  if(!/^(src|scripts|engine\/native)\//.test(name))continue
+  if(!/^(src|scripts|engine\/(native|controller\/src))\//.test(name))continue
   const code=text.replace(/\r/g,'')
     .replace(/#\[cfg\(test\)\]\s*mod tests\s*\{[\s\S]*$/,'')
     .replace(/if cfg!\(feature = "vault-fixture"\) \{\s*"Cirrio · VaultFixture"\s*\}/g,'')
