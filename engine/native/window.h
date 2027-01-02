@@ -81,7 +81,7 @@ class Window final : public views::TextfieldController,
   void FinishRetiring(base::WeakPtr<content::WebContents> page);
   void DidFirstVisuallyNonEmptyPaint() override;
   void PrimaryPageChanged(content::Page& page) override;
-  bool awaiting_panel_ = false;
+  bool awaiting_commit_ = false;
   void Popup(bool list);
   void MenuAction(uint32_t command);
   void OpenMenu();
@@ -160,8 +160,8 @@ class Window final : public views::TextfieldController,
     std::unique_ptr<SiteIcon> icons;
     int style = -1;
     int folder = 0;
-    bool deferred_home = false;
-    std::string deferred_url;
+    bool deferred = false;
+    GURL restored_url = {};
   };
   base::ScopedNativeLibrary library_;
   bool (*dispatch_)(Message*) = nullptr;

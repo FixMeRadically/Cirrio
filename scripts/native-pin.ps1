@@ -12,7 +12,7 @@ function Read-CirrioPin([string]$Path) {
     foreach ($key in $expected.Keys) {
         if ($data.$key -isnot [string] -or $data.$key -cne $expected[$key]) { throw "Invalid $key" }
     }
-    if ($data.previewRevision -isnot [long] -or $data.previewRevision -lt 1 -or $data.previewRevision -gt 999999) {
+    if (($data.previewRevision -isnot [long] -and $data.previewRevision -isnot [int]) -or $data.previewRevision -lt 1 -or $data.previewRevision -gt 999999) {
         throw 'Invalid Preview revision'
     }
     if ($data.version -isnot [string] -or $data.version -cnotmatch '\A[0-9]+(\.[0-9]+){3}\z' -or

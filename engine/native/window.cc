@@ -695,9 +695,9 @@ void Window::RequestClose() {
   // Keep the tabs alive until Closing(). Occluded windows may not present.
   close_deadline_.Start(FROM_HERE, base::Milliseconds(750),
                         base::BindOnce(&Window::CommitClose, weak_.GetWeakPtr()));
-  // Selecting a deferred home tab can leave a WebUI commit in flight. Its
+  // Selecting a deferred tab can leave its first commit in flight. Its
   // renderer has no visible surface until PrimaryPageChanged attaches it.
-  if (!awaiting_panel_)
+  if (!awaiting_commit_)
     DrainForClose();
 }
 
@@ -863,19 +863,10 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
         return;
       if (msg.op == kOpen) {
         NewTab(target, msg.id);
-        if (target.IsAboutBlank())
+        if (!restoring_ && target.IsAboutBlank())
           field_->RequestFocus();
       } else {
-        if (restoring_) {
-          // A persisted website replaces the not-yet-loaded home placeholder.
-          auto tab = std::ranges::find_if(tabs_, [this](const Tab& t) {
-            return t.page.get() == active_;
-          });
-          if (tab != tabs_.end())
-            tab->deferred_home = false;
-        } else {
-          web_->RequestFocus();
-        }
+        web_->RequestFocus();
         if (!LeavePanel(target))
           active_->GetController().LoadURL(target, content::Referrer(),
                                            ui::PAGE_TRANSITION_TYPED, {});
@@ -1032,8 +1023,9 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   AttachTab(std::move(page), id);
   // Restored placeholders in collapsed groups may never be opened. Avoid
   // creating a WebUI renderer and compositor surfaces for each one on startup.
-  if (restoring_ && target == home_url_) {
-    tabs_.back().deferred_home = true;
+  if (restoring_) {
+    tabs_.back().deferred = true;
+    tabs_.back().restored_url = target;
   } else {
     item->GetController().LoadURL(target, content::Referrer(),
                                   ui::PAGE_TRANSITION_TYPED, {});
@@ -1078,7 +1070,8 @@ void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
   label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   tabs_.push_back({id, std::move(page), label, group, close, chip,
                    std::make_unique<SiteIcon>(item, label, this)});
-  RefreshTabFolders();
+  if (!restoring_)
+    RefreshTabFolders();
 }
 
 Page* Window::AdoptLink(Page* source, std::unique_ptr<Page> page,
@@ -1354,23 +1347,19 @@ void Window::Select(Page* page) {
   active_ = page;
   if (restoring_)
     return;
+  bool restoring_page = false;
   for (auto& tab : tabs_) {
     if (tab.page.get() != page)
       continue;
-    if (!tab.deferred_url.empty()) {
-      const GURL target(tab.deferred_url);
-      tab.deferred_url.clear();
-      if (target.is_valid() && target.SchemeIs("https"))
-        page->GetController().LoadURL(target, content::Referrer(),
-                                      ui::PAGE_TRANSITION_TYPED, {});
-      break;
-    }
-    if (tab.deferred_home) {
-      tab.deferred_home = false;
-      page->GetController().LoadURL(home_url_, content::Referrer(),
+    restoring_page = !tab.restored_url.is_empty();
+    if (tab.deferred) {
+      // Consume once, but preserve the address until the first commit.
+      tab.deferred = false;
+      const GURL target = tab.restored_url;
+      page->GetController().LoadURL(target, content::Referrer(),
                                     ui::PAGE_TRANSITION_TYPED, {});
-      break;
     }
+    break;
   }
   RefreshTabFolders();
   Observe(page);
@@ -1378,33 +1367,34 @@ void Window::Select(Page* page) {
   // Only the platform view may have changed while this tab was hidden.
   if (auto* view = page->GetRenderWidgetHostView())
     view->SetBackgroundColor(dark_ ? 0xff1b1b1c : 0xfffcfdff);
-  // Do not show the transient RenderWidgetHost. UpdateScreenRects can race
-  // with its teardown before the initial WebUI commit. CopyStateFrom can
-  // populate the last committed URL without creating a live document.
-  awaiting_panel_ = IsPanelURL(page->GetVisibleURL()) &&
-                    (page->GetLastCommittedURL().is_empty() ||
-                     page->GetController().GetPendingEntry());
-  web_->SetWebContents(awaiting_panel_ ? nullptr : page);
+  // The initial blank widget may disappear at the first commit, including
+  // on a TLS error. Attaching it would race UpdateScreenRects with teardown.
+  // Restored pages stay on the themed background until PrimaryPageChanged.
+  const bool initial = page->GetLastCommittedURL().is_empty();
+  const bool pending = page->GetController().GetPendingEntry() != nullptr;
+  awaiting_commit_ = (restoring_page && initial && pending) ||
+                     (IsPanelURL(page->GetVisibleURL()) && (initial || pending));
+  web_->SetWebContents(awaiting_commit_ ? nullptr : page);
 
   field_->SetText((page->GetVisibleURL() == home_url_ ||
                    page->GetVisibleURL().IsAboutBlank())
                       ? std::u16string()
                       : base::UTF8ToUTF16(page->GetVisibleURL().spec()));
-  if (!awaiting_panel_)
+  if (!awaiting_commit_)
     web_->RequestFocus();
   Sync();
 }
 
 void Window::PrimaryPageChanged(content::Page&) {
   if (!active_ || !web_ ||
-      (closing_ && (!awaiting_panel_ || !close_deadline_.IsRunning())))
+      (closing_ && (!awaiting_commit_ || !close_deadline_.IsRunning())))
     return;
   // A cross-process commit can replace the view after ApplyPageTheme.
   if (auto* view = active_->GetRenderWidgetHostView())
     view->SetBackgroundColor(dark_ ? 0xff1b1b1c : 0xfffcfdff);
-  if (!awaiting_panel_)
+  if (!awaiting_commit_)
     return;
-  awaiting_panel_ = false;
+  awaiting_commit_ = false;
   web_->SetWebContents(active_);
   if (closing_) {
     content::GetUIThreadTaskRunner({})->PostTask(
@@ -1419,7 +1409,7 @@ void Window::CloseTab() {
 }
 
 void Window::Sync() {
-  if (closing_ || !active_)
+  if (closing_ || restoring_ || !active_)
     return;
   auto* frame = active_->GetPrimaryMainFrame();
   if (prompt_ && (prompt_->GetVisible() || profile_row_->GetVisible()) &&
@@ -1440,12 +1430,13 @@ void Window::Sync() {
   }
   for (auto& t : tabs_) {
     std::u16string name = t.page->GetTitle().substr(0, 22);
-    if (!t.deferred_url.empty())
-      name = u"Восстановление…";
-    if (t.page->IsCrashed())
+    if (t.deferred)
+      name = t.restored_url == home_url_ ? u"Новая вкладка"
+          : base::UTF8ToUTF16(t.restored_url.host()).substr(0, 22);
+    else if (t.page->IsCrashed())
       name = u"Сбой вкладки · F5";
-    if (name.empty() || t.page->GetVisibleURL().IsAboutBlank())
-      name = t.deferred_home ? u"Новая вкладка" : u"Новая";
+    else if (name.empty() || t.page->GetVisibleURL().IsAboutBlank())
+      name = u"Новая";
     if (static_cast<size_t>(&t - tabs_.data()) < pins_)
       name = u"◆ " + name;
     if (t.label->GetText() != name)
@@ -1516,6 +1507,11 @@ void Window::NavigationStateChanged(Page* page, content::InvalidateTypes) {
       tabs_, [page](const auto& t) { return t.page.get() == page; });
   if (tab != tabs_.end()) {
     const auto& url = page->GetLastCommittedURL().spec();
+    if (!tab->restored_url.is_empty()) {
+      if (url.empty())
+        return;
+      tab->restored_url = GURL();
+    }
     auto& nav = page->GetController();
     Message msg{
         tab->id,
@@ -1838,7 +1834,9 @@ void Window::Popup(bool list) {
       info.Set("tab_folder", tabs_[i].folder);
     }
     groups.Append(tabs_[i].folder);
-    names.Append(base::UTF16ToUTF8(tabs_[i].page->GetTitle().substr(0, 55)));
+    names.Append(tabs_[i].deferred && tabs_[i].restored_url != home_url_
+                     ? std::string(tabs_[i].restored_url.host().substr(0, 55))
+                     : base::UTF16ToUTF8(tabs_[i].page->GetTitle().substr(0, 55)));
   }
   info.Set("tabs", std::move(names));
   info.Set("groups", std::move(groups));
@@ -2223,8 +2221,8 @@ void Window::SaveSession() {
   for (const auto& t : tabs_) {
     if (t.page.get() == active_)
       index = static_cast<int>(urls.size());
-    const GURL url = !t.deferred_url.empty() ? GURL(t.deferred_url)
-                                             : t.page->GetLastCommittedURL();
+    const auto& committed = t.page->GetLastCommittedURL();
+    const auto& url = committed.is_empty() ? t.restored_url : committed;
     urls.Append(url.SchemeIs("https") && url.spec().size() <= 8192 ? url.spec()
                                                                    : "");
   }
@@ -2247,40 +2245,34 @@ void Window::SaveSession() {
 }
 void Window::RestoreSession() {
   restoring_ = true;
-  Command(kInit);
   auto state = base::JSONReader::Read(ReadPanel(16, ""), base::JSON_PARSE_RFC);
-  if (state && state->is_dict()) {
-    auto* urls = state->GetDict().FindList("tabs");
-    if (urls && !urls->empty()) {
-      for (size_t i = 0; i < urls->size() && i < kMaxTabs; i++) {
-        if (i)
-          Command(kOpen);
-        const auto& row = (*urls)[i];
-        if (row.is_string() && !row.GetString().empty()) {
-          const GURL target(row.GetString());
-          if (target.is_valid() && target.SchemeIs("https") &&
-              target.spec().size() <= 8192)
-            tabs_.back().deferred_url = target.spec();
-        }
-      }
-      size_t count = state->GetDict().FindInt("pins").value_or(0);
-      for (size_t i = 0; i < count && i < tabs_.size(); i++)
-        Command(kPin, tabs_[i].id);
-      size_t index = state->GetDict().FindInt("active").value_or(0);
-      if (index < tabs_.size())
-        Pick(tabs_[index].id);
-      if (const auto* groups = state->GetDict().FindList("groups")) {
-        for (size_t i = pins_; i < tabs_.size() && i < groups->size(); ++i)
-          if ((*groups)[i].is_int() && (*groups)[i].GetInt() >= 0 &&
-              (*groups)[i].GetInt() <= static_cast<int>(kMaxTabs))
-            tabs_[i].folder = (*groups)[i].GetInt();
-        if (const auto* folded = state->GetDict().FindList("folded"))
-          for (const auto& f : *folded)
-            if (f.is_int() && f.GetInt() >= 1 &&
-                f.GetInt() <= static_cast<int>(kMaxTabs))
-              collapsed_.at(f.GetInt()) = true;
-        PackFolders();
-      }
+  auto* urls = state && state->is_dict() ? state->GetDict().FindList("tabs") : nullptr;
+  if (!urls || urls->empty()) {
+    Command(kInit);
+  } else {
+    // Seed the controller so reopening an unvisited tab retains its saved URL.
+    for (size_t i = 0; i < urls->size() && i < kMaxTabs; ++i) {
+      const auto& row = (*urls)[i];
+      Command(i ? kOpen : kInit, 0,
+              row.is_string() ? std::string_view(row.GetString()) : std::string_view());
+    }
+    size_t count = state->GetDict().FindInt("pins").value_or(0);
+    for (size_t i = 0; i < count && i < tabs_.size(); i++)
+      Command(kPin, tabs_[i].id);
+    size_t index = state->GetDict().FindInt("active").value_or(0);
+    if (index < tabs_.size())
+      Pick(tabs_[index].id);
+    if (const auto* groups = state->GetDict().FindList("groups")) {
+      for (size_t i = pins_; i < tabs_.size() && i < groups->size(); ++i)
+        if ((*groups)[i].is_int() && (*groups)[i].GetInt() >= 0 &&
+            (*groups)[i].GetInt() <= static_cast<int>(kMaxTabs))
+          tabs_[i].folder = (*groups)[i].GetInt();
+      if (const auto* folded = state->GetDict().FindList("folded"))
+        for (const auto& f : *folded)
+          if (f.is_int() && f.GetInt() >= 1 &&
+              f.GetInt() <= static_cast<int>(kMaxTabs))
+            collapsed_.at(f.GetInt()) = true;
+      PackFolders();
     }
   }
   restoring_ = false;

@@ -106,7 +106,10 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
         if state.is_some() {
             return None;
         }
-        *state = Some(Controller::new(Native::default(), blank()?).ok()?);
+        let initial = web(text)
+            .filter(|url| url.scheme() == "https" && allowed(url) && address::persistable(url))
+            .or_else(blank)?;
+        *state = Some(Controller::new(Native::default(), initial).ok()?);
     } else {
         let c = state.as_mut()?;
         let active = c.active();
@@ -248,6 +251,21 @@ mod tests {
         assert_eq!(snapshot.tabs[0].url.as_str(), "https://example.org/changed");
         assert!(snapshot.tabs[0].can_back);
         assert_eq!(snapshot.tabs[1].url.as_str(), "https://example.org/1");
+    }
+    #[test]
+    fn reopen_unvisited_restored_tab() {
+        let mut state = None;
+        dispatch(&mut state, &mut message(0, 0, "https://a.test/saved")).unwrap();
+        dispatch(&mut state, &mut message(OPEN, 0, "")).unwrap();
+        dispatch(&mut state, &mut message(CLOSE, 1, "")).unwrap();
+        let mut m = message(10, 0, "");
+        dispatch(&mut state, &mut m).unwrap();
+        assert_eq!(&m.text[..m.size as usize], b"https://a.test/saved");
+        for bad in ["http://a.test", "https://a.test/?token=secret", "file:///x"] {
+            let mut first = message(0, 0, bad);
+            dispatch(&mut None, &mut first).unwrap();
+            assert_eq!(&first.text[..first.size as usize], b"about:blank");
+        }
     }
     #[test]
     fn commits_and_reopen() {

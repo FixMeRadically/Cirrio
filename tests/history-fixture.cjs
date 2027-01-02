@@ -12,6 +12,7 @@ if (fs.existsSync(pfx)) {
     fs.writeFileSync(path.join(root, 'unexpected-request'), 'TLS accepted')
     res.end('unexpected')
   })
+  tls.on('connection', () => fs.appendFileSync(path.join(root, 'tls-connections'), '1'))
   tls.listen(0, '127.0.0.1', () =>
     fs.writeFileSync(path.join(root, 'tls-port'), String(tls.address().port)))
 }
@@ -43,9 +44,10 @@ const server = http.createServer((req, res) => {
     const count = fs.existsSync(countPath) ? Number(fs.readFileSync(countPath, 'utf8')) || 0 : 0
     fs.writeFileSync(countPath, String(count + 1))
     res.setHeader('Cache-Control', 'public, max-age=600')
+    res.setHeader('No-Vary-Search', 'params=("ignored")')
     res.setHeader('ETag', '"cirrio-cache-v1"')
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
-    return res.end('<title>Cirrio cache probe</title><body>persistent cache</body>')
+    return res.end('<title>Cirrio cache probe</title><body>cache-body-47fa1b76</body>')
   }
   if (url.pathname === '/blob-payload') {
     // Exceeds Chromium's 5 MiB streaming-blob memory threshold on Windows.

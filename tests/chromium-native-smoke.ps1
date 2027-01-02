@@ -204,17 +204,20 @@ function Wait-Page([string]$title, [string]$path) {
     "Active tab: $title"
 }
 function Start-PreviewSession {
+    if ($MeasureNavigation) { $startup = [Diagnostics.Stopwatch]::StartNew() }
     $script:proc = [Diagnostics.Process]::Start($start)
     $script:err = $proc.StandardError.ReadToEndAsync()
     Wait-Native { [CirrioTestWindow]::Find($proc.Id) -ne [IntPtr]::Zero } 'window'
+    if ($MeasureNavigation) { $windowMs = $startup.ElapsedMilliseconds }
     $script:hwnd = [CirrioTestWindow]::Find($proc.Id)
     if (![CirrioTestWindow]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x13)) { throw 'Cannot show test browser' }
     # Query the tree even during initial attachment. Once the document has
     # loaded, its own controls must become accessible through the same HWND.
     $script:ui = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
-    if (!$LazyRestoreOnly) {
-        Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'accessible home search'
+    Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'accessible home search'
+    if ($MeasureNavigation) {
+        Write-Host "Process launch to observed window=$windowMs ms, accessible search=$($startup.ElapsedMilliseconds) ms"
     }
     $script:address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
 }
@@ -255,7 +258,7 @@ try {
     if ($AuthnOnly -and (Split-Path -Leaf $Browser) -cne 'cirrio_authn_test.exe') {
         throw 'Virtual credentials require the dedicated test executable'
     }
-    if ($SecurityOnly -or $AuthnOnly) {
+    if ($SecurityOnly -or $AuthnOnly -or $LazyRestoreOnly) {
         $rsa = [Security.Cryptography.RSA]::Create(2048)
         $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
             'CN=localhost', $rsa, 'SHA256', [Security.Cryptography.RSASignaturePadding]::Pkcs1)
@@ -273,6 +276,7 @@ try {
         ('"' + $PSScriptRoot + '\history-fixture.cjs"'),('"' + $dir.FullName + '"'))
     Wait-Native { Test-Path "$dir\port" } 'loopback fixture'
     $origin = 'http://127.0.0.1:' + [int](Get-Content "$dir\port" -Raw)
+    if ($LazyRestoreOnly) { Wait-Native { Test-Path "$dir\tls-port" } 'TLS fixture' }
     $start = [Diagnostics.ProcessStartInfo]::new()
     if ($LatestOnly) {
         $release = Get-Content "$PSScriptRoot/../dist/native-preview.json" -Raw | ConvertFrom-Json
@@ -305,8 +309,10 @@ try {
     if ($LazyRestoreOnly) {
         $previewPath = "$dir\CirrioNative\Preview"
         $null = [IO.Directory]::CreateDirectory($previewPath)
-        [IO.File]::WriteAllText("$previewPath\tabs.json",
-            '{"tabs":["https://example.com/","https://www.iana.org/domains/example"],"active":0,"pins":0,"groups":[0,0],"folded":[]}')
+        $origin = 'https://127.0.0.1:' + [int](Get-Content "$dir\tls-port" -Raw)
+        $rows = @(1..8 | ForEach-Object { "$origin/restore-$_" }) + @('')
+        $session = @{tabs=$rows;active=8;pins=0} | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText("$previewPath\tabs.json",$session)
     }
     if ($RestoreFoldersOnly) {
         $previewPath = "$dir\CirrioNative\Preview"
@@ -344,17 +350,28 @@ try {
     }
     Start-PreviewSession
     if ($LazyRestoreOnly) {
-        Wait-Native {
-            ([uri]$address.Current.Value).Host -eq 'example.com' -and
-              (Get-Controls Button).Current.Name -ccontains 'Восстановление…'
-        } 'active tab and deferred background tab'
-        $deferred = (Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Восстановление…' } | Select-Object -First 1)
-        if (!$deferred) { throw 'Background tab was eagerly restored' }
-        $pattern = $deferred.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-        $pattern.Invoke()
-        Wait-Native { ([uri]$address.Current.Value).Host -eq 'www.iana.org' } 'lazy tab activation'
+        foreach ($attempt in 1..2) {
+            if ($attempt -gt 1) { Start-PreviewSession }
+            Wait-Native {
+                @((Get-Controls Button).Current.Name -ceq '127.0.0.1').Count -eq 8
+            } 'eight deferred tabs'
+            Start-Sleep -Milliseconds 1000
+            if (Test-Path "$dir\tls-connections") { throw 'Background TLS before selection' }
+            if ($attempt -eq 1) { Stop-PreviewSession }
+        }
+        Invoke-Control '127.0.0.1'
+        Wait-Page 'Ошибка TLS' restore-1
+        if (!(Test-Path "$dir\tls-connections")) { throw 'Selected tab did not connect' }
+        $count = [IO.File]::ReadAllText("$dir\tls-connections").Length
+        Invoke-Control 'Новая вкладка'
+        Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'home'
+        Invoke-Control 'Ошибка TLS'
+        Wait-Page 'Ошибка TLS' restore-1
+        Start-Sleep -Milliseconds 500
+        Wait-Page 'Ошибка TLS' restore-1
+        if ([IO.File]::ReadAllText("$dir\tls-connections").Length -ne $count) { throw 'Unexpected reload' }
         Stop-PreviewSession
-        'Lazy tab restore passed'
+        'Lazy restore passed: 8 sites, 2 launches, zero background connections, no repeat load'
         return
     }
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
@@ -369,7 +386,7 @@ try {
             throw 'Persistent HTTP cache was not initialized'
         }
         $keyBytes = [IO.File]::ReadAllBytes($keyPath)
-        if ($keyBytes.Length -lt 40 -or ([Text.Encoding]::ASCII.GetString($keyBytes) -eq ('x' * $keyBytes.Length))) {
+        if ($keyBytes.Length -lt 40 -or [Text.Encoding]::ASCII.GetString($keyBytes,0,3) -cne 'v10') {
             throw 'HTTP cache key is missing or looks unwrapped'
         }
         $first = if (Test-Path "$dir\cache-count") { [int](Get-Content "$dir\cache-count") } else { 0 }
@@ -382,7 +399,29 @@ try {
         $second = if (Test-Path "$dir\cache-count") { [int](Get-Content "$dir\cache-count") } else { 0 }
         if ($second -ne $first) { throw "Persistent cache missed: request count $first -> $second" }
         Stop-PreviewSession
-        'Encrypted persistent HTTP cache passed'
+        $files = @(Get-ChildItem -LiteralPath $cachePath -Recurse -File)
+        if (!$files.Count) { throw 'No cache files' }
+        foreach ($entry in $files) {
+            $contents = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($entry.FullName))
+            if ($contents -match 'cache-body-47fa1b76|cirrio-cache-v1|cache-probe') {
+                throw "Plaintext cache marker in $($entry.Name)"
+            }
+        }
+        $start.Arguments = '--private-session'
+        Start-PreviewSession
+        Open-Page cache-probe
+        Wait-Page 'Cirrio cache probe' cache-probe
+        Stop-PreviewSession
+        if ([int](Get-Content "$dir\cache-count") -ne 2) { throw 'Private session reused normal cache' }
+        $start.Arguments = ''
+        [IO.File]::WriteAllText($keyPath,'damaged')
+        Start-PreviewSession
+        Open-Page cache-probe
+        Wait-Page 'Cirrio cache probe' cache-probe
+        Stop-PreviewSession
+        if ([int](Get-Content "$dir\cache-count") -ne 3 -or
+            [IO.File]::ReadAllText($keyPath) -cne 'damaged') { throw 'Broken key was ignored or replaced' }
+        'Encrypted cache passed: restart hit, no plaintext markers, private isolation, damaged key refusal'
         return
     }
     if ($MeasureSearch) {
@@ -1035,7 +1074,7 @@ try {
             if ($marker.Name -match '^(request|paint)-(home|web)-[1-6]$') { $marker.Delete() }
         }
     }
-    foreach ($name in 'events','port','action','pending','cache-count','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request','tab-icon') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    foreach ($name in 'events','port','action','pending','cache-count','tls-connections','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request','tab-icon') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
     if ($LatestOnly -and $dir.Name -match '^cirrio-native-[0-9a-f-]{36}$') {
         foreach ($child in 'Programs','CirrioNative\Updates') {
