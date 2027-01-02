@@ -49,6 +49,7 @@ pub fn search(s: &str, engine: &str) -> Option<String> {
     let (url, key) = match engine {
         "Google" => ("https://www.google.com/search", "q"),
         "Яндекс" => ("https://ya.ru/search/", "text"),
+        "DuckDuckGo Lite" => ("https://html.duckduckgo.com/html/", "q"),
         _ => ("https://duckduckgo.com/", "q"),
     };
     let mut u = Url::parse(url).ok()?;

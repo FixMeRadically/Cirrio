@@ -87,6 +87,7 @@ class Window final : public views::TextfieldController,
   void OpenMenu();
   void TabList();
   int find_id_ = -1;
+  int tab_width_ = -1;
   void DidReceiveFindReply(int, int, const gfx::Rect&, int, bool) override;
   void FindNext();
   void FindPrevious();

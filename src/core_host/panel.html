@@ -72,7 +72,7 @@ input{flex:1;min-width:160px}
 
 <section class="sheet">
 <div class="row"><div><b id="search">Поисковая система</b><p>Для запросов в адресной строке</p></div>
-<select aria-labelledby="search"><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
+<select aria-labelledby="search"><option value="duck-lite">DuckDuckGo Lite · быстрее</option><option value="duck">DuckDuckGo</option><option value="google">Google</option><option value="yandex">Яндекс</option></select></div>
 <div class="row"><div><b>Восстанавливать вкладки</b><p>Если отключить, при запуске откроется новая вкладка.</p></div><button role="switch" aria-label="Восстанавливать вкладки" data-action="restore"></button></div>
 <div class="row"><div><b>Тёмная тема</b><p>Для окна, вкладок и внутренних страниц</p></div><button role="switch" aria-label="Тёмная тема" data-action="theme"></button></div>
 <div class="row"><div><b>Оформление</b><p>Темы, значки, приветствие, вкладки и меню</p></div><button id="visual">Настроить стиль</button></div>
@@ -236,7 +236,7 @@ window.syncCirrio=data=>{
             items=data.items
             render()
         }else{
-            $('select').value={DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
+            $('select').value={'DuckDuckGo Lite':'duck-lite',DuckDuckGo:'duck',Google:'google','Яндекс':'yandex'}[s.search_engine]
             document.querySelectorAll('[data-setting]')[0].value='columns'+data.settings.tile_columns
             document.querySelectorAll('[data-setting]')[1].value='corner-'+data.settings.corner_style
             $('#accent').value='accent'+s.menu_accent

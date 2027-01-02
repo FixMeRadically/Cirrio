@@ -27,10 +27,15 @@ const server = http.createServer((req, res) => {
     res.setHeader('Content-Type','text/html')
     return res.end(`<title>${id}</title><body>Cirrio ${id}<script>
       const start=Math.round(performance.now())
-      requestAnimationFrame(()=>{
+      const frames=new Promise(resolve=>requestAnimationFrame(()=>{
         const raf=Math.round(performance.now())
-        requestAnimationFrame(()=>fetch('/paint/${id}?ms='+[start,raf,Math.round(performance.now())]))
-      })
+        requestAnimationFrame(()=>resolve([start,raf,Math.round(performance.now())]))
+      }))
+      const paint=new Promise(resolve=>new PerformanceObserver(list=>{
+        const fcp=list.getEntries().find(e=>e.name==='first-contentful-paint')
+        if(fcp) resolve(Math.round(fcp.startTime))
+      }).observe({type:'paint',buffered:true}))
+      Promise.all([frames,paint]).then(([times,fcp])=>fetch('/paint/${id}?ms='+[...times,fcp]))
     </script>`)
   }
   if (url.pathname === '/blob-payload') {

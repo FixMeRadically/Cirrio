@@ -150,7 +150,8 @@ impl Settings {
             search_engine: match v["search_engine"].as_str() {
                 Some("Google") => "Google",
                 Some("Яндекс") => "Яндекс",
-                _ => "DuckDuckGo",
+                Some("DuckDuckGo Lite") => "DuckDuckGo Lite",
+                _ => "DuckDuckGo Lite",
             },
             dark_mode: v["dark_mode"].as_bool().unwrap_or(false),
             restore: v["restore"].as_bool().unwrap_or(true),
@@ -210,6 +211,7 @@ impl Settings {
         let mut next = self.clone();
         match action {
             "duck" => next.search_engine = "DuckDuckGo",
+            "duck-lite" => next.search_engine = "DuckDuckGo Lite",
             "google" => next.search_engine = "Google",
             "yandex" => next.search_engine = "Яндекс",
             "theme" => next.dark_mode = !self.dark_mode,

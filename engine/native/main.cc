@@ -20,6 +20,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_main_parts.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/spare_render_process_host_manager.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/download_item_utils.h"
@@ -331,7 +332,13 @@ class Parts final : public content::BrowserMainParts {
         context_.get(), context_->access(),
         base::BindRepeating(&Parts::Quit, base::Unretained(this)));
     context_->downloads.window = window_.get();
-    return window_->Start() ? 0 : 1;
+    if (!window_->Start())
+      return 1;
+    // Keep a second sandboxed renderer warm while the initial Cirrio page is
+    // becoming interactive. The first typed site navigation can then avoid
+    // paying renderer startup on its critical path.
+    content::SpareRenderProcessHostManager::Get().WarmupSpare(context_.get());
+    return 0;
   }
   void WillRunMainMessageLoop(std::unique_ptr<base::RunLoop>& loop) override {
     quit_ = loop->QuitWhenIdleClosure();

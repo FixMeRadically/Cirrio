@@ -154,7 +154,7 @@ pub fn engine() -> &'static str {
     SESSION.with_borrow(|slot| {
         slot.as_ref()
             .map(|s| s.profile.settings.search_engine)
-            .unwrap_or("DuckDuckGo")
+            .unwrap_or("DuckDuckGo Lite")
     })
 }
 pub fn record(url: &url::Url) {
@@ -242,6 +242,7 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
                         | "motion"
                         | "compact_menu"
                         | "duck"
+                        | "duck-lite"
                         | "google"
                         | "yandex"
                         | "columns4"

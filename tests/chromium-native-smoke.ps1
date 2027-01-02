@@ -5,6 +5,8 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$LifecycleOnly,
       [switch]$FrameOnly,
       [switch]$MeasureNavigation,
+      [switch]$MeasureSearch,
+      [switch]$HtmlSearch,
       [ValidateRange(0,5000)][int]$SettleBeforeNavigationMs = 0,
       [switch]$FoldersOnly,
       [switch]$AllowPointerInput,
@@ -316,6 +318,40 @@ try {
     }
     Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($MeasureSearch) {
+        # Public, synthetic queries only. A title alone does not mean that
+        # results are usable, especially with a JS-rendered search provider.
+        foreach ($query in 'rust programming language','mozilla firefox browser','python programming language') {
+            Wait-Native { (Get-Controls Button).Current.Name -contains 'YouTube' } 'ready home'
+            $go = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Перейти' } | Select-Object -First 1
+            $invoke = $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $searchHost = if ($HtmlSearch) { 'html.duckduckgo.com' } else { 'duckduckgo.com' }
+            if ($HtmlSearch) {
+                $address.SetValue("https://html.duckduckgo.com/html/?q=" + [uri]::EscapeDataString($query))
+            } else { $address.SetValue($query) }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $invoke.Invoke()
+            $titleMs = $null
+            do {
+                Start-Sleep -Milliseconds 40
+                if ($proc.HasExited) { throw 'Browser exited during search' }
+                if ($null -eq $titleMs) {
+                    $title = (Get-Controls Button).Current.Name | Where-Object { $_ -like "●  $($query.Substring(0,8))*" }
+                    if ($title) { $titleMs = $sw.ElapsedMilliseconds }
+                }
+                $links = (Get-Controls Hyperlink).Current.Name
+                $result = $links -match '(rust-lang\.org|mozilla\.org|python\.org|Rust Programming Language|Download Firefox|Welcome to Python)'
+            } until ($result -or $sw.ElapsedMilliseconds -gt 8000)
+            if (([uri]$address.Current.Value).Host -ne $searchHost -or !$result) {
+                "Visible links: $($links | Select-Object -First 5)"
+                throw "No matching search result for $query (title at $titleMs ms)"
+            }
+            "Search $query title=$titleMs ms result=$($sw.ElapsedMilliseconds) ms"
+            Invoke-Control 'Главная'
+        }
+        Stop-PreviewSession
+        return
+    }
     if ($MeasureNavigation) {
         # No fixed sleeps in the timed interval. Use a unique document title
         # and a loopback response after first paint, independent of public DNS.
@@ -338,7 +374,7 @@ try {
                         Start-Sleep -Milliseconds 5
                     }
                     "$kind $i $phase $($sw.ElapsedMilliseconds) ms"
-                    if ($phase -eq 'paint') { "script, rAF1, rAF2 (ms): $([IO.File]::ReadAllText($marker))" }
+                    if ($phase -eq 'paint') { "script, rAF1, rAF2, FCP (ms): $([IO.File]::ReadAllText($marker))" }
                 }
             }
             Invoke-Control 'Главная'

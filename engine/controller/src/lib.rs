@@ -230,6 +230,26 @@ mod tests {
         m
     }
     #[test]
+    fn navigation_events_with_many_tabs() {
+        let mut state = None;
+        dispatch(&mut state, &mut message(0, 0, "")).unwrap();
+        for i in 1..LIMIT {
+            dispatch(&mut state, &mut message(OPEN, 0, &format!("https://example.org/{i}"))).unwrap();
+        }
+        let mut event = message(11, 1, "https://example.org/changed");
+        let start = std::time::Instant::now();
+        for i in 0..10_000 {
+            event.flags = 1 | (i % 2) << 1;
+            dispatch(&mut state, &mut event).unwrap();
+        }
+        eprintln!("10000 background tab events: {:?}", start.elapsed());
+        let snapshot = state.unwrap().snapshot();
+        assert_eq!(snapshot.active.key(), LIMIT as u64);
+        assert_eq!(snapshot.tabs[0].url.as_str(), "https://example.org/changed");
+        assert!(snapshot.tabs[0].can_back);
+        assert_eq!(snapshot.tabs[1].url.as_str(), "https://example.org/1");
+    }
+    #[test]
     fn commits_and_reopen() {
         let mut state = None;
         for mut m in [
@@ -294,14 +314,21 @@ mod tests {
         dispatch(&mut state, &mut query).unwrap();
         assert_eq!(
             &query.text[..query.size as usize],
-            b"https://duckduckgo.com/?q=rust+language"
+            b"https://html.duckduckgo.com/html/?q=rust+language"
+        );
+        assert_eq!(
+            cirrio::address("rust language", "DuckDuckGo Lite").as_deref(),
+            Some("https://html.duckduckgo.com/html/?q=rust+language")
         );
         query.size = u32::MAX;
         assert!(dispatch(&mut state, &mut query).is_none());
         let mut other = message(OPEN, 0, "rust language");
         dispatch(&mut state, &mut other).unwrap();
         assert_eq!(other.op, OPEN);
-        assert_eq!(&other.text[..other.size as usize], b"https://duckduckgo.com/?q=rust+language");
+        assert_eq!(
+            &other.text[..other.size as usize],
+            b"https://html.duckduckgo.com/html/?q=rust+language"
+        );
         for _ in 2..LIMIT {
             dispatch(&mut state, &mut message(OPEN, 0, "")).unwrap();
         }

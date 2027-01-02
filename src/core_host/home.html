@@ -167,6 +167,13 @@ $('#edit').onsubmit=e=>{
  }catch{$('#url').setCustomValidity('Укажи название и адрес HTTP или HTTPS');$('#url').reportValidity()}
 }
 $('#search').onsubmit=e=>{e.preventDefault();send('visit:'+$('#search input').value)}
+let warmedSearchHost=''
+$('#search input').oninput=()=>{
+ const host={'DuckDuckGo Lite':'html.duckduckgo.com',DuckDuckGo:'duckduckgo.com',Google:'www.google.com','Яндекс':'ya.ru'}[$('#provider').textContent]
+ if($('#search input').value.trim().length<2||!host||host===warmedSearchHost)return
+ const link=document.createElement('link');link.rel='preconnect';link.href='https://'+host
+ document.head.append(link);warmedSearchHost=host
+}
 document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>send(b.dataset.action))
 function tile(link,i){
  const b=node('button',''),icon=node('i','')
