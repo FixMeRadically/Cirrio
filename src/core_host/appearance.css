@@ -182,8 +182,8 @@ html body #themes button{display:grid;gap:6px;font-size:11px;justify-content:str
 #visualForm :is(select,input:not([type=checkbox])){width:100%;min-width:0;padding:9px 10px;background:var(--button);color:var(--ink);font:14px "Segoe UI",sans-serif;border:1px solid var(--edge);border-radius:12px;margin:0}
 #visualForm option{background:var(--sheet)}
 #personal label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px;margin-top:12px}
-#salute{pointer-events:none;position:fixed;inset:0;display:grid;place-items:center;z-index:6;background:var(--glass);backdrop-filter:blur(32px);font:500 clamp(26px,4vw,62px) "Segoe UI",sans-serif;letter-spacing:-.04em;text-align:center;padding:8vw;overflow-wrap:anywhere;animation:welcome 1.15s var(--ease) both}
-@keyframes welcome{from{letter-spacing:.01em;color:transparent}25%,62%{opacity:1;color:var(--ink)}to{opacity:0;transform:scale(1.035)}}
+#salute{pointer-events:none;position:fixed;inset:0;display:grid;place-items:center;z-index:6;background:linear-gradient(140deg,var(--glass),transparent),color-mix(in srgb,var(--sheet) 95%,transparent);font:500 clamp(26px,4vw,62px) "Segoe UI",sans-serif;letter-spacing:-.04em;text-align:center;padding:8vw;overflow-wrap:anywhere;animation:welcome .65s var(--ease) both}
+@keyframes welcome{from{transform:scale(.99)}45%{opacity:1}to{opacity:0;transform:scale(1.025)}}
 #personal input[type=checkbox]{width:17px;height:17px;flex:none;min-width:0;margin:0;accent-color:var(--accent)}
 #visualForm footer{border-top:1px solid var(--edge)}
 @media(min-width:1050px){body:not(.editing):has(#appearance[open]) main{width:min(760px,calc(100vw - 480px));margin-left:max(20px,calc((100vw - 1200px)/2))}}

@@ -4,6 +4,8 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$DiskBlobOnly,
       [switch]$LifecycleOnly,
       [switch]$FrameOnly,
+      [switch]$MeasureNavigation,
+      [ValidateRange(0,5000)][int]$SettleBeforeNavigationMs = 0,
       [switch]$FoldersOnly,
       [switch]$AllowPointerInput,
       [switch]$CaptureFolderStrip,
@@ -314,6 +316,36 @@ try {
     }
     Start-PreviewSession
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($MeasureNavigation) {
+        # No fixed sleeps in the timed interval. Use a unique document title
+        # and a loopback response after first paint, independent of public DNS.
+        foreach ($i in 1..6) {
+            Wait-Native { (Get-Controls Button).Current.Name -contains 'YouTube' } 'ready home'
+            if ($i -eq 1 -and $SettleBeforeNavigationMs) {
+                Start-Sleep -Milliseconds $SettleBeforeNavigationMs
+            }
+            foreach ($kind in 'home','web') {
+                $go = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Перейти' } | Select-Object -First 1
+                $invoke = $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                $id = "$kind-$i"
+                $address.SetValue("$origin/measure/$id")
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                $invoke.Invoke()
+                foreach ($phase in 'request','paint') {
+                    $marker = Join-Path $dir.FullName "$phase-$id"
+                    while (![IO.File]::Exists($marker)) {
+                        if ($sw.ElapsedMilliseconds -gt 10000) {throw "Navigation timeout $marker"}
+                        Start-Sleep -Milliseconds 5
+                    }
+                    "$kind $i $phase $($sw.ElapsedMilliseconds) ms"
+                    if ($phase -eq 'paint') { "script, rAF1, rAF2 (ms): $([IO.File]::ReadAllText($marker))" }
+                }
+            }
+            Invoke-Control 'Главная'
+        }
+        Stop-PreviewSession
+        return
+    }
     if ($RestoreFoldersOnly) {
         if ($MultipleFolders) {
             Wait-Native { (Get-Controls Button).Current.Name -ccontains 'Развернуть папку · 3' } 'second folder'
@@ -438,16 +470,17 @@ try {
             $go = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Перейти' } | Select-Object -First 1
             $action = $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
             $address.SetValue($site)
+            $navigationTimer = [Diagnostics.Stopwatch]::StartNew()
             $action.Invoke()
             $limit = [datetime]::UtcNow.AddSeconds(22)
             $hostName = ([uri]$site).Host
             do {
-                Start-Sleep -Milliseconds 350
+                Start-Sleep -Milliseconds 80
                 if ($proc.HasExited) { throw "Browser exited at $hostName" }
                 $title = (Get-Controls Button).Current.Name | Where-Object { $_ -match '^●  ' } | Select-Object -First 1
                 $loaded = ([uri]$address.Current.Value).Host -eq $hostName -and $title -cmatch '^●  (Example Domain|GitHub|Wikipedia|YouTube|MDN|Mozilla|Ошибка|Сбой)'
             } until ($loaded -or [datetime]::UtcNow -gt $limit)
-            "$(Get-Date -Format HHmmss.fff) $hostName $title"
+            "$hostName $title (title observed after $($navigationTimer.ElapsedMilliseconds) ms)"
             if (!$loaded -or $title -match 'Ошибка|Сбой') { $bad += $hostName }
             Invoke-Control 'Главная'
             Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' -and (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'return to home'
@@ -501,6 +534,21 @@ try {
         Wait-Native { [CirrioTestWindow]::IsZoomed($hwnd) } 'maximize'
         Save-Strip maximized
         Assert-FrameHitTests
+        $initial = (Get-Controls Button | Where-Object { $_.Current.Name -ceq '●  Новая вкладка' }).Current.BoundingRectangle
+        # A background home tab has the same accessible name as the plus
+        # button. Keep the actual toolbar element captured before opening any.
+        $plusButton = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Новая вкладка' } | Select-Object -First 1
+        $plusAction = $plusButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        foreach ($n in 1..3) {
+            $plusAction.Invoke()
+            Wait-Native { @((Get-Controls Button) | Where-Object { $_.Current.Name -ceq 'Закрыть фоновую вкладку' }).Count -eq $n } "open tab $($n+1)"
+        }
+        Wait-Native { @((Get-Controls Button) | Where-Object { $_.Current.Name -ceq 'Закрыть фоновую вкладку' }).Count -eq 3 } 'four tabs'
+        $fourth = (Get-Controls Button | Where-Object { $_.Current.Name -ceq '●  Новая вкладка' }).Current.BoundingRectangle
+        if ($fourth.IsEmpty -or $fourth.Width -gt $initial.Width+2) { throw 'Four tabs expanded past the preferred width' }
+        "Maximized tab label widths: $($initial.Width) / $($fourth.Width)"
+        Save-Strip four
+        foreach ($n in 1..3) { Invoke-Control 'Закрыть' }
         Invoke-Control 'Развернуть или восстановить'
         Wait-Native { ![CirrioTestWindow]::IsZoomed($hwnd) } 'restore'
         Open-Page one
@@ -696,6 +744,16 @@ try {
         Invoke-Control 'Готово'
         Wait-Native { (Read-FixtureSettings).board.Count -eq 0 } 'default grid'
         'Appearance and grid passed'
+        Invoke-Control 'Настройки'
+        foreach ($entry in @{'Очень мелкие'=44;'Мелкие'=56;'Средние'=68;'Крупные'=84;'Очень крупные'=100}.GetEnumerator() | Sort-Object Value) {
+            Invoke-Control $entry.Key
+            Wait-Native { (Read-FixtureSettings).tile_size -eq $entry.Value } "persist $($entry.Key)"
+        }
+        Invoke-Control 'Средние'
+        Wait-Native { (Read-FixtureSettings).tile_size -eq 68 } 'restore normal tile size'
+        Invoke-Control 'Главная'
+        Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'home after resizing'
+        'All five tile sizes saved'
         # Navigate again as soon as the panel commits, including while its
         # entrance animation is running. GPU diagnostics are checked on exit.
         for ($round=0; $round -lt 3; $round++) {
@@ -839,7 +897,10 @@ try {
     Invoke-Control 'Закрыть окно'
     if (!$proc.WaitForExit(6000) -or $proc.ExitCode) { throw "Failed to close browser window: $($proc.ExitCode)" }
     foreach ($child in $tracked) {
-        if (!$child.WaitForExit(4000)) { throw "Child still running after close: $($child.Id)" }
+        # Chromium can finish browser teardown before the last renderer's
+        # process handle is signalled. Keep the assertion strict, but allow
+        # the normal shutdown drain to complete on a loaded video profile.
+        if (!$child.WaitForExit(12000)) { throw "Child still running after close: $($child.Id)" }
     }
     if (!$err.Wait(3000)) {throw 'Native diagnostics pipe still open'}
     Assert-NativeDiagnostics
@@ -864,6 +925,11 @@ try {
     }
     if ($err -and $err.Wait(1500)) { $err.Result -split "\n" | Select-Object -First 6 | Write-Host }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
+    if ($MeasureNavigation) {
+        foreach ($marker in $dir.GetFiles()) {
+            if ($marker.Name -match '^(request|paint)-(home|web)-[1-6]$') { $marker.Delete() }
+        }
+    }
     foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request','tab-icon') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
     if ($LatestOnly -and $dir.Name -match '^cirrio-native-[0-9a-f-]{36}$') {

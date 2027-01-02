@@ -173,7 +173,7 @@ class Window final : public views::TextfieldController,
   base::RepeatingClosure close_;
   views::WidgetDelegate delegate_;
   std::unique_ptr<views::Widget> widget_;
-  raw_ptr<views::BoxLayoutView> strip_ = nullptr;
+  raw_ptr<views::View> strip_ = nullptr;
   raw_ptr<views::Textfield> field_ = nullptr;
   raw_ptr<views::LabelButton> back_ = nullptr;
   raw_ptr<views::LabelButton> forward_ = nullptr;

@@ -247,9 +247,6 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
                         | "columns4"
                         | "columns6"
                         | "columns8"
-                        | "size52"
-                        | "size68"
-                        | "size84"
                         | "corner-round"
                         | "corner-square"
                         | "corner-soft"
@@ -267,7 +264,8 @@ fn state(session: &mut Session, page: usize, action: &str) -> Option<String> {
                         | "shape0"
                         | "shape1"
                         | "shape2"
-                ) || (!private_window()
+                ) || crate::preferences::tile_size_action(action).is_some()
+                    || (!private_window()
                     && (matches!(action, "update-threats" | "forget-all-logins")
                         || action.starts_with("forget-login:")))
             }
@@ -596,6 +594,26 @@ mod tests {
                 assert!(html.contains("brand-github.com") && script.contains("syncBoard"))
             }
         }
+    }
+    #[test]
+    fn all_tile_sizes_roundtrip_from_settings_to_home() {
+        let root = std::env::temp_dir().join(format!("cirrio-size-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut session = open(&root).unwrap();
+        for size in [44, 56, 68, 84, 100] {
+            let action = format!("size{size}");
+            let raw = state(&mut session, 3, &action).expect(&action);
+            assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["settings"]["tile_size"], size);
+            drop(session);
+            session = open(&root).unwrap();
+            let home = state(&mut session, 0, "sync").unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&home).unwrap()["size"], size);
+        }
+        for invalid in ["size52", "size0", "size044", "size255", "size44x"] {
+            assert!(state(&mut session, 3, invalid).is_none());
+        }
+        drop(session);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn page_scope_persistence_and_corruption() {

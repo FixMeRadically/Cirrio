@@ -1,5 +1,12 @@
 .tile,.block{grid-template-columns:minmax(0,1fr)}
 .tile i{width:min(94%,var(--size,68px));min-width:0;max-height:none;align-self:start}
+/* Keep the search bar in place while making room for the largest tiles. */
+html[data-columns="8"] #landing #tiles{
+  width:min(92vw,max(100%,calc(var(--size,68px) * 8.6 + 36px)));
+  margin-inline:50% 0;
+  transform:translateX(-50%);
+}
+body:has(#appearance[open]) #landing #tiles{max-width:100%}
 .tile svg{width:48%;height:48%}
 [data-tint=mono] .tile svg{filter:grayscale(1)}
 [data-tint=mint] .tile i{background:#b3f2ddab;color:#13352a}

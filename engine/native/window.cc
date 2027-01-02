@@ -26,6 +26,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_controller.h"
@@ -57,6 +58,8 @@
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout_view.h"
+#include "ui/views/layout/flex_layout.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/win/hwnd_util.h"
 
@@ -206,6 +209,10 @@ class SiteIcon final : public content::WebContentsObserver {
         web_contents()->GetLastCommittedURL().SchemeIs("chrome") ? Mark(18) : ui::ImageModel());
     Update();
   }
+  void DidFinishNavigation(content::NavigationHandle* handle) override {
+    if (handle && handle->IsInPrimaryMainFrame())
+      Update();
+  }
   void DidUpdateFaviconURL(content::RenderFrameHost* frame,
       const std::vector<blink::mojom::FaviconURLPtr>&,
       blink::mojom::FaviconUpdateReason) override {
@@ -255,9 +262,13 @@ class TabButton final : public views::MdTextButton {
   METADATA_HEADER(TabButton, views::MdTextButton)
  public:
   using Drag = base::RepeatingCallback<void(gfx::Point, bool)>;
-  TabButton(PressedCallback pick, Drag drag)
-      : MdTextButton(std::move(pick), u"Новая"), drag_(std::move(drag)) {}
+  TabButton(PressedCallback pick, Drag drag, base::RepeatingClosure close)
+      : MdTextButton(std::move(pick), u"Новая"), drag_(std::move(drag)),
+        close_(std::move(close)) {}
   bool OnMousePressed(const ui::MouseEvent& event) override {
+    middle_ = event.IsOnlyMiddleMouseButton();
+    if (middle_)
+      return true;
     armed_ = event.IsOnlyLeftMouseButton();
     start_ = event.location();
     return MdTextButton::OnMousePressed(event);
@@ -271,6 +282,12 @@ class TabButton final : public views::MdTextButton {
     return MdTextButton::OnMouseDragged(event);
   }
   void OnMouseReleased(const ui::MouseEvent& event) override {
+    if (middle_) {
+      middle_ = false;
+      if (event.IsMiddleMouseButton() && HitTestPoint(event.location()))
+        content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, close_);
+      return;
+    }
     armed_ = false;
     if (!dragging_) {
       MdTextButton::OnMouseReleased(event);
@@ -281,6 +298,7 @@ class TabButton final : public views::MdTextButton {
     drag_.Run(ConvertPointToScreen(this, event.location()), true);
   }
   void OnMouseCaptureLost() override {
+    middle_ = false;
     armed_ = false;
     if (dragging_) {
       dragging_ = false;
@@ -290,6 +308,8 @@ class TabButton final : public views::MdTextButton {
   }
  private:
   Drag drag_;
+  base::RepeatingClosure close_;
+  bool middle_ = false;
   gfx::Point start_;
   bool armed_ = false;
   bool dragging_ = false;
@@ -488,7 +508,7 @@ Window::Window(content::BrowserContext* context,
     Polish(button);
     return button;
   };
-  auto tool = [](views::BoxLayoutView* row, std::u16string_view name,
+  auto tool = [](views::View* row, std::u16string_view name,
                  std::u16string_view glyph, base::RepeatingClosure callback) {
     return row->AddChildView(
         std::make_unique<Tool>(std::move(callback), name, glyph));
@@ -506,9 +526,10 @@ Window::Window(content::BrowserContext* context,
   brand->SetImageLabelSpacing(6);
   brand->SetMinSize(gfx::Size(private_ ? 118 : 100, 38));
   brand->SetMaxSize(gfx::Size(private_ ? 118 : 100, 38));
-  strip_ = tab_row_->AddChildView(std::make_unique<views::BoxLayoutView>());
+  strip_ = tab_row_->AddChildView(std::make_unique<views::View>());
   strip_->SetID(kTabStripId);
-  strip_->SetBetweenChildSpacing(6);
+  strip_->SetLayoutManager(std::make_unique<views::FlexLayout>())
+      ->SetCrossAxisAlignment(views::LayoutAlignment::kCenter);
   tab_row_->SetFlexForView(strip_, 1);
   plus_ = tool(strip_, u"Новая вкладка", u"\ue710", bind(&Window::NewBlank));
   list_button_ =
@@ -615,16 +636,19 @@ Window::Window(content::BrowserContext* context,
   for (auto key :
        {ui::VKEY_T,   ui::VKEY_W,        ui::VKEY_R,        ui::VKEY_L,
         ui::VKEY_TAB, ui::VKEY_F,        ui::VKEY_D,        ui::VKEY_H,
+        ui::VKEY_PRIOR, ui::VKEY_NEXT,   ui::VKEY_E,
         ui::VKEY_J,   ui::VKEY_M,        ui::VKEY_OEM_PLUS, ui::VKEY_OEM_MINUS,
         ui::VKEY_ADD, ui::VKEY_SUBTRACT, ui::VKEY_0,        ui::VKEY_1,
         ui::VKEY_2,   ui::VKEY_3,        ui::VKEY_4,        ui::VKEY_5,
         ui::VKEY_6,   ui::VKEY_7,        ui::VKEY_8,        ui::VKEY_9})
     focus->RegisterAccelerator(ui::Accelerator(key, ui::EF_CONTROL_DOWN),
                                ui::AcceleratorManager::kHighPriority, this);
-  for (auto key : {ui::VKEY_LEFT, ui::VKEY_RIGHT, ui::VKEY_C, ui::VKEY_F})
+  for (auto key : {ui::VKEY_LEFT, ui::VKEY_RIGHT, ui::VKEY_C, ui::VKEY_F, ui::VKEY_HOME})
     focus->RegisterAccelerator(ui::Accelerator(key, ui::EF_ALT_DOWN),
                                ui::AcceleratorManager::kHighPriority, this);
-  for (auto key : {ui::VKEY_F5, ui::VKEY_F6, ui::VKEY_ESCAPE})
+  focus->RegisterAccelerator(ui::Accelerator(ui::VKEY_F3, ui::EF_SHIFT_DOWN),
+                             ui::AcceleratorManager::kHighPriority, this);
+  for (auto key : {ui::VKEY_F3, ui::VKEY_F5, ui::VKEY_F6, ui::VKEY_ESCAPE})
     focus->RegisterAccelerator(ui::Accelerator(key, ui::EF_NONE),
                                ui::AcceleratorManager::kNormalPriority, this);
   if (inactive)
@@ -772,7 +796,8 @@ void Window::Command(uint32_t op, uint64_t id, std::string_view text) {
     return;
   // Keep one usable tab at all times. Closing the final tab returns to the
   // Cirrio home page instead of destroying the browser window.
-  if (op == kClose && tabs_.size() == 1 && active_) {
+  if (op == kClose && tabs_.size() == 1 && active_ &&
+      (!id || tabs_.front().id == id)) {
     if (active_->GetVisibleURL() != home_url_ ||
         active_->GetLastCommittedURL() != home_url_) {
       ShowPage(0);
@@ -1010,6 +1035,10 @@ void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
   auto* item = page.get();
   auto* group = strip_->AddChildViewAt(std::make_unique<views::BoxLayoutView>(),
                                        tabs_.size());
+  group->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(0, 0, 0, 6));
+  group->SetProperty(views::kFlexBehaviorKey,
+      views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
+                               views::MaximumFlexSizeRule::kPreferred));
   group->SetPreferredSize(gfx::Size(206, 38));
   group->SetInsideBorderInsets(gfx::Insets::VH(2, 4));
   group->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
@@ -1022,7 +1051,9 @@ void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
   chip->SetVisible(false);
   auto* label = group->AddChildView(std::make_unique<TabButton>(
       base::BindRepeating(&Window::Pick, base::Unretained(this), id),
-      base::BindRepeating(&Window::DragTab, weak_.GetWeakPtr(), id)));
+      base::BindRepeating(&Window::DragTab, weak_.GetWeakPtr(), id),
+      base::BindRepeating(&Window::Command, weak_.GetWeakPtr(), kClose, id,
+                          std::string_view())));
   label->SetCustomPadding(gfx::Insets::VH(4, 9));
   label->SetMinSize(gfx::Size(12, 34));
   group->SetFlexForView(label, 1);
@@ -1206,15 +1237,31 @@ void Window::PageAction(content::WebUI* ui, const base::ListValue& args) {
   if (repaint)
     ToggleTheme(night);
   if (repaint || (index == 3 && action != "sync") || action.starts_with("board:")) {
+    // Refresh matching, already committed WebUI documents while they are
+    // hidden. Waiting until visibilitychange would expose an empty frame and
+    // restart the entrance animations. Serialize each panel at most once.
+    std::array<std::string, kPages.size()> snapshots;
     for (const auto& tab : tabs_) {
       auto* page = tab.page.get();
       if (page == active_ || page->IsLoading() ||
           !IsPanelURL(page->GetLastCommittedURL()))
         continue;
       auto* panel = page->GetWebUI();
-      if (panel && panel->GetRenderFrameHost() == page->GetPrimaryMainFrame() &&
-          panel->CanCallJavascript())
-        panel->CallJavascriptFunctionUnsafe("invalidateCirrio");
+      if (!panel || panel->GetRenderFrameHost() != page->GetPrimaryMainFrame() ||
+          !panel->CanCallJavascript())
+        continue;
+      for (size_t i = 0; i < kPages.size(); ++i) {
+        if (page->GetLastCommittedURL() != Internal(i))
+          continue;
+        auto& snapshot = snapshots.at(i);
+        if (snapshot.empty())
+          snapshot = ReadPanel(10 + i, "sync");
+        if (snapshot.empty())
+          panel->CallJavascriptFunctionUnsafe("invalidateCirrio");
+        else
+          panel->CallJavascriptFunctionUnsafe("receiveCirrio", base::ValueView(snapshot));
+        break;
+      }
     }
   }
   ui->CallJavascriptFunctionUnsafe("receiveCirrio", base::ValueView(json));
@@ -1272,6 +1319,8 @@ void Window::ToggleTheme(bool night) {
 void Window::ApplyPageTheme(content::WebContents* page) {
   if (!page)
     return;
+  if (auto* view = page->GetRenderWidgetHostView())
+    view->SetBackgroundColor(dark_ ? 0xff1b1b1c : 0xfffcfdff);
   auto prefs = page->GetOrCreateWebPreferences();
   prefs.preferred_color_scheme =
       dark_ ? blink::mojom::PreferredColorScheme::kDark
@@ -1302,10 +1351,10 @@ void Window::Select(Page* page) {
   }
   RefreshTabFolders();
   Observe(page);
-  const auto paper = dark_ ? 0xff1b1b1c : 0xfffcfdff;
-  web_->SetBackground(views::CreateSolidBackground(paper));
-  page->SetPageBaseBackgroundColor(paper);
-  ApplyPageTheme(page);
+  // AttachTab, LeavePanel and ToggleTheme already set renderer preferences.
+  // Only the platform view may have changed while this tab was hidden.
+  if (auto* view = page->GetRenderWidgetHostView())
+    view->SetBackgroundColor(dark_ ? 0xff1b1b1c : 0xfffcfdff);
   // Do not show the transient RenderWidgetHost. UpdateScreenRects can race
   // with its teardown before the initial WebUI commit. CopyStateFrom can
   // populate the last committed URL without creating a live document.
@@ -1324,7 +1373,12 @@ void Window::Select(Page* page) {
 }
 
 void Window::PrimaryPageChanged(content::Page&) {
-  if (closing_ || !awaiting_panel_ || !active_ || !web_)
+  if (closing_ || !active_ || !web_)
+    return;
+  // A cross-process commit can replace the view after ApplyPageTheme.
+  if (auto* view = active_->GetRenderWidgetHostView())
+    view->SetBackgroundColor(dark_ ? 0xff1b1b1c : 0xfffcfdff);
+  if (!awaiting_panel_)
     return;
   awaiting_panel_ = false;
   web_->SetWebContents(active_);
@@ -1352,7 +1406,6 @@ void Window::Sync() {
                         visible_count > 8 ? 156 : 206;
   for (auto& t : tabs_) {
     t.group->SetPreferredSize(gfx::Size(tab_width, 38));
-    strip_->SetFlexForView(t.group, visible_count > 3 ? 1 : 0);
     std::u16string name = t.page->GetTitle().substr(0, 22);
     if (t.page->IsCrashed())
       name = u"Сбой вкладки · F5";
@@ -1460,6 +1513,15 @@ bool Window::AcceleratorPressed(const ui::Accelerator& accelerator) {
     return true;
   }
   switch (accelerator.key_code()) {
+    case ui::VKEY_HOME:
+      ShowPage(0);
+      break;
+    case ui::VKEY_F3:
+      if (!find_row_->GetVisible() || query_->GetText().empty())
+        ShowFind();
+      else
+        SearchPage(!accelerator.IsShiftDown());
+      break;
     case ui::VKEY_G:
       TabList();
       break;
@@ -1528,10 +1590,13 @@ bool Window::AcceleratorPressed(const ui::Accelerator& accelerator) {
         Reload();
       break;
     case ui::VKEY_F6:
+    case ui::VKEY_E:
     case ui::VKEY_L:
       field_->RequestFocus();
       field_->SelectAll(false);
       break;
+    case ui::VKEY_PRIOR:
+    case ui::VKEY_NEXT:
     case ui::VKEY_TAB: {
       const auto current = std::ranges::find_if(tabs_, [this](const Tab& t) {
         return t.page.get() == active_;
@@ -1540,7 +1605,8 @@ bool Window::AcceleratorPressed(const ui::Accelerator& accelerator) {
         return true;
       size_t i = current - tabs_.begin();
       for (size_t step = 0; step < tabs_.size(); ++step) {
-        i = (i + (accelerator.IsShiftDown() ? tabs_.size() - 1 : 1)) % tabs_.size();
+        const bool backwards = accelerator.IsShiftDown() || key == ui::VKEY_PRIOR;
+        i = (i + (backwards ? tabs_.size() - 1 : 1)) % tabs_.size();
         if (tabs_[i].group->GetVisible()) {
           Pick(tabs_[i].id);
           break;
@@ -1588,6 +1654,8 @@ bool Window::HandleKeyEvent(views::Textfield* source, const ui::KeyEvent& key) {
     return false;
   if (source == query_)
     SearchPage(!key.IsShiftDown());
+  else if (key.IsAltDown() && !field_->GetText().empty())
+    Command(kOpen, 0, base::UTF16ToUTF8(field_->GetText()));
   else
     Go();
   return true;

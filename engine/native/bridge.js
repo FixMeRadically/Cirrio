@@ -24,7 +24,7 @@ window.receiveCirrio = json => {
 window.cirrioError = () => {
   document.documentElement.classList.add('cirrio-ready')
   const message = document.querySelector('#message, output')
-  if (message) message.textContent = 'Не удалось применить изменения. Проверь данные профиля.'
+  if (message) message.textContent = 'Cirrio не смог применить изменение. Обнови страницу и повтори попытку.'
 }
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) window.cirrioAction('sync')

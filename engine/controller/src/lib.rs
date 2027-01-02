@@ -134,7 +134,7 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
                 let url = c.active_view()?.url.clone();
                 c.new_tab(url).ok()?;
             }
-            OPEN => {
+            OPEN if text.is_empty() => {
                 c.new_tab(blank()?).ok()?;
             }
             SELECT => c.select_tab(find(c)?.id).ok()?,
@@ -142,7 +142,7 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
                 let target = if msg.id == 0 { active } else { find(c)?.id };
                 c.close_tab(target).ok()?;
             }
-            GO => {
+            OPEN | GO => {
                 if text.contains('\\')
                     || text.chars().any(char::is_control)
                     || text.contains('@') && !text.contains("://")
@@ -150,7 +150,14 @@ fn dispatch(state: &mut Option<Controller>, msg: &mut Message) -> Option<()> {
                     return None;
                 }
                 let url = Url::parse(&address(text, pages::engine())?).ok()?;
-                c.navigate(active, url).ok()?;
+                if msg.op == OPEN {
+                    if !allowed(&url) {
+                        return None;
+                    }
+                    c.new_tab(url).ok()?;
+                } else {
+                    c.navigate(active, url).ok()?;
+                }
             }
             BACK => c.back(active).ok()?,
             FORWARD => c.forward(active).ok()?,
@@ -281,6 +288,7 @@ mod tests {
             "javascript:alert(1)",
         ] {
             assert!(dispatch(&mut state, &mut message(GO, 0, bad)).is_none());
+            assert!(dispatch(&mut state, &mut message(OPEN, 0, bad)).is_none());
         }
         let mut query = message(GO, 0, "rust language");
         dispatch(&mut state, &mut query).unwrap();
@@ -290,7 +298,11 @@ mod tests {
         );
         query.size = u32::MAX;
         assert!(dispatch(&mut state, &mut query).is_none());
-        for _ in 1..LIMIT {
+        let mut other = message(OPEN, 0, "rust language");
+        dispatch(&mut state, &mut other).unwrap();
+        assert_eq!(other.op, OPEN);
+        assert_eq!(&other.text[..other.size as usize], b"https://duckduckgo.com/?q=rust+language");
+        for _ in 2..LIMIT {
             dispatch(&mut state, &mut message(OPEN, 0, "")).unwrap();
         }
         assert!(dispatch(&mut state, &mut message(OPEN, 0, "")).is_none());

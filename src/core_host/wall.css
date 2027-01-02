@@ -86,7 +86,8 @@ body{margin:0;color:var(--ink);font:15px "Segoe UI",sans-serif;background:var(--
 @keyframes float{to{transform:translate(1.1vw,-1.7vh) rotate(-16deg)}}
 @keyframes enter{from{opacity:.92;transform:translateY(10px)}}
 main{position:relative;animation:enter .35s both}
-.glass,section.sheet,.tile i{border:1px solid var(--edge);background:var(--glass);backdrop-filter:blur(24px) saturate(115%);box-shadow:inset 0 1px 5px #fff3,0 12px 30px #21355012,0 2px 6px #21355008}
+.glass,section.sheet,.tile i{border:1px solid var(--edge);background:var(--glass);box-shadow:inset 0 1px 5px #fff3,0 12px 30px #21355012,0 2px 6px #21355008}
+.glass,section.sheet{backdrop-filter:blur(20px) saturate(115%)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 html[data-bg=plain] .wall{display:none}
 html[data-bg=mist] .wall{filter:blur(42px);transform:scale(1.18)}

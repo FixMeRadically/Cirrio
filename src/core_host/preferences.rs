@@ -112,6 +112,14 @@ pub(super) fn valid_visual(v: &Value) -> bool {
     })
 }
 
+const TILE_SIZES: [u8; 5] = [44, 56, 68, 84, 100];
+
+pub(super) fn tile_size_action(action: &str) -> Option<u8> {
+    let raw = action.strip_prefix("size")?;
+    let size = raw.parse::<u8>().ok()?;
+    (TILE_SIZES.contains(&size) && raw == size.to_string()).then_some(size)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Settings {
     pub search_engine: &'static str,
@@ -172,8 +180,9 @@ impl Settings {
             compact_menu: v["compact_menu"].as_bool().unwrap_or(false),
             tile_size: v["tile_size"]
                 .as_u64()
-                .filter(|v| matches!(v, 44 | 56 | 68 | 84 | 100))
-                .unwrap_or(68) as u8,
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|v| TILE_SIZES.contains(v))
+                .unwrap_or(68),
             tint: match v["tint"].as_str() {
                 Some("mono") => "mono",
                 Some("mint") => "mint",
@@ -218,11 +227,7 @@ impl Settings {
             "ask-each-time" => next.ask_each_time = !self.ask_each_time,
             "motion" => next.motion = !self.motion,
             "compact_menu" => next.compact_menu = !self.compact_menu,
-            "size44" => next.tile_size = 44,
-            "size56" => next.tile_size = 56,
-            "size68" => next.tile_size = 68,
-            "size84" => next.tile_size = 84,
-            "size100" => next.tile_size = 100,
+            s if s.starts_with("size") => next.tile_size = tile_size_action(s)?,
             "tint-brand" => next.tint = "brand",
             "tint-mono" => next.tint = "mono",
             "tint-mint" => next.tint = "mint",

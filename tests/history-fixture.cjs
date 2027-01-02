@@ -18,6 +18,21 @@ if (fs.existsSync(pfx)) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
+  const timing = url.pathname.match(/^\/(measure|paint)\/((?:web|home)-\d+)$/)
+  if (timing) {
+    const [,phase,id]=timing
+    fs.writeFileSync(path.join(root,(phase==='paint'?'paint-':'request-')+id),
+      (url.searchParams.get('ms')||'').replace(/[^0-9,]/g,'').slice(0,40))
+    if (phase==='paint') return res.end()
+    res.setHeader('Content-Type','text/html')
+    return res.end(`<title>${id}</title><body>Cirrio ${id}<script>
+      const start=Math.round(performance.now())
+      requestAnimationFrame(()=>{
+        const raf=Math.round(performance.now())
+        requestAnimationFrame(()=>fetch('/paint/${id}?ms='+[start,raf,Math.round(performance.now())]))
+      })
+    </script>`)
+  }
   if (url.pathname === '/blob-payload') {
     // Exceeds Chromium's 5 MiB streaming-blob memory threshold on Windows.
     res.setHeader('Content-Type','application/octet-stream')

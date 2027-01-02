@@ -40,6 +40,15 @@ async function run(){
    assert.notEqual(await page.evaluate(()=>getComputedStyle(document.body).display),'none')
   }
   await open('home',1360,780)
+  const sizes=[44,56,68,84,100]
+  for(const size of sizes){
+   const actual=await page.evaluate(size=>{
+    document.documentElement.style.setProperty('--size',size+'px')
+    return document.querySelector('#tiles .tile i').offsetWidth
+   },size)
+   assert.equal(actual,size)
+  }
+  await page.evaluate(()=>document.documentElement.style.setProperty('--size','68px'))
   await page.evaluate(()=>syncAppearance({welcome:true,motion:true,visual:{}}))
   assert.ok(await page.$('#salute'))
   await page.keyboard.press('Escape')
@@ -180,6 +189,7 @@ async function run(){
   assert.equal(await page.$$eval('.block progress',els=>els.length),5)
   assert.match(await page.$eval('.utc',el=>el.textContent),/UTC$/)
   await open('settings',1120,750)
+  assert.deepEqual(await page.$$eval('#size option',options=>options.map(o=>o.value)),sizes.map(n=>'size'+n))
   assert.equal(await page.$$eval('#settings select:not([hidden])',els=>els.length),1)
   await page.click('#visual')
   for(const [field,id] of [['mainmenu','bubble'],['tabmenu','compact'],['confirm','plain']]){
