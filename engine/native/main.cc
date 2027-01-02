@@ -7,8 +7,10 @@
 #include "base/logging.h"
 #include "base/logging/logging_settings.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/task/thread_pool.h"
 #include "base/functional/callback_helpers.h"
 #include "base/uuid.h"
 #include "base/win/win_util.h"
@@ -57,6 +59,9 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/pref_service_factory.h"
 #include "services/network/public/cpp/cookie_encryption_provider_impl.h"
+#include "services/network/public/mojom/cache_encryption_provider.mojom.h"
+#include "mojo/public/cpp/bindings/receiver_set.h"
+#include "crypto/random.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "sandbox/win/src/sandbox_types.h"
@@ -468,6 +473,101 @@ class WindowsRequest final : public content::AuthenticatorRequestClientDelegate,
   base::WeakPtrFactory<WindowsRequest> weak_{this};
 };
 
+
+// The HTTP cache uses its own profile key. The key is wrapped by OSCrypt and
+// persisted atomically, so a copied profile cannot expose cache contents
+// without the Windows profile key. File I/O is explicitly moved to a MayBlock
+// worker because OSCrypt callbacks can run inside Chromium's non-blocking scope.
+class CirrioCacheEncryptionProvider final
+    : public network::mojom::CacheEncryptionProvider {
+ public:
+  CirrioCacheEncryptionProvider(os_crypt_async::OSCryptAsync* os_crypt,
+                                base::FilePath key_path)
+      : os_crypt_(os_crypt), key_path_(std::move(key_path)) {}
+  ~CirrioCacheEncryptionProvider() override = default;
+
+  void GetEncryptedCacheEncryptionKey(
+      GetEncryptedCacheEncryptionKeyCallback callback) override {
+    os_crypt_->GetInstance(base::BindOnce(
+        &CirrioCacheEncryptionProvider::OnEncryptorReady,
+        weak_factory_.GetWeakPtr(), std::move(callback)));
+  }
+
+  mojo::PendingRemote<network::mojom::CacheEncryptionProvider> BindNewRemote() {
+    mojo::PendingRemote<network::mojom::CacheEncryptionProvider> remote;
+    receivers_.Add(this, remote.InitWithNewPipeAndPassReceiver());
+    return remote;
+  }
+
+ private:
+  struct Result {
+    bool ok = false;
+    std::vector<uint8_t> encrypted;
+  };
+  static constexpr size_t kKeySize = 32;
+
+  static Result ReadOrCreate(base::FilePath path,
+                             scoped_refptr<os_crypt_async::Encryptor> encryptor) {
+    Result result;
+    if (base::PathExists(path)) {
+      auto stored = base::ReadFileToBytesWithMaxSize(path, 16 * 1024);
+      if (!stored || stored->empty())
+        return result;
+      os_crypt_async::Encryptor::DecryptFlags flags;
+      auto plain = encryptor->DecryptData(*stored, &flags);
+      if (!plain || plain->size() != kKeySize)
+        return result;
+      result.encrypted = std::move(*stored);
+      if (flags.should_reencrypt) {
+        auto rotated = encryptor->EncryptString(*plain);
+        if (!rotated || !base::ImportantFileWriter::WriteFileAtomically(
+                             path, std::string(rotated->begin(), rotated->end())))
+          return Result();
+        result.encrypted = std::move(*rotated);
+      }
+      result.ok = true;
+      return result;
+    }
+    std::vector<uint8_t> plain(kKeySize);
+    crypto::RandBytes(plain);
+    auto wrapped = encryptor->EncryptString(std::string(plain.begin(), plain.end()));
+    if (!wrapped || !base::ImportantFileWriter::WriteFileAtomically(
+                        path, std::string(wrapped->begin(), wrapped->end())))
+      return result;
+    result.ok = true;
+    result.encrypted = std::move(*wrapped);
+    return result;
+  }
+
+  void OnEncryptorReady(GetEncryptedCacheEncryptionKeyCallback callback,
+                        scoped_refptr<os_crypt_async::Encryptor> encryptor) {
+    // Keep an explicit copy for the worker. Function argument evaluation order
+    // is unspecified, so moving `encryptor` directly into the reply callback
+    // could otherwise leave the worker with a null ref-counted pointer.
+    auto worker_encryptor = encryptor;
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock()},
+        base::BindOnce(&CirrioCacheEncryptionProvider::ReadOrCreate,
+                       key_path_, std::move(worker_encryptor)),
+        base::BindOnce(&CirrioCacheEncryptionProvider::Finish,
+                       weak_factory_.GetWeakPtr(), std::move(callback),
+                       std::move(encryptor)));
+  }
+
+  void Finish(GetEncryptedCacheEncryptionKeyCallback callback,
+              scoped_refptr<os_crypt_async::Encryptor> encryptor,
+              Result result) {
+    if (!result.ok)
+      result.encrypted.clear();
+    std::move(callback).Run(std::move(result.encrypted), std::move(encryptor));
+  }
+
+  raw_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
+  const base::FilePath key_path_;
+  mojo::ReceiverSet<network::mojom::CacheEncryptionProvider> receivers_;
+  base::WeakPtrFactory<CirrioCacheEncryptionProvider> weak_factory_{this};
+};
+
 class Browser final : public content::ContentBrowserClient {
  public:
   std::string GetUserAgent() override {
@@ -564,6 +664,9 @@ class Browser final : public content::ContentBrowserClient {
         std::move(providers));
     cookie_encryption_provider_ =
         std::make_unique<CookieEncryptionProviderImpl>(os_crypt_.get());
+    cache_encryption_provider_ =
+        std::make_unique<CirrioCacheEncryptionProvider>(
+            os_crypt_.get(), root.Append(L"HttpCacheKey"));
     return true;
   }
 
@@ -599,9 +702,17 @@ class Browser final : public content::ContentBrowserClient {
       params->file_paths = network::mojom::NetworkContextFilePaths::New();
       params->file_paths->data_directory = profile_root_.Append(L"Network");
       params->file_paths->cookie_database_name = base::FilePath(L"Cookies");
+      params->file_paths->http_cache_directory =
+          profile_root_.Append(L"HttpCache");
+      params->http_cache_max_size = 256 * 1024 * 1024;
       params->enable_encrypted_cookies = true;
       params->cookie_encryption_provider =
           cookie_encryption_provider_->BindNewRemote();
+      if (cache_encryption_provider_) {
+        params->enable_encrypted_http_cache = true;
+        params->encryption_provider =
+            cache_encryption_provider_->BindNewRemote();
+      }
     } else {
       // In-memory/private contexts have no persistent cookie database. Do not
       // ask NetworkService for an encryption provider that does not exist.
@@ -661,6 +772,7 @@ class Browser final : public content::ContentBrowserClient {
   std::unique_ptr<PrefService> local_state_;
   std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
   std::unique_ptr<CookieEncryptionProviderImpl> cookie_encryption_provider_;
+  std::unique_ptr<CirrioCacheEncryptionProvider> cache_encryption_provider_;
 };
 
 class Resources final : public content::ContentClient {

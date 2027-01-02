@@ -161,6 +161,7 @@ class Window final : public views::TextfieldController,
     int style = -1;
     int folder = 0;
     bool deferred_home = false;
+    std::string deferred_url;
   };
   base::ScopedNativeLibrary library_;
   bool (*dispatch_)(Message*) = nullptr;

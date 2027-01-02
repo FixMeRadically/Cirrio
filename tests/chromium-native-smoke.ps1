@@ -6,6 +6,8 @@ param([string]$Browser = 'D:\CirrioEngine\checkout\src\out\CirrioNative\cirrio_n
       [switch]$FrameOnly,
       [switch]$MeasureNavigation,
       [switch]$MeasureSearch,
+      [switch]$CacheOnly,
+      [switch]$LazyRestoreOnly,
       [switch]$HtmlSearch,
       [ValidateRange(0,5000)][int]$SettleBeforeNavigationMs = 0,
       [switch]$FoldersOnly,
@@ -211,7 +213,9 @@ function Start-PreviewSession {
     # loaded, its own controls must become accessible through the same HWND.
     $script:ui = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     Wait-Native { (Get-Controls Edit).Current.Name -contains 'Адрес сайта' } 'address bar'
-    Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'accessible home search'
+    if (!$LazyRestoreOnly) {
+        Wait-Native { (Get-Controls Edit).Current.Name -contains 'Поиск или адрес сайта' } 'accessible home search'
+    }
     $script:address = (Get-Controls Edit | Where-Object { $_.Current.Name -eq 'Адрес сайта' } | Select-Object -First 1).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
 }
 function Stop-PreviewSession {
@@ -298,6 +302,12 @@ try {
         $history = "$previewPath\history.json"
         [IO.File]::WriteAllText($history,'[{"url":"https://example.org/legacy-marker","title":"legacy-marker"}]')
     }
+    if ($LazyRestoreOnly) {
+        $previewPath = "$dir\CirrioNative\Preview"
+        $null = [IO.Directory]::CreateDirectory($previewPath)
+        [IO.File]::WriteAllText("$previewPath\tabs.json",
+            '{"tabs":["https://example.com/","https://www.iana.org/domains/example"],"active":0,"pins":0,"groups":[0,0],"folded":[]}')
+    }
     if ($RestoreFoldersOnly) {
         $previewPath = "$dir\CirrioNative\Preview"
         $null = [IO.Directory]::CreateDirectory($previewPath)
@@ -333,7 +343,48 @@ try {
         }
     }
     Start-PreviewSession
+    if ($LazyRestoreOnly) {
+        Wait-Native {
+            ([uri]$address.Current.Value).Host -eq 'example.com' -and
+              (Get-Controls Button).Current.Name -ccontains 'Восстановление…'
+        } 'active tab and deferred background tab'
+        $deferred = (Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Восстановление…' } | Select-Object -First 1)
+        if (!$deferred) { throw 'Background tab was eagerly restored' }
+        $pattern = $deferred.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $pattern.Invoke()
+        Wait-Native { ([uri]$address.Current.Value).Host -eq 'www.iana.org' } 'lazy tab activation'
+        Stop-PreviewSession
+        'Lazy tab restore passed'
+        return
+    }
     Wait-Native { (Get-Controls Button).Current.Name -ccontains '●  Новая вкладка' } 'Cirrio home'
+    if ($CacheOnly) {
+        Wait-Native { (Get-Controls Button).Current.Name -contains 'YouTube' } 'ready home'
+        Open-Page cache-probe
+        Wait-Page 'Cirrio cache probe' cache-probe
+        $cacheRoot = Join-Path $dir.FullName 'CirrioNative\Preview\Chromium'
+        $keyPath = Join-Path $cacheRoot 'HttpCacheKey'
+        $cachePath = Join-Path $cacheRoot 'HttpCache'
+        if (!(Test-Path -LiteralPath $keyPath) -or !(Test-Path -LiteralPath $cachePath)) {
+            throw 'Persistent HTTP cache was not initialized'
+        }
+        $keyBytes = [IO.File]::ReadAllBytes($keyPath)
+        if ($keyBytes.Length -lt 40 -or ([Text.Encoding]::ASCII.GetString($keyBytes) -eq ('x' * $keyBytes.Length))) {
+            throw 'HTTP cache key is missing or looks unwrapped'
+        }
+        $first = if (Test-Path "$dir\cache-count") { [int](Get-Content "$dir\cache-count") } else { 0 }
+        if ($first -ne 1) { throw "Expected one cache probe request, got $first" }
+        Stop-PreviewSession
+        Start-PreviewSession
+        Open-Page cache-probe
+        Wait-Page 'Cirrio cache probe' cache-probe
+        Start-Sleep -Milliseconds 500
+        $second = if (Test-Path "$dir\cache-count") { [int](Get-Content "$dir\cache-count") } else { 0 }
+        if ($second -ne $first) { throw "Persistent cache missed: request count $first -> $second" }
+        Stop-PreviewSession
+        'Encrypted persistent HTTP cache passed'
+        return
+    }
     if ($MeasureSearch) {
         # Public, synthetic queries only. A title alone does not mean that
         # results are usable, especially with a JS-rendered search provider.
@@ -984,7 +1035,7 @@ try {
             if ($marker.Name -match '^(request|paint)-(home|web)-[1-6]$') { $marker.Delete() }
         }
     }
-    foreach ($name in 'events','port','action','pending','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request','tab-icon') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
+    foreach ($name in 'events','port','action','pending','cache-count','clip.webm','loopback.pfx','loopback.der','verified','tls-port','unexpected-request','tab-icon') { Remove-Item -LiteralPath "$dir\$name" -Force -ErrorAction SilentlyContinue }
     $preview = Join-Path $dir.FullName 'CirrioNative\Preview'
     if ($LatestOnly -and $dir.Name -match '^cirrio-native-[0-9a-f-]{36}$') {
         foreach ($child in 'Programs','CirrioNative\Updates') {

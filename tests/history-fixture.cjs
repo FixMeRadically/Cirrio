@@ -38,6 +38,15 @@ const server = http.createServer((req, res) => {
       Promise.all([frames,paint]).then(([times,fcp])=>fetch('/paint/${id}?ms='+[...times,fcp]))
     </script>`)
   }
+  if (url.pathname === '/cache-probe') {
+    const countPath = path.join(root, 'cache-count')
+    const count = fs.existsSync(countPath) ? Number(fs.readFileSync(countPath, 'utf8')) || 0 : 0
+    fs.writeFileSync(countPath, String(count + 1))
+    res.setHeader('Cache-Control', 'public, max-age=600')
+    res.setHeader('ETag', '"cirrio-cache-v1"')
+    res.setHeader('Content-Type', 'text/html; charset=utf-8')
+    return res.end('<title>Cirrio cache probe</title><body>persistent cache</body>')
+  }
   if (url.pathname === '/blob-payload') {
     // Exceeds Chromium's 5 MiB streaming-blob memory threshold on Windows.
     res.setHeader('Content-Type','application/octet-stream')

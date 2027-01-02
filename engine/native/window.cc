@@ -1355,7 +1355,17 @@ void Window::Select(Page* page) {
   if (restoring_)
     return;
   for (auto& tab : tabs_) {
-    if (tab.page.get() == page && tab.deferred_home) {
+    if (tab.page.get() != page)
+      continue;
+    if (!tab.deferred_url.empty()) {
+      const GURL target(tab.deferred_url);
+      tab.deferred_url.clear();
+      if (target.is_valid() && target.SchemeIs("https"))
+        page->GetController().LoadURL(target, content::Referrer(),
+                                      ui::PAGE_TRANSITION_TYPED, {});
+      break;
+    }
+    if (tab.deferred_home) {
       tab.deferred_home = false;
       page->GetController().LoadURL(home_url_, content::Referrer(),
                                     ui::PAGE_TRANSITION_TYPED, {});
@@ -1430,6 +1440,8 @@ void Window::Sync() {
   }
   for (auto& t : tabs_) {
     std::u16string name = t.page->GetTitle().substr(0, 22);
+    if (!t.deferred_url.empty())
+      name = u"Восстановление…";
     if (t.page->IsCrashed())
       name = u"Сбой вкладки · F5";
     if (name.empty() || t.page->GetVisibleURL().IsAboutBlank())
@@ -2211,7 +2223,8 @@ void Window::SaveSession() {
   for (const auto& t : tabs_) {
     if (t.page.get() == active_)
       index = static_cast<int>(urls.size());
-    const auto& url = t.page->GetLastCommittedURL();
+    const GURL url = !t.deferred_url.empty() ? GURL(t.deferred_url)
+                                             : t.page->GetLastCommittedURL();
     urls.Append(url.SchemeIs("https") && url.spec().size() <= 8192 ? url.spec()
                                                                    : "");
   }
@@ -2243,8 +2256,12 @@ void Window::RestoreSession() {
         if (i)
           Command(kOpen);
         const auto& row = (*urls)[i];
-        if (row.is_string() && !row.GetString().empty())
-          Command(kGo, 0, row.GetString());
+        if (row.is_string() && !row.GetString().empty()) {
+          const GURL target(row.GetString());
+          if (target.is_valid() && target.SchemeIs("https") &&
+              target.spec().size() <= 8192)
+            tabs_.back().deferred_url = target.spec();
+        }
       }
       size_t count = state->GetDict().FindInt("pins").value_or(0);
       for (size_t i = 0; i < count && i < tabs_.size(); i++)
