@@ -70,6 +70,14 @@ public static class CirrioTestWindow {
     }
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint options);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
+    public static bool RestoreFixture(IntPtr h, int pid) {
+        int owner;
+        if (!IsIconic(h) || GetWindowThreadProcessId(h, out owner) == 0 || owner != pid)
+            return false;
+        return ShowWindowAsync(h, 4); // SW_SHOWNOACTIVATE
+    }
     delegate bool Callback(IntPtr window, IntPtr context);
     [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr context);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
@@ -109,6 +117,14 @@ function Wait-Native([scriptblock]$check, [string]$reason) {
     throw "Timeout waiting for $reason"
 }
 function Get-Controls([string]$kind) {
+    # A minimized Chromium window drops tabs and the document from UIA.
+    # Restore only this fixture. Keep all original control and timeout checks.
+    if (!$proc.HasExited -and [CirrioTestWindow]::RestoreFixture($hwnd,$proc.Id)) {
+        Write-Verbose 'Restoring minimized test window without activation'
+        for ($j=0; $j -lt 20 -and [CirrioTestWindow]::IsIconic($hwnd); $j++) {
+            Start-Sleep -Milliseconds 25
+        }
+    }
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::$kind)
@@ -325,7 +341,9 @@ try {
             Wait-Native { (Get-Controls Button).Current.Name -contains 'YouTube' } 'ready home'
             $go = Get-Controls Button | Where-Object { $_.Current.Name -ceq 'Перейти' } | Select-Object -First 1
             $invoke = $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-            $searchHost = if ($HtmlSearch) { 'html.duckduckgo.com' } else { 'duckduckgo.com' }
+            # A clean profile uses HTML search. Compare the actual address
+            # bar route with a direct URL when -HtmlSearch is requested.
+            $searchHost = 'html.duckduckgo.com'
             if ($HtmlSearch) {
                 $address.SetValue("https://html.duckduckgo.com/html/?q=" + [uri]::EscapeDataString($query))
             } else { $address.SetValue($query) }

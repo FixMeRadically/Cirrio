@@ -935,6 +935,19 @@ mod tests {
     }
 
     #[test]
+    fn search_choice_survives_reload() {
+        let defaults = Settings::from(&Value::Null);
+        assert_eq!(defaults.search_engine, "DuckDuckGo Lite");
+        for action in ["duck", "duck-lite", "google", "yandex"] {
+            let selected = defaults.changed(action).unwrap();
+            assert_eq!(
+                Settings::from(&selected.value()).search_engine,
+                selected.search_engine
+            );
+        }
+    }
+
+    #[test]
     fn settings_validate_and_roundtrip() {
         let defaults = Settings::from(&Value::Null);
         assert_eq!(

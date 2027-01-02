@@ -150,7 +150,7 @@ impl Settings {
             search_engine: match v["search_engine"].as_str() {
                 Some("Google") => "Google",
                 Some("Яндекс") => "Яндекс",
-                Some("DuckDuckGo Lite") => "DuckDuckGo Lite",
+                Some("DuckDuckGo") => "DuckDuckGo",
                 _ => "DuckDuckGo Lite",
             },
             dark_mode: v["dark_mode"].as_bool().unwrap_or(false),

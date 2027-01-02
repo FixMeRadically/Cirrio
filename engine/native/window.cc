@@ -27,7 +27,6 @@
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
-#include "content/public/browser/spare_render_process_host_manager.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_controller.h"
@@ -660,9 +659,6 @@ Window::Window(content::BrowserContext* context,
 bool Window::Start() {
   if (!web_)
     return false;
-  // Start the sandboxed renderer before restoring the first tab. This lets
-  // the initial Cirrio page reuse a ready process on a cold launch.
-  content::SpareRenderProcessHostManager::Get().WarmupSpare(context_);
   RestoreSession();
   upkeep_.Start(FROM_HERE, base::Seconds(2),
                 base::BindRepeating(
@@ -699,15 +695,38 @@ void Window::RequestClose() {
   // Keep the tabs alive until Closing(). Occluded windows may not present.
   close_deadline_.Start(FROM_HERE, base::Milliseconds(750),
                         base::BindOnce(&Window::CommitClose, weak_.GetWeakPtr()));
+  // Selecting a deferred home tab can leave a WebUI commit in flight. Its
+  // renderer has no visible surface until PrimaryPageChanged attaches it.
+  if (!awaiting_panel_)
+    DrainForClose();
+}
+
+void Window::DrainForClose() {
+  if (!web_ || !close_deadline_.IsRunning())
+    return;
   // A title (notably on a TLS error page) can reach the toolbar before
   // the renderer has even submitted its first frame. Drain those commands
   // before making the WebView invisible; hidden views cannot submit frames.
-  auto* page = awaiting_panel_ ? nullptr : active_.get();
+  auto* page = active_.get();
   if (page && page->GetPrimaryMainFrame()->IsRenderFrameLive()) {
     page->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
-        [](base::WeakPtr<Window> self, bool) {
-          content::GetUIThreadTaskRunner({})->PostTask(
-              FROM_HERE, base::BindOnce(&Window::DetachForClose, self));
+        [](base::WeakPtr<Window> self, bool rendered) {
+          if (!self || !self->close_deadline_.IsRunning())
+            return;
+          auto* compositor = self->widget_->GetCompositor();
+          if (!rendered || !compositor || !self->widget_->IsVisible()) {
+            content::GetUIThreadTaskRunner({})->PostTask(
+                FROM_HERE, base::BindOnce(&Window::DetachForClose, self));
+            return;
+          }
+          // A renderer acknowledgement precedes the GPU presentation.
+          // Keep the surface attached until Viz has presented that frame.
+          compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+              [](base::WeakPtr<Window> window, const viz::FrameTimingDetails&) {
+                content::GetUIThreadTaskRunner({})->PostTask(
+                    FROM_HERE, base::BindOnce(&Window::DetachForClose, window));
+              }, self));
+          self->web_->SchedulePaint();
         }, weak_.GetWeakPtr()));
   } else {
     DetachForClose();
@@ -956,15 +975,10 @@ void Window::FinishRetiring(base::WeakPtr<Page> page) {
 // Sites with exit handlers always follow Chromium's normal navigation path.
 bool Window::LeavePanel(const GURL& target) {
   const auto& from = active_->GetLastCommittedURL();
-  const bool to_panel = IsPanelURL(target) && from.SchemeIsHTTPOrHTTPS() &&
-                        !active_->NeedToFireBeforeUnloadOrUnloadEvents();
-  // Returning from a site to a Cirrio panel is safe as a regular navigation.
-  // Replacing WebContents here can leave a committed WebUI without an
-  // attached accessibility tree on some Chromium renderer schedules.
-  if (to_panel)
-    return false;
-  if ((!target.SchemeIsHTTPOrHTTPS() && !IsPanelURL(target)) ||
-      (!IsPanelURL(from) && !to_panel) ||
+  // Let Chromium navigate back to WebUI in the current tab. Only a
+  // departing Cirrio panel needs its old surface retained.
+  if (!IsPanelURL(from) ||
+      (!target.SchemeIsHTTPOrHTTPS() && !IsPanelURL(target)) ||
       active_->GetController().GetPendingEntry() || !CanNavigate(target))
     return false;
   auto it = std::ranges::find_if(
@@ -989,16 +1003,6 @@ bool Window::LeavePanel(const GURL& target) {
   it->page->GetController().LoadURL(target, content::Referrer(),
                                     ui::PAGE_TRANSITION_TYPED, {});
   Select(it->page.get());
-  if (to_panel) {
-    previous_panel_->SetAudioMuted(true);
-    // Bounds retention if a hidden window never presents a new frame.
-    content::GetUIThreadTaskRunner({})->PostDelayedTask(
-        FROM_HERE, base::BindOnce(
-            [](base::WeakPtr<Window> self, uint64_t epoch) {
-              if (self && !self->closing_ && self->surface_epoch_ == epoch)
-                self->Retire(std::move(self->previous_panel_));
-            }, weak_.GetWeakPtr(), surface_epoch_), base::Seconds(1));
-  }
   return true;
 }
 void Window::DidFirstVisuallyNonEmptyPaint() {
@@ -1018,9 +1022,10 @@ void Window::NewTab(const GURL& url, uint64_t id) {
   const GURL target = url.IsAboutBlank() ? home_url_ : url;
   Page::CreateParams params(context_);
   params.initially_hidden = true;
-  // Let the first home navigation take the warmed sandbox renderer. Restored
-  // placeholders stay renderer-free until their tab is selected.
-  if (restoring_)
+  // Avoid a process swap from an initial blank document to privileged WebUI.
+  if (target == home_url_ && !restoring_)
+    params.site_instance = content::SiteInstance::CreateForURL(context_, target);
+  else
     params.desired_renderer_state = Page::CreateParams::kNoRendererProcess;
   auto page = Page::Create(params);
   auto* item = page.get();
@@ -1047,7 +1052,7 @@ void Window::AttachTab(std::unique_ptr<Page> page, uint64_t id) {
   group->SetProperty(views::kFlexBehaviorKey,
       views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
                                views::MaximumFlexSizeRule::kPreferred));
-  group->SetPreferredSize(gfx::Size(206, 38));
+  group->SetPreferredSize(gfx::Size(tab_width_ > 0 ? tab_width_ : 206, 38));
   group->SetInsideBorderInsets(gfx::Insets::VH(2, 4));
   group->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
   auto* chip = group->AddChildView(std::make_unique<views::MdTextButton>(
@@ -1370,25 +1375,6 @@ void Window::Select(Page* page) {
                     (page->GetLastCommittedURL().is_empty() ||
                      page->GetController().GetPendingEntry());
   web_->SetWebContents(awaiting_panel_ ? nullptr : page);
-  if (awaiting_panel_) {
-    // Some WebUI commits do not emit PrimaryPageChanged after CopyStateFrom.
-    // Keep the transition blank-free, but never leave the native shell with
-    // no attached page if that callback is coalesced.
-    content::GetUIThreadTaskRunner({})->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](base::WeakPtr<Window> self, Page* candidate) {
-              if (!self || self->closing_ || self->active_ != candidate ||
-                  !self->awaiting_panel_)
-                return;
-              self->awaiting_panel_ = false;
-              self->web_->SetWebContents(candidate);
-              self->web_->RequestFocus();
-              self->Sync();
-            },
-            weak_.GetWeakPtr(), page),
-        base::Milliseconds(350));
-  }
 
   field_->SetText((page->GetVisibleURL() == home_url_ ||
                    page->GetVisibleURL().IsAboutBlank())
@@ -1400,7 +1386,8 @@ void Window::Select(Page* page) {
 }
 
 void Window::PrimaryPageChanged(content::Page&) {
-  if (closing_ || !active_ || !web_)
+  if (!active_ || !web_ ||
+      (closing_ && (!awaiting_panel_ || !close_deadline_.IsRunning())))
     return;
   // A cross-process commit can replace the view after ApplyPageTheme.
   if (auto* view = active_->GetRenderWidgetHostView())
@@ -1409,6 +1396,11 @@ void Window::PrimaryPageChanged(content::Page&) {
     return;
   awaiting_panel_ = false;
   web_->SetWebContents(active_);
+  if (closing_) {
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, base::BindOnce(&Window::DrainForClose, weak_.GetWeakPtr()));
+    return;
+  }
   Sync();
 }
 
@@ -1511,15 +1503,6 @@ void Window::NavigationStateChanged(Page* page, content::InvalidateTypes) {
   auto tab = std::ranges::find_if(
       tabs_, [page](const auto& t) { return t.page.get() == page; });
   if (tab != tabs_.end()) {
-    // A replacement panel can carry the old navigation entry while its new
-    // WebUI renderer commits. Attach it as soon as the commit is observable,
-    // even if PrimaryPageChanged was coalesced by Chromium.
-    if (page == active_ && awaiting_panel_ && IsPanelURL(page->GetLastCommittedURL()) &&
-        !page->GetController().GetPendingEntry()) {
-      awaiting_panel_ = false;
-      web_->SetWebContents(page);
-      web_->RequestFocus();
-    }
     const auto& url = page->GetLastCommittedURL().spec();
     auto& nav = page->GetController();
     Message msg{
